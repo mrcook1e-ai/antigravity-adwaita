@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/github/agy/Desktop/icons/scalable/apps">
+    <file alias="io.github.agy.Desktop.svg" preprocess="xml-stripblanks">hicolor/scalable/apps/io.github.agy.Desktop.svg</file>
+  </gresource>
+  <gresource prefix="/io/github/agy/Desktop/icons/scalable/actions">
+    <file alias="agy-git-branch-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-git-branch-symbolic.svg</file>
+    <file alias="agy-git-commit-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-git-commit-symbolic.svg</file>
+    <file alias="agy-git-diff-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-git-diff-symbolic.svg</file>
+    <file alias="agy-git-worktree-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-git-worktree-symbolic.svg</file>
+    <file alias="agy-files-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-files-symbolic.svg</file>
+    <file alias="agy-inbox-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-inbox-symbolic.svg</file>
+    <file alias="agy-mcp-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-mcp-symbolic.svg</file>
+    <file alias="agy-preview-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-preview-symbolic.svg</file>
+    <file alias="agy-sandbox-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-sandbox-symbolic.svg</file>
+    <file alias="agy-sparkles-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-sparkles-symbolic.svg</file>
+    <file alias="agy-subagent-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-subagent-symbolic.svg</file>
+    <file alias="agy-terminal-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-terminal-symbolic.svg</file>
+  </gresource>
+</gresources>

@@ -1,5 +1,7 @@
 mod customizations;
 mod fuzzy;
+mod icons;
+mod logging;
 mod runtime;
 mod state;
 mod tray;
@@ -12,12 +14,13 @@ use gtk::gdk;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+use crate::icons::APP_ID;
 use crate::state::LaunchConfig;
 use crate::ui::window::MainWindow;
 
-const APP_ID: &str = "io.github.agy.Desktop";
-
 fn main() -> gtk::glib::ExitCode {
+    logging::init();
+
     // Prefer GTK4's hardware-accelerated `gl` renderer by default on Wayland unless
     // the user explicitly overrides `GSK_RENDERER`, avoiding noisy Vulkan swapchain
     // `VK_SUBOPTIMAL_KHR` / `gdk_frame_timings_presented` warnings on fractional-scaled Mutter.
@@ -34,6 +37,11 @@ fn main() -> gtk::glib::ExitCode {
         .cloned()
         .unwrap_or_else(|| "agy-adwaita".to_string());
     let launch_cfg = LaunchConfig::from_args(raw_args);
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        mock = launch_cfg.use_mock,
+        "Starting agy-adwaita"
+    );
 
     let app = adw::Application::builder()
         .application_id(APP_ID)
@@ -41,7 +49,7 @@ fn main() -> gtk::glib::ExitCode {
 
     app.connect_startup(|_| {
         load_css();
-        setup_icons();
+        icons::setup_icons();
     });
 
     let cfg_cell = RefCell::new(Some(launch_cfg));
@@ -72,16 +80,5 @@ fn load_css() {
             &provider,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
-    }
-}
-
-fn setup_icons() {
-    gtk::Window::set_default_icon_name(APP_ID);
-    if let Some(display) = gdk::Display::default() {
-        let icon_theme = gtk::IconTheme::for_display(&display);
-        let local_icons = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/icons");
-        if local_icons.is_dir() {
-            icon_theme.add_search_path(&local_icons);
-        }
     }
 }
