@@ -1,6 +1,22 @@
 use std::env;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+fn emit_rerun_recursive(dir: &Path) {
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            emit_rerun_recursive(&path);
+        } else {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+}
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
@@ -10,10 +26,7 @@ fn main() {
     let target = out_dir.join("agy-adwaita.gresource");
 
     println!("cargo:rerun-if-changed={}", xml_path.display());
-    println!(
-        "cargo:rerun-if-changed={}",
-        icons_dir.join("hicolor").display()
-    );
+    emit_rerun_recursive(&icons_dir.join("hicolor"));
 
     let status = Command::new("glib-compile-resources")
         .arg("--sourcedir")

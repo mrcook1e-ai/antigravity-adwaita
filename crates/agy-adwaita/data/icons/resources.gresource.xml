@@ -14,6 +14,7 @@
     <file alias="agy-files-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-files-symbolic.svg</file>
     <file alias="agy-inbox-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-inbox-symbolic.svg</file>
     <file alias="agy-mcp-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-mcp-symbolic.svg</file>
+    <file alias="agy-objects-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-objects-symbolic.svg</file>
     <file alias="agy-preview-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-preview-symbolic.svg</file>
     <file alias="agy-sandbox-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-sandbox-symbolic.svg</file>
     <file alias="agy-sparkles-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-sparkles-symbolic.svg</file>

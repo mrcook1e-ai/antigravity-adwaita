@@ -1,6 +1,7 @@
 Curated symbolic icons in `hicolor/scalable/actions/agy-*-symbolic.svg` follow
 the Tabler Icons (https://github.com/tabler/tabler-icons) outline set under the
-MIT License, adapted to GTK4 symbolic conventions (`stroke="#222222"`,
-`stroke-width="2.25"`).
+MIT License, converted from `stroke-width="2.25"` round-cap/join strokes into
+filled-outline `<path fill="#222222">` geometry so GTK4 symbolic recoloring
+works natively across Light, Dark, and Accent themes.
 
 MIT License — Copyright (c) 2020-2026 Paweł Kuna / Tabler Icons contributors.

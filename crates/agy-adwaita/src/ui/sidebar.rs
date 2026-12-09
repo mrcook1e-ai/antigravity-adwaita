@@ -180,7 +180,7 @@ impl Sidebar {
             .spacing(8)
             .valign(gtk::Align::Center)
             .build();
-        let ext_icon = gtk::Image::from_icon_name("application-x-addon-symbolic");
+        let ext_icon = gtk::Image::from_icon_name("agy-mcp-symbolic");
         ext_icon.add_css_class("sidebar-nav-icon");
         let ext_lbl = gtk::Label::builder()
             .label("MCP и навыки")

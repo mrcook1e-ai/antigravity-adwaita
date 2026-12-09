@@ -18,6 +18,7 @@ pub const BUNDLED_SYMBOLIC_ICONS: &[&str] = &[
     "agy-files-symbolic",
     "agy-inbox-symbolic",
     "agy-mcp-symbolic",
+    "agy-objects-symbolic",
     "agy-preview-symbolic",
     "agy-sandbox-symbolic",
     "agy-sparkles-symbolic",
@@ -87,6 +88,14 @@ mod tests {
                 .unwrap_or_else(|e| panic!("missing bundled icon {path}: {e}"));
             let svg = std::str::from_utf8(&data).expect("valid utf-8 svg");
             assert!(svg.contains("<svg"), "{name} should be valid SVG");
+            assert!(
+                svg.contains("fill=\"#222222\""),
+                "{name} must use filled symbolic paths (`fill=\"#222222\"`) for GTK4 recoloring"
+            );
+            assert!(
+                !svg.contains("stroke="),
+                "{name} must not use raw `stroke=` attributes (breaks GTK4 symbolic SVG recoloring)"
+            );
         }
     }
 }
