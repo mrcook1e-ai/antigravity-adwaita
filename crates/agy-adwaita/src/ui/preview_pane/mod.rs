@@ -17,7 +17,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 
 use crate::state::{
-    GitFileChange, PreviewItem, RightModuleId, RightPaneLayout, SubagentItem,
+    GitFileChange, PreviewItem, RightModuleId, RightPaneLayout, RightPaneMode, SubagentItem,
 };
 
 use self::tabs::PreviewTabState;
@@ -32,22 +32,25 @@ pub(super) struct TabPageSlot {
 struct ModulePanel {
     frame: gtk::Box,
     header: gtk::Box,
+    toggle_btn: gtk::Button,
     chevron: gtk::Image,
     badge_label: gtk::Label,
     up_btn: gtk::Button,
     down_btn: gtk::Button,
     focus_btn: gtk::Button,
+    hide_btn: gtk::Button,
+    menu_popover: gtk::Popover,
     body: gtk::Widget,
     tab_btn: gtk::ToggleButton,
+    tab_title: gtk::Label,
     tab_badge: gtk::Label,
 }
 
-/// Right-hand VS Code-style Modular Auxiliary Sidebar:
-/// - Compact icon activity rail with live count badges (no overflowing labels)
-/// - Two layout modes:
-///   1. **Модульный стек (как в VS Code)**: multiple collapsible panels stacked vertically with
-///      draggable `gtk::Paned` splitters, `↑`/`↓` reorder buttons, and per-module hide/focus controls.
-///   2. **Вкладки**: single focused module filling the entire height.
+/// Right-hand Modular IDE Workspace Sidebar:
+/// - **Workspace mode (default)**: clean primary module switcher (`Просмотр`, `Git`, `Агент`,
+///   `Объекты`) showing one focused full-height card on top + an independent toggleable
+///   **Терминал** bottom drawer (`Ctrl+\``) separated by a persistent `gtk::Paned` splitter.
+/// - **Stacked mode (optional)**: collapsible vertical cards with draggable `gtk::Paned` splitters.
 /// - Draggable left-edge resize handle for adjusting sidebar width smoothly.
 #[derive(Clone)]
 pub struct PreviewPane {
@@ -68,10 +71,15 @@ pub struct PreviewPane {
     pub(super) tab_menu_close_others_btn: gtk::Button,
     pub(super) ctx_close_others_action: gio::SimpleAction,
     pub(super) objects_list: gtk::ListBox,
+    pub(super) objects_scroll: gtk::ScrolledWindow,
     pub(super) objects_empty: gtk::Box,
     pub(super) git_branch_label: gtk::Label,
     pub(super) git_list: gtk::ListBox,
+    pub(super) git_scroll: gtk::ScrolledWindow,
     pub(super) git_empty: gtk::Box,
+    pub(super) git_empty_title: gtk::Label,
+    pub(super) git_empty_desc: gtk::Label,
+    pub(super) git_attach_btn: gtk::Button,
     pub(super) git_changes: Rc<RefCell<Vec<GitFileChange>>>,
     pub(super) agent_empty: gtk::Box,
     pub(super) agent_todo_section: gtk::Box,
@@ -81,6 +89,8 @@ pub struct PreviewPane {
     pub(super) agent_subagents_hdr: gtk::Label,
     pub(super) agent_subagents_list: gtk::ListBox,
     pub(super) agent_subagents: Rc<RefCell<Vec<SubagentItem>>>,
+    term_drawer_title: gtk::Box,
+    term_drawer_close_btn: gtk::Button,
     pub(super) term_cwd_label: gtk::Label,
     pub(super) term_output_view: gtk::TextView,
     pub(super) term_scroller: gtk::ScrolledWindow,
@@ -123,59 +133,76 @@ impl PreviewPane {
             .show_start_title_buttons(false)
             .show_end_title_buttons(false)
             .show_title(false)
-            .css_classes(["flat", "sidebar-headerbar"])
+            .css_classes(["flat", "sidebar-headerbar", "preview-pane-header"])
             .build();
 
         let tabs_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(2)
             .valign(gtk::Align::Center)
+            .css_classes(["workspace-switcher"])
             .build();
 
-        let make_icon_tab =
-            |id: RightModuleId, group: Option<&gtk::ToggleButton>| -> (gtk::ToggleButton, gtk::Label) {
-                let inner = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Horizontal)
-                    .spacing(3)
-                    .valign(gtk::Align::Center)
-                    .build();
-                let ic = gtk::Image::from_icon_name(id.icon_name());
-                let badge = gtk::Label::builder()
-                    .label("")
-                    .visible(false)
-                    .css_classes(["caption", "vscode-rail-badge"])
-                    .build();
-                inner.append(&ic);
-                inner.append(&badge);
+        let make_icon_tab = |id: RightModuleId,
+                             tooltip: &str|
+         -> (gtk::ToggleButton, gtk::Label, gtk::Label) {
+            let inner = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(5)
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Center)
+                .build();
+            let ic = gtk::Image::from_icon_name(id.icon_name());
+            let title = gtk::Label::builder()
+                .label(id.title())
+                .visible(false)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .max_width_chars(12)
+                .css_classes(["caption", "workspace-tab-title"])
+                .build();
+            let badge = gtk::Label::builder()
+                .label("")
+                .visible(false)
+                .css_classes(["caption", "vscode-rail-badge"])
+                .build();
+            inner.append(&ic);
+            inner.append(&title);
+            inner.append(&badge);
 
-                let btn = gtk::ToggleButton::builder()
-                    .child(&inner)
-                    .tooltip_text(id.title())
-                    .focus_on_click(false)
-                    .css_classes(["flat", "preview-icon-tab"])
-                    .build();
-                if let Some(g) = group {
-                    btn.set_group(Some(g));
-                }
-                tabs_box.append(&btn);
-                (btn, badge)
-            };
+            let btn = gtk::ToggleButton::builder()
+                .child(&inner)
+                .tooltip_text(tooltip)
+                .focus_on_click(false)
+                .css_classes(["flat", "preview-icon-tab"])
+                .build();
+            (btn, title, badge)
+        };
 
-        let (tab_preview_btn, badge_preview) = make_icon_tab(RightModuleId::Preview, None);
-        tab_preview_btn.set_active(true);
-        let (tab_git_btn, badge_git) = make_icon_tab(RightModuleId::Git, Some(&tab_preview_btn));
-        let (tab_agent_btn, badge_agent) =
-            make_icon_tab(RightModuleId::Agent, Some(&tab_preview_btn));
-        let (tab_objects_btn, badge_objects) =
-            make_icon_tab(RightModuleId::Objects, Some(&tab_preview_btn));
-        let (tab_term_btn, badge_term) =
-            make_icon_tab(RightModuleId::Terminal, Some(&tab_preview_btn));
+        let mut primary_tabs: HashMap<RightModuleId, (gtk::ToggleButton, gtk::Label, gtk::Label)> =
+            HashMap::with_capacity(RightModuleId::PRIMARY.len());
+        for id in RightModuleId::PRIMARY {
+            let tab = make_icon_tab(id, id.title());
+            tabs_box.append(&tab.0);
+            primary_tabs.insert(id, tab);
+        }
 
         header.pack_start(&tabs_box);
 
+        let (tab_term_btn, title_term, badge_term) =
+            make_icon_tab(RightModuleId::Terminal, "Терминал (Ctrl+`)");
+        tab_term_btn.add_css_class("workspace-terminal-toggle");
+
+        let header_sep = gtk::Separator::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(2)
+            .margin_end(2)
+            .build();
+
         let mode_btn = gtk::Button::builder()
-            .icon_name("view-paged-symbolic")
-            .tooltip_text("Переключить режим: Модульный стек (VS Code) / Вкладки")
+            .icon_name("view-list-symbolic")
+            .tooltip_text("Многопанельный стек (сейчас: Рабочая область)")
             .focus_on_click(false)
             .css_classes(["flat", "circular"])
             .build();
@@ -183,7 +210,7 @@ impl PreviewPane {
         let modules_menu_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(3)
-            .width_request(216)
+            .width_request(232)
             .build();
         let modules_popover = gtk::Popover::builder()
             .has_arrow(false)
@@ -210,6 +237,8 @@ impl PreviewPane {
         header.pack_end(&close_btn);
         header.pack_end(&modules_menu_btn);
         header.pack_end(&mode_btn);
+        header.pack_end(&header_sep);
+        header.pack_end(&tab_term_btn);
 
         // Module bodies
         let preview_widgets = build_preview_tabs_panel();
@@ -218,50 +247,25 @@ impl PreviewPane {
         let agent_widgets = agent_panel::build_agent_panel();
         let term_widgets = terminal::build_terminal_panel();
 
-        // Build modular collapsible frames around each of the 5 module bodies
+        // Build framed module cards around each of the 5 module bodies
         let mut mod_map = HashMap::new();
-        mod_map.insert(
-            RightModuleId::Preview,
-            build_module_panel(
-                RightModuleId::Preview,
-                preview_widgets.stack.clone().upcast(),
-                tab_preview_btn,
-                badge_preview,
-            ),
-        );
-        mod_map.insert(
-            RightModuleId::Objects,
-            build_module_panel(
-                RightModuleId::Objects,
-                objects_widgets.root.clone().upcast(),
-                tab_objects_btn,
-                badge_objects,
-            ),
-        );
-        mod_map.insert(
-            RightModuleId::Git,
-            build_module_panel(
-                RightModuleId::Git,
-                git_widgets.root.clone().upcast(),
-                tab_git_btn,
-                badge_git,
-            ),
-        );
-        mod_map.insert(
-            RightModuleId::Agent,
-            build_module_panel(
-                RightModuleId::Agent,
-                agent_widgets.scroll.clone().upcast(),
-                tab_agent_btn,
-                badge_agent,
-            ),
-        );
+        let primary_bodies: [(RightModuleId, gtk::Widget); 4] = [
+            (RightModuleId::Preview, preview_widgets.stack.clone().upcast()),
+            (RightModuleId::Objects, objects_widgets.root.clone().upcast()),
+            (RightModuleId::Git, git_widgets.root.clone().upcast()),
+            (RightModuleId::Agent, agent_widgets.scroll.clone().upcast()),
+        ];
+        for (id, body) in primary_bodies {
+            let (btn, title, badge) = primary_tabs.remove(&id).unwrap();
+            mod_map.insert(id, build_module_panel(id, body, btn, title, badge));
+        }
         mod_map.insert(
             RightModuleId::Terminal,
             build_module_panel(
                 RightModuleId::Terminal,
                 term_widgets.root.clone().upcast(),
                 tab_term_btn,
+                title_term,
                 badge_term,
             ),
         );
@@ -271,6 +275,7 @@ impl PreviewPane {
             .spacing(0)
             .vexpand(true)
             .hexpand(true)
+            .css_classes(["workspace-host"])
             .build();
 
         let toolbar_view = adw::ToolbarView::new();
@@ -342,10 +347,15 @@ impl PreviewPane {
             tab_menu_close_others_btn: preview_widgets.menu_close_others_btn.clone(),
             ctx_close_others_action: preview_widgets.ctx_close_others_action.clone(),
             objects_list: objects_widgets.list.clone(),
+            objects_scroll: objects_widgets.scroll.clone(),
             objects_empty: objects_widgets.empty.clone(),
             git_branch_label: git_widgets.branch_label.clone(),
             git_list: git_widgets.list.clone(),
+            git_scroll: git_widgets.scroll.clone(),
             git_empty: git_widgets.empty.clone(),
+            git_empty_title: git_widgets.empty_title.clone(),
+            git_empty_desc: git_widgets.empty_desc.clone(),
+            git_attach_btn: git_widgets.attach_btn.clone(),
             git_changes: Rc::clone(&git_changes),
             agent_empty: agent_widgets.empty.clone(),
             agent_todo_section: agent_widgets.todo_section.clone(),
@@ -355,6 +365,8 @@ impl PreviewPane {
             agent_subagents_hdr: agent_widgets.subagents_hdr.clone(),
             agent_subagents_list: agent_widgets.subagents_list.clone(),
             agent_subagents: Rc::clone(&agent_subagents),
+            term_drawer_title: term_widgets.drawer_title.clone(),
+            term_drawer_close_btn: term_widgets.drawer_close_btn.clone(),
             term_cwd_label: term_widgets.cwd_label.clone(),
             term_output_view: term_widgets.output_view.clone(),
             term_scroller: term_widgets.scroller.clone(),
@@ -526,62 +538,92 @@ impl PreviewPane {
     }
 
     fn wire_shell_controls(&self, mode_btn: &gtk::Button) {
-        // Wire icon rail clicks
+        // Wire top bar module buttons
         for id in RightModuleId::ALL {
             let p = self.clone();
             let btn = self.modules.borrow().get(&id).unwrap().tab_btn.clone();
             btn.connect_toggled(move |b| {
-                if p.suppress_layout_events.get() || !b.is_active() {
+                if p.suppress_layout_events.get() {
                     return;
                 }
-                p.activate_module(id);
+                let is_active = b.is_active();
+                if id.is_terminal() {
+                    p.set_terminal_drawer_open(is_active);
+                    return;
+                }
+                let is_stacked = p.layout.borrow().is_stacked();
+                if is_stacked {
+                    p.set_module_collapsed(id, !is_active);
+                } else if is_active {
+                    p.activate_module(id);
+                } else {
+                    // Keep the active primary tab checked in Workspace mode
+                    p.suppress_layout_events.set(true);
+                    b.set_active(true);
+                    p.suppress_layout_events.set(false);
+                }
             });
         }
 
-        // Wire per-module header controls (collapse, up, down, focus, hide)
+        // Wire Terminal drawer close button (Workspace mode)
+        {
+            let p = self.clone();
+            self.term_drawer_close_btn.connect_clicked(move |_| {
+                p.set_terminal_drawer_open(false);
+            });
+        }
+
+        // Wire per-module card header controls (Stacked mode: collapse, focus, menu up/down/hide)
         for id in RightModuleId::ALL {
             let panel = self.modules.borrow().get(&id).unwrap().clone();
-            if let Some(toggle_w) = panel.header.first_child()
-                && let Ok(toggle_btn) = toggle_w.downcast::<gtk::Button>()
             {
                 let p = self.clone();
-                toggle_btn.connect_clicked(move |_| {
+                panel.toggle_btn.connect_clicked(move |_| {
                     p.toggle_module_collapsed(id);
                 });
             }
-            if let Some(hide_w) = panel.header.last_child()
-                && let Ok(hide_btn) = hide_w.downcast::<gtk::Button>()
             {
                 let p = self.clone();
-                hide_btn.connect_clicked(move |_| {
+                let pop = panel.menu_popover.clone();
+                panel.up_btn.connect_clicked(move |_| {
+                    pop.popdown();
+                    p.move_module(id, -1);
+                });
+            }
+            {
+                let p = self.clone();
+                let pop = panel.menu_popover.clone();
+                panel.down_btn.connect_clicked(move |_| {
+                    pop.popdown();
+                    p.move_module(id, 1);
+                });
+            }
+            {
+                let p = self.clone();
+                let pop = panel.menu_popover.clone();
+                panel.hide_btn.connect_clicked(move |_| {
+                    pop.popdown();
                     p.set_module_visible(id, false);
                 });
             }
             {
                 let p = self.clone();
-                panel.up_btn.connect_clicked(move |_| p.move_module(id, -1));
-            }
-            {
-                let p = self.clone();
-                panel
-                    .down_btn
-                    .connect_clicked(move |_| p.move_module(id, 1));
-            }
-            {
-                let p = self.clone();
                 panel.focus_btn.connect_clicked(move |_| {
-                    p.isolate_module_in_tabs(id);
+                    p.isolate_module_in_workspace(id);
                 });
             }
         }
 
-        // Wire layout mode toggle (VS Code Modular Stack <-> Single Tab mode)
+        // Wire layout mode toggle (Workspace <-> Stacked)
         {
             let p = self.clone();
             mode_btn.connect_clicked(move |_| {
                 {
                     let mut lay = p.layout.borrow_mut();
-                    lay.stacked_mode = !lay.stacked_mode;
+                    lay.mode = match lay.mode {
+                        RightPaneMode::Workspace => RightPaneMode::Stacked,
+                        RightPaneMode::Stacked => RightPaneMode::Workspace,
+                    };
                 }
                 p.rebuild_layout(true);
             });
@@ -593,7 +635,9 @@ impl PreviewPane {
     }
 
     pub fn set_layout(&self, layout: RightPaneLayout) {
-        *self.layout.borrow_mut() = layout.normalized();
+        let norm = layout.normalized();
+        self.active_module.set(norm.active_module);
+        *self.layout.borrow_mut() = norm;
         self.rebuild_layout(false);
     }
 
@@ -601,11 +645,7 @@ impl PreviewPane {
         self.layout.borrow().normalized()
     }
 
-    fn record_paned_position(&self, id: RightModuleId, pos: i32) {
-        let changed = self.layout.borrow_mut().set_paned_position(id, pos);
-        if !changed {
-            return;
-        }
+    fn schedule_layout_persist(&self) {
         if let Some(src) = self.paned_save_timer.borrow_mut().take() {
             src.remove();
         }
@@ -618,6 +658,18 @@ impl PreviewPane {
             }
         });
         *self.paned_save_timer.borrow_mut() = Some(src);
+    }
+
+    fn record_paned_position(&self, id: RightModuleId, pos: i32) {
+        if self.layout.borrow_mut().set_paned_position(id, pos) {
+            self.schedule_layout_persist();
+        }
+    }
+
+    fn record_terminal_drawer_position(&self, pos: i32) {
+        if self.layout.borrow_mut().set_terminal_drawer_position(pos) {
+            self.schedule_layout_persist();
+        }
     }
 
     pub fn connect_layout_changed<F: Fn(RightPaneLayout) + 'static>(&self, cb: F) {
@@ -669,14 +721,78 @@ impl PreviewPane {
     }
 
     pub fn show_terminal_tab(&self) {
-        self.activate_module(RightModuleId::Terminal);
+        self.set_terminal_drawer_open(true);
+    }
+
+    /// Toggles the bottom Terminal drawer (or Terminal panel in Stacked mode).
+    /// Returns `true` if the terminal is now open.
+    pub fn toggle_terminal_drawer(&self) -> bool {
+        let open_now = {
+            let lay = self.layout.borrow();
+            if lay.is_stacked() {
+                let is_open = !lay.hidden_modules.contains(&RightModuleId::Terminal)
+                    && !lay.collapsed_modules.contains(&RightModuleId::Terminal);
+                !is_open
+            } else {
+                !lay.terminal_drawer_open
+            }
+        };
+        self.set_terminal_drawer_open(open_now);
+        open_now
+    }
+
+    fn focus_terminal_input(&self) {
         let e = self.term_entry.clone();
         glib::idle_add_local_once(move || {
             e.grab_focus();
         });
     }
 
+    fn set_terminal_drawer_open(&self, open: bool) {
+        let changed = {
+            let mut lay = self.layout.borrow_mut();
+            if lay.is_stacked() {
+                let mut c = false;
+                if open {
+                    if let Some(pos) = lay
+                        .hidden_modules
+                        .iter()
+                        .position(|&m| m == RightModuleId::Terminal)
+                    {
+                        lay.hidden_modules.remove(pos);
+                        c = true;
+                    }
+                    if let Some(pos) = lay
+                        .collapsed_modules
+                        .iter()
+                        .position(|&m| m == RightModuleId::Terminal)
+                    {
+                        lay.collapsed_modules.remove(pos);
+                        c = true;
+                    }
+                } else if !lay.collapsed_modules.contains(&RightModuleId::Terminal) {
+                    lay.collapsed_modules.push(RightModuleId::Terminal);
+                    c = true;
+                }
+                c
+            } else if lay.terminal_drawer_open != open {
+                lay.terminal_drawer_open = open;
+                true
+            } else {
+                false
+            }
+        };
+        self.rebuild_layout(changed);
+        if open {
+            self.focus_terminal_input();
+        }
+    }
+
     pub(super) fn activate_module(&self, id: RightModuleId) {
+        if id.is_terminal() {
+            self.set_terminal_drawer_open(true);
+            return;
+        }
         let mut changed = false;
         {
             let mut lay = self.layout.borrow_mut();
@@ -684,10 +800,13 @@ impl PreviewPane {
                 lay.hidden_modules.remove(pos);
                 changed = true;
             }
-            if lay.stacked_mode
-                && let Some(pos) = lay.collapsed_modules.iter().position(|&m| m == id)
-            {
-                lay.collapsed_modules.remove(pos);
+            if lay.is_stacked() {
+                if let Some(pos) = lay.collapsed_modules.iter().position(|&m| m == id) {
+                    lay.collapsed_modules.remove(pos);
+                    changed = true;
+                }
+            } else if lay.active_module != id {
+                lay.active_module = id;
                 changed = true;
             }
         }
@@ -695,26 +814,57 @@ impl PreviewPane {
         self.rebuild_layout(changed);
     }
 
-    fn isolate_module_in_tabs(&self, id: RightModuleId) {
+    fn isolate_module_in_workspace(&self, id: RightModuleId) {
         {
             let mut lay = self.layout.borrow_mut();
-            lay.stacked_mode = false;
+            lay.mode = RightPaneMode::Workspace;
             lay.hidden_modules.retain(|&m| m != id);
+            if id.is_terminal() {
+                lay.terminal_drawer_open = true;
+            } else {
+                lay.active_module = id;
+            }
         }
-        self.active_module.set(id);
+        if !id.is_terminal() {
+            self.active_module.set(id);
+        }
         self.rebuild_layout(true);
+        if id.is_terminal() {
+            self.focus_terminal_input();
+        }
     }
 
     fn toggle_module_collapsed(&self, id: RightModuleId) {
-        {
+        let now_collapsed = !self.layout.borrow().collapsed_modules.contains(&id);
+        self.set_module_collapsed(id, now_collapsed);
+    }
+
+    fn set_module_collapsed(&self, id: RightModuleId, collapsed: bool) {
+        let changed = {
             let mut lay = self.layout.borrow_mut();
-            if let Some(pos) = lay.collapsed_modules.iter().position(|&m| m == id) {
-                lay.collapsed_modules.remove(pos);
+            if collapsed {
+                if !lay.collapsed_modules.contains(&id) {
+                    lay.collapsed_modules.push(id);
+                    true
+                } else {
+                    false
+                }
             } else {
-                lay.collapsed_modules.push(id);
+                let mut c = false;
+                if let Some(pos) = lay.hidden_modules.iter().position(|&m| m == id) {
+                    lay.hidden_modules.remove(pos);
+                    c = true;
+                }
+                if let Some(pos) = lay.collapsed_modules.iter().position(|&m| m == id) {
+                    lay.collapsed_modules.remove(pos);
+                    c = true;
+                }
+                c
             }
+        };
+        if changed {
+            self.rebuild_layout(true);
         }
-        self.rebuild_layout(true);
     }
 
     fn set_module_visible(&self, id: RightModuleId, visible: bool) {
@@ -723,16 +873,18 @@ impl PreviewPane {
             if visible {
                 lay.hidden_modules.retain(|&m| m != id);
             } else {
-                // Keep at least one module visible
-                let visible_count = lay
-                    .module_order
-                    .iter()
-                    .filter(|m| !lay.hidden_modules.contains(m))
-                    .count();
-                if visible_count <= 1 {
-                    (self.on_toast)("Должен остаться хотя бы один видимый модуль");
-                    self.rebuild_modules_menu();
-                    return;
+                // Keep at least one primary module visible
+                if !id.is_terminal() {
+                    let visible_primary = lay
+                        .module_order
+                        .iter()
+                        .filter(|m| !m.is_terminal() && !lay.hidden_modules.contains(m))
+                        .count();
+                    if visible_primary <= 1 {
+                        (self.on_toast)("Должен остаться хотя бы один основной модуль");
+                        self.rebuild_modules_menu();
+                        return;
+                    }
                 }
                 if !lay.hidden_modules.contains(&id) {
                     lay.hidden_modules.push(id);
@@ -776,17 +928,24 @@ impl PreviewPane {
     fn rebuild_layout(&self, emit_change: bool) {
         let lay = self.layout.borrow().normalized();
         *self.layout.borrow_mut() = lay.clone();
+        let active = lay.resolved_primary_module();
+        self.active_module.set(active);
 
         // Update header mode icon
-        if lay.stacked_mode {
+        if lay.is_stacked() {
             self.mode_btn.set_icon_name("view-paged-symbolic");
             self.mode_btn
-                .set_tooltip_text(Some("Режим вкладок (сейчас: Модульный стек VS Code)"));
+                .set_tooltip_text(Some("Режим рабочей области (сейчас: Многопанельный стек)"));
         } else {
             self.mode_btn.set_icon_name("view-list-symbolic");
             self.mode_btn
-                .set_tooltip_text(Some("Модульный стек как в VS Code (сейчас: Вкладки)"));
+                .set_tooltip_text(Some("Многопанельный стек (сейчас: Рабочая область)"));
         }
+
+        // Terminal drawer header chrome appears only in Workspace drawer mode
+        let show_drawer_chrome = !lay.is_stacked();
+        self.term_drawer_title.set_visible(show_drawer_chrome);
+        self.term_drawer_close_btn.set_visible(show_drawer_chrome);
 
         // Detach every module frame cleanly from its previous parent (`modules_host` or ephemeral `Paned`)
         {
@@ -816,27 +975,38 @@ impl PreviewPane {
             .copied()
             .filter(|m| !lay.hidden_modules.contains(m))
             .collect();
+        let visible_primary = lay.visible_primary_modules();
 
-        let mut active = self.active_module.get();
-        if !visible_ids.contains(&active) {
-            active = visible_ids.first().copied().unwrap_or(RightModuleId::Preview);
-            self.active_module.set(active);
-        }
-
+        // Sync top bar switcher buttons
         self.suppress_layout_events.set(true);
         {
             let mods = self.modules.borrow();
             for id in RightModuleId::ALL {
-                if let Some(p) = mods.get(&id) {
+                let Some(p) = mods.get(&id) else {
+                    continue;
+                };
+                if lay.is_stacked() {
                     let is_vis = visible_ids.contains(&id);
+                    let is_open = is_vis && !lay.collapsed_modules.contains(&id);
                     p.tab_btn.set_visible(is_vis);
-                    p.tab_btn.set_active(id == active);
+                    p.tab_btn.set_active(is_open);
+                    p.tab_title.set_visible(false);
+                } else if id.is_terminal() {
+                    p.tab_btn.set_visible(true);
+                    p.tab_btn.set_active(lay.terminal_drawer_open);
+                    p.tab_title.set_visible(false);
+                } else {
+                    let is_vis = visible_primary.contains(&id);
+                    let is_cur = id == active;
+                    p.tab_btn.set_visible(is_vis);
+                    p.tab_btn.set_active(is_cur);
+                    p.tab_title.set_visible(is_cur);
                 }
             }
         }
         self.suppress_layout_events.set(false);
 
-        if lay.stacked_mode {
+        if lay.is_stacked() {
             let mods = self.modules.borrow();
             let mut entries: Vec<(RightModuleId, gtk::Widget, bool)> = Vec::new();
             let vis_len = visible_ids.len();
@@ -848,6 +1018,11 @@ impl PreviewPane {
                 panel.header.set_visible(true);
                 panel.body.set_visible(!collapsed);
                 panel.frame.set_vexpand(!collapsed);
+                if collapsed {
+                    panel.frame.add_css_class("workspace-card-collapsed");
+                } else {
+                    panel.frame.remove_css_class("workspace-card-collapsed");
+                }
                 panel.chevron.set_icon_name(Some(if collapsed {
                     "pan-end-symbolic"
                 } else {
@@ -864,12 +1039,38 @@ impl PreviewPane {
                 self.modules_host.append(&root_widget);
             }
         } else {
-            let mods = self.modules.borrow();
-            if let Some(panel) = mods.get(&active) {
-                panel.header.set_visible(false);
-                panel.body.set_visible(true);
-                panel.frame.set_vexpand(true);
-                self.modules_host.append(&panel.frame);
+            let (primary_frame, term_frame) = {
+                let mods = self.modules.borrow();
+                let primary = mods.get(&active).map(|p| {
+                    p.header.set_visible(false);
+                    p.body.set_visible(true);
+                    p.frame.set_vexpand(true);
+                    p.frame.remove_css_class("workspace-card-collapsed");
+                    p.frame.clone()
+                });
+                let term = if lay.terminal_drawer_open {
+                    mods.get(&RightModuleId::Terminal).map(|p| {
+                        p.header.set_visible(false);
+                        p.body.set_visible(true);
+                        p.frame.set_vexpand(true);
+                        p.frame.remove_css_class("workspace-card-collapsed");
+                        p.frame.clone()
+                    })
+                } else {
+                    None
+                };
+                (primary, term)
+            };
+
+            match (primary_frame, term_frame) {
+                (Some(primary), Some(term)) => {
+                    let split = self.build_workspace_terminal_split(&lay, primary, term);
+                    self.modules_host.append(&split);
+                }
+                (Some(primary), None) => {
+                    self.modules_host.append(&primary);
+                }
+                _ => {}
             }
         }
 
@@ -890,16 +1091,81 @@ impl PreviewPane {
             self.modules_menu_box.remove(&c);
         }
 
+        let lay = self.layout.borrow().normalized();
+
         self.modules_menu_box.append(
             &gtk::Label::builder()
-                .label("Модули панели")
+                .label("Режим панели")
                 .halign(gtk::Align::Start)
                 .css_classes(["caption", "dim-label", "composer-ac-header"])
                 .build(),
         );
 
-        let lay = self.layout.borrow().normalized();
+        let mode_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(4)
+            .margin_start(6)
+            .margin_end(6)
+            .margin_bottom(4)
+            .css_classes(["linked"])
+            .build();
+        let ws_btn = gtk::ToggleButton::builder()
+            .label("Рабочая")
+            .active(!lay.is_stacked())
+            .hexpand(true)
+            .focus_on_click(false)
+            .css_classes(["caption"])
+            .build();
+        let stack_btn = gtk::ToggleButton::builder()
+            .label("Стек")
+            .active(lay.is_stacked())
+            .group(&ws_btn)
+            .hexpand(true)
+            .focus_on_click(false)
+            .css_classes(["caption"])
+            .build();
+        {
+            let p = self.clone();
+            ws_btn.connect_toggled(move |b| {
+                if b.is_active() && p.layout.borrow().is_stacked() {
+                    p.layout.borrow_mut().mode = RightPaneMode::Workspace;
+                    p.rebuild_layout(true);
+                }
+            });
+        }
+        {
+            let p = self.clone();
+            stack_btn.connect_toggled(move |b| {
+                if b.is_active() && !p.layout.borrow().is_stacked() {
+                    p.layout.borrow_mut().mode = RightPaneMode::Stacked;
+                    p.rebuild_layout(true);
+                }
+            });
+        }
+        mode_row.append(&ws_btn);
+        mode_row.append(&stack_btn);
+        self.modules_menu_box.append(&mode_row);
+
+        self.modules_menu_box.append(
+            &gtk::Separator::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .margin_top(2)
+                .margin_bottom(2)
+                .build(),
+        );
+
+        self.modules_menu_box.append(
+            &gtk::Label::builder()
+                .label("Видимые модули")
+                .halign(gtk::Align::Start)
+                .css_classes(["caption", "dim-label", "composer-ac-header"])
+                .build(),
+        );
+
         for id in &lay.module_order {
+            if !lay.is_stacked() && id.is_terminal() {
+                continue;
+            }
             let is_visible = !lay.hidden_modules.contains(id);
             let row = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
@@ -931,6 +1197,38 @@ impl PreviewPane {
             row.append(&lbl);
             row.append(&chk);
             self.modules_menu_box.append(&row);
+        }
+
+        if !lay.is_stacked() {
+            let term_row = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(8)
+                .margin_start(6)
+                .margin_end(6)
+                .margin_top(2)
+                .margin_bottom(2)
+                .valign(gtk::Align::Center)
+                .build();
+            let ic = gtk::Image::from_icon_name(RightModuleId::Terminal.icon_name());
+            ic.add_css_class("sidebar-nav-icon");
+            let lbl = gtk::Label::builder()
+                .label("Нижний терминал (Ctrl+`)")
+                .halign(gtk::Align::Start)
+                .hexpand(true)
+                .css_classes(["caption"])
+                .build();
+            let chk = gtk::CheckButton::builder()
+                .active(lay.terminal_drawer_open)
+                .focus_on_click(false)
+                .build();
+            let p = self.clone();
+            chk.connect_toggled(move |c| {
+                p.set_terminal_drawer_open(c.is_active());
+            });
+            term_row.append(&ic);
+            term_row.append(&lbl);
+            term_row.append(&chk);
+            self.modules_menu_box.append(&term_row);
         }
 
         self.modules_menu_box.append(
@@ -977,6 +1275,7 @@ fn build_module_panel(
     id: RightModuleId,
     body: gtk::Widget,
     tab_btn: gtk::ToggleButton,
+    tab_title: gtk::Label,
     tab_badge: gtk::Label,
 ) -> ModulePanel {
     let frame = gtk::Box::builder()
@@ -984,13 +1283,15 @@ fn build_module_panel(
         .spacing(0)
         .vexpand(true)
         .hexpand(true)
+        .overflow(gtk::Overflow::Hidden)
+        .css_classes(["workspace-zone-card"])
         .build();
 
     let hdr = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(4)
         .valign(gtk::Align::Center)
-        .css_classes(["vscode-section-header"])
+        .css_classes(["workspace-card-header"])
         .build();
 
     let chevron = gtk::Image::from_icon_name("pan-down-symbolic");
@@ -1027,36 +1328,71 @@ fn build_module_panel(
         .css_classes(["flat", "vscode-section-toggle"])
         .build();
 
-    let up_btn = gtk::Button::builder()
-        .icon_name("go-up-symbolic")
-        .tooltip_text("Переместить модуль выше")
-        .focus_on_click(false)
-        .css_classes(["flat", "circular", "capsule-mini-btn"])
-        .build();
-    let down_btn = gtk::Button::builder()
-        .icon_name("go-down-symbolic")
-        .tooltip_text("Переместить модуль ниже")
-        .focus_on_click(false)
-        .css_classes(["flat", "circular", "capsule-mini-btn"])
-        .build();
     let focus_btn = gtk::Button::builder()
         .icon_name("view-fullscreen-symbolic")
-        .tooltip_text("Развернуть только этот модуль (режим вкладок)")
+        .tooltip_text("Открыть в режиме рабочей области")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
-    let hide_btn = gtk::Button::builder()
-        .icon_name("window-close-symbolic")
-        .tooltip_text("Скрыть модуль (можно вернуть в меню ⋮)")
+
+    // Compact overflow popover for reorder & hide (avoids micro-button clutter on every header)
+    let menu_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .margin_top(4)
+        .margin_bottom(4)
+        .margin_start(4)
+        .margin_end(4)
+        .build();
+
+    let make_action_row = |icon_name: &str, text: &str| -> gtk::Button {
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .valign(gtk::Align::Center)
+            .build();
+        let ic = gtk::Image::from_icon_name(icon_name);
+        ic.add_css_class("sidebar-nav-icon");
+        let lbl = gtk::Label::builder()
+            .label(text)
+            .halign(gtk::Align::Start)
+            .hexpand(true)
+            .css_classes(["caption"])
+            .build();
+        row.append(&ic);
+        row.append(&lbl);
+        gtk::Button::builder()
+            .child(&row)
+            .focus_on_click(false)
+            .css_classes(["flat", "preview-tab-action-row"])
+            .build()
+    };
+
+    let up_btn = make_action_row("go-up-symbolic", "Переместить выше");
+    let down_btn = make_action_row("go-down-symbolic", "Переместить ниже");
+    let hide_btn = make_action_row("window-close-symbolic", "Скрыть модуль");
+    menu_box.append(&up_btn);
+    menu_box.append(&down_btn);
+    menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    menu_box.append(&hide_btn);
+
+    let menu_popover = gtk::Popover::builder()
+        .has_arrow(false)
+        .position(gtk::PositionType::Bottom)
+        .css_classes(["composer-ac-popover"])
+        .child(&menu_box)
+        .build();
+    let menu_btn = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .popover(&menu_popover)
+        .tooltip_text("Действия с модулем")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
 
     hdr.append(&toggle_btn);
-    hdr.append(&up_btn);
-    hdr.append(&down_btn);
     hdr.append(&focus_btn);
-    hdr.append(&hide_btn);
+    hdr.append(&menu_btn);
 
     frame.append(&hdr);
     frame.append(&body);
@@ -1064,13 +1400,17 @@ fn build_module_panel(
     ModulePanel {
         frame,
         header: hdr,
+        toggle_btn,
         chevron,
         badge_label,
         up_btn,
         down_btn,
         focus_btn,
+        hide_btn,
+        menu_popover,
         body,
         tab_btn,
+        tab_title,
         tab_badge,
     }
 }
@@ -1127,19 +1467,25 @@ fn wire_resize_handle(
     resize_handle.add_controller(drag);
 }
 
-pub(super) fn build_empty_placeholder(icon_name: &str, title: &str, description: &str) -> gtk::Box {
+pub(super) fn build_empty_placeholder_parts(
+    icon_name: &str,
+    title: &str,
+    description: &str,
+) -> (gtk::Box, gtk::Label, gtk::Label) {
     let box_el = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(8)
+        .spacing(6)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
         .vexpand(true)
-        .margin_start(24)
-        .margin_end(24)
+        .margin_top(18)
+        .margin_bottom(18)
+        .margin_start(22)
+        .margin_end(22)
         .build();
     let ic = gtk::Image::builder()
         .icon_name(icon_name)
-        .pixel_size(32)
+        .pixel_size(26)
         .css_classes(["dim-label"])
         .build();
     let t = gtk::Label::builder()
@@ -1155,10 +1501,98 @@ pub(super) fn build_empty_placeholder(icon_name: &str, title: &str, description:
     box_el.append(&ic);
     box_el.append(&t);
     box_el.append(&d);
-    box_el
+    (box_el, t, d)
+}
+
+pub(super) fn build_empty_placeholder(icon_name: &str, title: &str, description: &str) -> gtk::Box {
+    build_empty_placeholder_parts(icon_name, title, description).0
 }
 
 impl PreviewPane {
+    fn build_workspace_terminal_split(
+        &self,
+        lay: &RightPaneLayout,
+        primary: gtk::Box,
+        term: gtk::Box,
+    ) -> gtk::Paned {
+        let paned = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .wide_handle(true)
+            .start_child(&primary)
+            .end_child(&term)
+            .resize_start_child(true)
+            .resize_end_child(true)
+            .shrink_start_child(false)
+            .shrink_end_child(false)
+            .vexpand(true)
+            .hexpand(true)
+            .css_classes(["workspace-paned"])
+            .build();
+
+        if let Some(saved) = lay.terminal_drawer_position {
+            paned.set_position(saved);
+        }
+
+        let settled = Rc::new(Cell::new(false));
+        {
+            let p_map = self.clone();
+            let settled_map = Rc::clone(&settled);
+            paned.connect_map(move |w| {
+                settled_map.set(false);
+                if let Some(saved) = p_map.layout.borrow().terminal_drawer_position {
+                    w.set_position(saved);
+                }
+                let weak_alloc = w.downgrade();
+                let p_alloc = p_map.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(w_alive) = weak_alloc.upgrade()
+                        && w_alive.is_mapped()
+                    {
+                        let h = w_alive.height();
+                        if h >= 200 {
+                            let target = p_alloc.layout.borrow().resolved_terminal_split(h);
+                            w_alive.set_position(target);
+                        }
+                    }
+                });
+                let weak = w.downgrade();
+                let settled_tick = Rc::clone(&settled_map);
+                glib::timeout_add_local_once(Duration::from_millis(160), move || {
+                    if let Some(w_alive) = weak.upgrade()
+                        && w_alive.is_mapped()
+                    {
+                        settled_tick.set(true);
+                    }
+                });
+            });
+        }
+        {
+            let settled_unmap = Rc::clone(&settled);
+            paned.connect_unmap(move |_| {
+                settled_unmap.set(false);
+            });
+        }
+        {
+            let p_pos = self.clone();
+            let settled_pos = Rc::clone(&settled);
+            paned.connect_position_notify(move |w| {
+                if !settled_pos.get()
+                    || p_pos.suppress_layout_events.get()
+                    || !w.is_mapped()
+                    || w.height() < 160
+                {
+                    return;
+                }
+                let pos = w.position();
+                if pos >= RightPaneLayout::PANED_MIN_POSITION {
+                    p_pos.record_terminal_drawer_position(pos);
+                }
+            });
+        }
+
+        paned
+    }
+
     fn build_paned_stack(
         &self,
         lay: &RightPaneLayout,
@@ -1188,8 +1622,8 @@ impl PreviewPane {
                 .shrink_start_child(false)
                 .shrink_end_child(false)
                 .vexpand(!both_collapsed)
+                .css_classes(["workspace-paned"])
                 .build();
-            paned.add_css_class("vscode-paned");
 
             if let Some(key_id) = active_keys[splitter_idx] {
                 if let Some(saved_pos) = lay.paned_position(key_id) {
@@ -1262,7 +1696,7 @@ struct PreviewTabsWidgets {
 
 fn build_preview_tabs_panel() -> PreviewTabsWidgets {
     let empty = build_empty_placeholder(
-        "view-reveal-symbolic",
+        "agy-preview-symbolic",
         "Предпросмотр объекта",
         "Нажмите на капсулу diff, блок кода, изображение или ссылку на файл в чате, чтобы открыть во вкладке.",
     );

@@ -35,7 +35,7 @@ pub(super) fn build_agent_panel() -> AgentPanelWidgets {
         .build();
 
     let agent_empty = build_empty_placeholder(
-        "view-list-symbolic",
+        "agy-subagent-symbolic",
         "Нет задач и субагентов",
         "План шагов (Todo) и запущенные субагенты активной сессии появятся здесь.",
     );
@@ -143,7 +143,7 @@ pub(super) fn wire_agent_panel(
                     } else {
                         "Субагент".into()
                     }),
-                    icon_name: "system-users-symbolic",
+                    icon_name: "agy-subagent-symbolic",
                     badge: sa.type_name,
                     kind: PreviewObjectKind::MarkdownText { markdown: md },
                 });
@@ -253,7 +253,7 @@ impl PreviewPane {
                         row_box.append(&ic);
                     }
                     SubagentStatus::Completed => {
-                        let ic = gtk::Image::from_icon_name("system-users-symbolic");
+                        let ic = gtk::Image::from_icon_name("agy-subagent-symbolic");
                         ic.add_css_class("tool-status-ok");
                         row_box.append(&ic);
                     }

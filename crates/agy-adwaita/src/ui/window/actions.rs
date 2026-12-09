@@ -266,6 +266,19 @@ impl MainWindow {
         });
         self.window.add_action(&toggle_prev);
 
+        let toggle_term = gio::SimpleAction::new("toggle-terminal", None);
+        let w = self.clone();
+        toggle_term.connect_activate(move |_, _| {
+            if !w.right_split.shows_sidebar() {
+                w.right_split.set_show_sidebar(true);
+                w.preview_toggle_btn.set_visible(true);
+                w.preview_pane.show_terminal_tab();
+            } else {
+                w.preview_pane.toggle_terminal_drawer();
+            }
+        });
+        self.window.add_action(&toggle_term);
+
         let close_prev_tab = gio::SimpleAction::new("close-preview-tab", None);
         let w = self.clone();
         close_prev_tab.connect_activate(move |_, _| {
@@ -297,6 +310,7 @@ impl MainWindow {
         app.set_accels_for_action("win.command-palette", &["<Primary>k"]);
         app.set_accels_for_action("win.toggle-sidebar", &["<Primary>b"]);
         app.set_accels_for_action("win.toggle-preview", &["<Primary><Shift>i"]);
+        app.set_accels_for_action("win.toggle-terminal", &["<Primary>grave"]);
         app.set_accels_for_action("win.close-preview-tab", &["<Primary>w"]);
         app.set_accels_for_action("win.focus-search", &["<Primary><Shift>f"]);
         app.set_accels_for_action("win.focus-input", &["<Primary>l"]);

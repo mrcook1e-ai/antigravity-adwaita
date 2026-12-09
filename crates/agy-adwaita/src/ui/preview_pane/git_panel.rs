@@ -7,13 +7,16 @@ use gtk::prelude::*;
 
 use crate::state::{GitFileChange, GitRepoInfo, RightModuleId, folder_display_name};
 
-use super::{PreviewPane, build_empty_placeholder};
+use super::PreviewPane;
 
 pub(super) struct GitPanelWidgets {
     pub root: gtk::Box,
     pub branch_label: gtk::Label,
     pub list: gtk::ListBox,
+    pub scroll: gtk::ScrolledWindow,
     pub empty: gtk::Box,
+    pub empty_title: gtk::Label,
+    pub empty_desc: gtk::Label,
     pub refresh_btn: gtk::Button,
     pub attach_btn: gtk::Button,
 }
@@ -21,7 +24,7 @@ pub(super) struct GitPanelWidgets {
 pub(super) fn build_git_panel() -> GitPanelWidgets {
     let git_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(4)
+        .spacing(0)
         .vexpand(true)
         .build();
 
@@ -29,8 +32,10 @@ pub(super) fn build_git_panel() -> GitPanelWidgets {
         .orientation(gtk::Orientation::Horizontal)
         .spacing(6)
         .valign(gtk::Align::Center)
-        .css_classes(["preview-meta-bar"])
+        .css_classes(["workspace-sub-bar"])
         .build();
+    let git_icon = gtk::Image::from_icon_name("agy-git-branch-symbolic");
+    git_icon.add_css_class("sidebar-nav-icon");
     let git_branch_label = gtk::Label::builder()
         .label("Нет Git-репозитория")
         .halign(gtk::Align::Start)
@@ -42,14 +47,16 @@ pub(super) fn build_git_panel() -> GitPanelWidgets {
         .icon_name("mail-attachment-symbolic")
         .tooltip_text("Прикрепить git diff к следующему сообщению")
         .focus_on_click(false)
-        .css_classes(["flat", "circular"])
+        .sensitive(false)
+        .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let git_refresh_btn = gtk::Button::builder()
         .icon_name("view-refresh-symbolic")
         .tooltip_text("Обновить git status")
         .focus_on_click(false)
-        .css_classes(["flat", "circular"])
+        .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
+    git_hdr.append(&git_icon);
     git_hdr.append(&git_branch_label);
     git_hdr.append(&git_attach_btn);
     git_hdr.append(&git_refresh_btn);
@@ -59,8 +66,8 @@ pub(super) fn build_git_panel() -> GitPanelWidgets {
         .css_classes(["navigation-sidebar", "preview-objects-list"])
         .build();
 
-    let git_empty = build_empty_placeholder(
-        "folder-symbolic",
+    let (git_empty, git_empty_title, git_empty_desc) = super::build_empty_placeholder_parts(
+        "agy-git-branch-symbolic",
         "Нет изменений Git",
         "В текущем рабочем дереве нет изменённых или неотслеживаемых файлов.",
     );
@@ -69,6 +76,7 @@ pub(super) fn build_git_panel() -> GitPanelWidgets {
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .vexpand(true)
+        .visible(false)
         .child(&git_list)
         .build();
 
@@ -80,7 +88,10 @@ pub(super) fn build_git_panel() -> GitPanelWidgets {
         root: git_box,
         branch_label: git_branch_label,
         list: git_list,
+        scroll: git_scroll,
         empty: git_empty,
+        empty_title: git_empty_title,
+        empty_desc: git_empty_desc,
         refresh_btn: git_refresh_btn,
         attach_btn: git_attach_btn,
     }
@@ -130,14 +141,19 @@ impl PreviewPane {
         let Some(repo) = info else {
             self.set_module_badge(RightModuleId::Git, None);
             self.git_branch_label.set_label("Папка вне Git");
+            self.git_empty_title.set_label("Папка вне Git");
+            self.git_empty_desc
+                .set_label("Откройте проект с Git-репозиторием, чтобы видеть ветку и изменённые файлы.");
             self.git_empty.set_visible(true);
+            self.git_scroll.set_visible(false);
+            self.git_attach_btn.set_sensitive(false);
             return;
         };
 
         let count = repo.changes.len();
         self.set_module_badge(RightModuleId::Git, (count > 0).then_some(count));
 
-        let mut hdr = format!("⎇ {}", repo.current_branch);
+        let mut hdr = repo.current_branch.clone();
         if repo.is_unborn {
             hdr.push_str(" (без коммитов)");
         }
@@ -148,7 +164,14 @@ impl PreviewPane {
             hdr.push_str(&format!(" ↓{}", repo.behind));
         }
         self.git_branch_label.set_label(&hdr);
+        if count == 0 {
+            self.git_empty_title.set_label("Нет изменений Git");
+            self.git_empty_desc
+                .set_label("В текущем рабочем дереве нет изменённых или неотслеживаемых файлов.");
+        }
         self.git_empty.set_visible(count == 0);
+        self.git_scroll.set_visible(count > 0);
+        self.git_attach_btn.set_sensitive(count > 0);
 
         *self.git_changes.borrow_mut() = repo.changes.clone();
 

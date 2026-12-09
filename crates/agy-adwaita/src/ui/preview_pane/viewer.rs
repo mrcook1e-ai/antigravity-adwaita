@@ -113,7 +113,7 @@ impl PreviewPane {
             return false;
         }
         let lay = self.layout.borrow();
-        if lay.stacked_mode {
+        if lay.is_stacked() {
             !lay.hidden_modules.contains(&RightModuleId::Preview)
                 && !lay.collapsed_modules.contains(&RightModuleId::Preview)
         } else {
@@ -188,50 +188,46 @@ impl PreviewPane {
     pub(super) fn populate_tab_container(&self, container: &gtk::Box, item: &PreviewItem) {
         Self::clear_container(container);
 
-        // Object meta bar (icon + title + path + Copy / Open external)
+        // Compact single-line path & actions strip (filename is already shown in the active tab)
         let meta_bar = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
+            .spacing(6)
             .valign(gtk::Align::Center)
-            .css_classes(["preview-meta-bar"])
+            .css_classes(["workspace-sub-bar", "preview-path-bar"])
             .build();
 
-        let ic = gtk::Image::from_icon_name(item.icon_name);
-        ic.add_css_class("sidebar-nav-icon");
-
-        let title_col = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(1)
-            .hexpand(true)
-            .build();
-        let title_lbl = gtk::Label::builder()
-            .label(&item.title)
+        let path_text = item
+            .subtitle
+            .as_deref()
+            .or(item.badge.as_deref())
+            .unwrap_or(&item.title);
+        let path_lbl = gtk::Label::builder()
+            .label(path_text)
             .halign(gtk::Align::Start)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .css_classes(["heading"])
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .tooltip_text(path_text)
+            .css_classes(["dim-label", "caption", "monospace"])
             .build();
-        title_col.append(&title_lbl);
+        meta_bar.append(&path_lbl);
 
-        if let Some(sub) = &item.subtitle {
-            let sub_lbl = gtk::Label::builder()
-                .label(sub)
-                .halign(gtk::Align::Start)
-                .ellipsize(gtk::pango::EllipsizeMode::Middle)
-                .tooltip_text(sub)
-                .css_classes(["dim-label", "caption"])
+        if let Some(badge) = &item.badge
+            && item.subtitle.is_some()
+        {
+            let badge_lbl = gtk::Label::builder()
+                .label(badge)
+                .valign(gtk::Align::Center)
+                .css_classes(["caption", "dim-label", "monospace"])
                 .build();
-            title_col.append(&sub_lbl);
+            meta_bar.append(&badge_lbl);
         }
-
-        meta_bar.append(&ic);
-        meta_bar.append(&title_col);
 
         if let Some(copy_text) = extract_copyable_text(&item.kind) {
             let copy_btn = gtk::Button::builder()
                 .icon_name("edit-copy-symbolic")
                 .tooltip_text("Копировать содержимое")
                 .focus_on_click(false)
-                .css_classes(["flat", "circular"])
+                .css_classes(["flat", "circular", "capsule-mini-btn"])
                 .build();
             let toast_cb = Rc::clone(&self.on_toast);
             copy_btn.connect_clicked(move |_| {
@@ -250,7 +246,7 @@ impl PreviewPane {
                 .icon_name("document-open-symbolic")
                 .tooltip_text("Открыть в системном приложении")
                 .focus_on_click(false)
-                .css_classes(["flat", "circular"])
+                .css_classes(["flat", "circular", "capsule-mini-btn"])
                 .build();
             let open_cb = Rc::clone(&self.on_open_file);
             open_btn.connect_clicked(move |_| open_cb(path.clone()));

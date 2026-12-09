@@ -640,11 +640,15 @@ list.sidebar-other-list > row {
     padding: 6px 6px 2px 6px;
 }
 
-/* Right-Side Modular VS Code-style Inspector Pane */
+/* Right-Side Modular IDE Workspace Pane */
 .preview-pane {
     background-color: var(--sidebar-bg-color);
     color: var(--sidebar-fg-color);
-    border-left: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+    border-left: 1px solid color-mix(in srgb, currentColor 9%, transparent);
+}
+
+.preview-pane-header {
+    border-bottom: 1px solid color-mix(in srgb, currentColor 7%, transparent);
 }
 
 .pane-resize-handle {
@@ -657,21 +661,67 @@ list.sidebar-other-list > row {
     background-color: color-mix(in srgb, var(--accent-bg-color) 65%, transparent);
 }
 
+.workspace-switcher {
+    background-color: color-mix(in srgb, currentColor 4.5%, transparent);
+    border-radius: 9px;
+    padding: 2px;
+}
+
 .preview-tab-btn {
     padding: 3px 8px;
     min-height: 26px;
 }
 
 .preview-icon-tab {
-    padding: 3px 6px;
-    min-width: 30px;
-    min-height: 28px;
+    padding: 3px 7px;
+    min-width: 28px;
+    min-height: 26px;
     border-radius: 7px;
+    transition: background-color 120ms ease, color 120ms ease;
 }
 
 .preview-icon-tab:checked {
     background-color: color-mix(in srgb, var(--accent-bg-color) 18%, transparent);
     color: var(--accent-color);
+}
+
+.workspace-tab-title {
+    font-weight: 600;
+}
+
+.workspace-terminal-toggle {
+    min-width: 30px;
+    min-height: 28px;
+    padding: 3px 7px;
+    border-radius: 7px;
+}
+
+.workspace-host {
+    padding: 6px 8px 8px 8px;
+}
+
+.workspace-zone-card {
+    background-color: var(--view-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 11%, transparent);
+    border-radius: 10px;
+    box-shadow: 0 1px 2px color-mix(in srgb, black 5%, transparent);
+}
+
+.workspace-card-collapsed {
+    background-color: color-mix(in srgb, currentColor 3.5%, var(--sidebar-bg-color));
+    border-color: color-mix(in srgb, currentColor 9%, transparent);
+    box-shadow: none;
+}
+
+.workspace-card-header {
+    padding: 3px 6px;
+    background-color: color-mix(in srgb, currentColor 3.8%, var(--view-bg-color));
+    border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.workspace-card-collapsed .workspace-card-header {
+    background-color: transparent;
+    border-bottom: none;
 }
 
 .vscode-rail-badge {
@@ -682,13 +732,6 @@ list.sidebar-other-list > row {
     border-radius: 999px;
     background-color: color-mix(in srgb, var(--accent-bg-color) 85%, transparent);
     color: var(--accent-fg-color);
-}
-
-.vscode-section-header {
-    padding: 2px 6px;
-    border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent);
-    border-bottom: 1px solid color-mix(in srgb, currentColor 6%, transparent);
-    background-color: color-mix(in srgb, currentColor 4%, var(--sidebar-bg-color));
 }
 
 .vscode-section-toggle {
@@ -704,25 +747,47 @@ list.sidebar-other-list > row {
     font-size: 0.78em;
 }
 
-.vscode-paned > separator {
-    min-height: 4px;
-    background-color: color-mix(in srgb, currentColor 8%, transparent);
-    transition: background-color 120ms ease;
+.workspace-paned > separator {
+    min-height: 8px;
+    background-color: transparent;
+    background-image: linear-gradient(
+        to bottom,
+        transparent 0px,
+        transparent 3px,
+        color-mix(in srgb, currentColor 18%, transparent) 3px,
+        color-mix(in srgb, currentColor 18%, transparent) 5px,
+        transparent 5px,
+        transparent 8px
+    );
 }
 
-.vscode-paned > separator:hover {
-    background-color: color-mix(in srgb, var(--accent-bg-color) 55%, transparent);
+.workspace-paned > separator:hover,
+.workspace-paned > separator:active {
+    background-image: linear-gradient(
+        to bottom,
+        transparent 0px,
+        transparent 2px,
+        color-mix(in srgb, var(--accent-bg-color) 75%, transparent) 2px,
+        color-mix(in srgb, var(--accent-bg-color) 75%, transparent) 6px,
+        transparent 6px,
+        transparent 8px
+    );
 }
 
-.preview-meta-bar {
-    padding: 8px 12px;
+.workspace-sub-bar {
+    padding: 4px 10px;
+    min-height: 28px;
     border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent);
-    background-color: color-mix(in srgb, currentColor 2.5%, var(--sidebar-bg-color));
+    background-color: color-mix(in srgb, currentColor 2.8%, var(--view-bg-color));
+}
+
+.preview-path-bar {
+    padding: 3px 8px 3px 10px;
 }
 
 .preview-tab-bar {
     border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent);
-    background-color: color-mix(in srgb, currentColor 2%, var(--sidebar-bg-color));
+    background-color: color-mix(in srgb, currentColor 3.5%, var(--view-bg-color));
 }
 
 .preview-tab-bar tab {
@@ -748,7 +813,7 @@ list.sidebar-other-list > row {
 }
 
 .preview-output-view {
-    background-color: var(--card-bg-color);
+    background-color: var(--view-bg-color);
     font-size: 0.88em;
 }
 

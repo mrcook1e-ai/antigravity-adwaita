@@ -8,13 +8,14 @@ use super::{PreviewPane, build_empty_placeholder};
 pub(super) struct ObjectsPanelWidgets {
     pub root: gtk::Box,
     pub list: gtk::ListBox,
+    pub scroll: gtk::ScrolledWindow,
     pub empty: gtk::Box,
 }
 
 pub(super) fn build_objects_panel() -> ObjectsPanelWidgets {
     let objects_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(4)
+        .spacing(0)
         .vexpand(true)
         .build();
 
@@ -24,7 +25,7 @@ pub(super) fn build_objects_panel() -> ObjectsPanelWidgets {
         .build();
 
     let objects_empty = build_empty_placeholder(
-        "view-reveal-symbolic",
+        "agy-objects-symbolic",
         "Объектов пока нет",
         "Изменённые файлы, diff, код и выводы команд этого чата появятся здесь автоматически.",
     );
@@ -33,6 +34,7 @@ pub(super) fn build_objects_panel() -> ObjectsPanelWidgets {
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .vexpand(true)
+        .visible(false)
         .child(&objects_list)
         .build();
 
@@ -42,6 +44,7 @@ pub(super) fn build_objects_panel() -> ObjectsPanelWidgets {
     ObjectsPanelWidgets {
         root: objects_box,
         list: objects_list,
+        scroll: objects_scroll,
         empty: objects_empty,
     }
 }
@@ -80,6 +83,7 @@ impl PreviewPane {
         let count = items.len();
         self.set_module_badge(RightModuleId::Objects, (count > 0).then_some(count));
         self.objects_empty.set_visible(count == 0);
+        self.objects_scroll.set_visible(count > 0);
 
         for item in items.iter() {
             let row_box = gtk::Box::builder()

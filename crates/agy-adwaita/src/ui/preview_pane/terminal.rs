@@ -14,6 +14,8 @@ use super::PreviewPane;
 
 pub(super) struct TerminalPanelWidgets {
     pub root: gtk::Box,
+    pub drawer_title: gtk::Box,
+    pub drawer_close_btn: gtk::Button,
     pub cwd_label: gtk::Label,
     pub output_view: gtk::TextView,
     pub scroller: gtk::ScrolledWindow,
@@ -35,8 +37,28 @@ pub(super) fn build_terminal_panel() -> TerminalPanelWidgets {
         .orientation(gtk::Orientation::Horizontal)
         .spacing(6)
         .valign(gtk::Align::Center)
-        .css_classes(["preview-meta-bar"])
+        .css_classes(["workspace-sub-bar"])
         .build();
+
+    let drawer_title = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .valign(gtk::Align::Center)
+        .build();
+    let drawer_icon = gtk::Image::from_icon_name("agy-terminal-symbolic");
+    drawer_icon.add_css_class("sidebar-nav-icon");
+    let drawer_lbl = gtk::Label::builder()
+        .label("Терминал")
+        .css_classes(["caption", "heading"])
+        .build();
+    let drawer_sep = gtk::Label::builder()
+        .label("·")
+        .css_classes(["caption", "dim-label"])
+        .build();
+    drawer_title.append(&drawer_icon);
+    drawer_title.append(&drawer_lbl);
+    drawer_title.append(&drawer_sep);
+
     let term_cwd_label = gtk::Label::builder()
         .label("~")
         .halign(gtk::Align::Start)
@@ -57,12 +79,21 @@ pub(super) fn build_terminal_panel() -> TerminalPanelWidgets {
         .icon_name("edit-clear-all-symbolic")
         .tooltip_text("Очистить вывод терминала")
         .focus_on_click(false)
-        .css_classes(["flat", "circular"])
+        .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
+    let drawer_close_btn = gtk::Button::builder()
+        .icon_name("window-close-symbolic")
+        .tooltip_text("Скрыть терминал (Ctrl+`)")
+        .focus_on_click(false)
+        .css_classes(["flat", "circular", "capsule-mini-btn"])
+        .build();
+
+    term_hdr.append(&drawer_title);
     term_hdr.append(&term_cwd_label);
     term_hdr.append(&term_spinner);
     term_hdr.append(&term_attach_btn);
     term_hdr.append(&term_clear_btn);
+    term_hdr.append(&drawer_close_btn);
 
     let term_output_view = gtk::TextView::builder()
         .editable(false)
@@ -120,6 +151,8 @@ pub(super) fn build_terminal_panel() -> TerminalPanelWidgets {
 
     TerminalPanelWidgets {
         root: term_box,
+        drawer_title,
+        drawer_close_btn,
         cwd_label: term_cwd_label,
         output_view: term_output_view,
         scroller: term_scroller,
