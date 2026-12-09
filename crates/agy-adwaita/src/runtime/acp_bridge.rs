@@ -1,0 +1,724 @@
+use std::path::Path;
+use std::time::Duration;
+
+use agy_acp::{
+    AccountInfo, AcpClient, QuotaSnapshot, SessionForkParams, SessionListParams,
+    SessionLoadParams, SessionNewParams, SessionResumeParams, fetch_agy_quota,
+};
+use tokio::sync::mpsc;
+use tracing::{debug, warn};
+
+use super::agent_client::{connect_agent, run_prompt_turn};
+use super::git::{
+    checkout_git_branch_async, create_git_branch_async, create_git_worktree_async,
+    load_git_diff_async, resolve_git_info, run_git,
+};
+use super::shell::run_local_shell_async;
+use super::workspace_fs::scan_workspace_files_async;
+use super::{BackendCommand, BackendEvent};
+
+pub(super) async fn backend_loop(
+    mut cmd_rx: mpsc::UnboundedReceiver<BackendCommand>,
+    event_tx: async_channel::Sender<BackendEvent>,
+) {
+    let mut active_client: Option<AcpClient> = None;
+
+    while let Some(cmd) = cmd_rx.recv().await {
+        match cmd {
+            BackendCommand::Connect(cfg) => {
+                if let Some(old) = active_client.take() {
+                    let _ = old.shutdown().await;
+                }
+                let _ = event_tx.send(BackendEvent::Connecting).await;
+
+                match connect_agent(&cfg, event_tx.clone()).await {
+                    Ok((client, init_ev)) => {
+                        active_client = Some(client);
+                        let _ = event_tx.send(init_ev).await;
+                    }
+                    Err(err_msg) => {
+                        let _ = event_tx.send(BackendEvent::ConnectionError(err_msg)).await;
+                    }
+                }
+            }
+            BackendCommand::DetectGitInfo { cwd } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let info = resolve_git_info(&cwd).await;
+                    let _ = tx.send(BackendEvent::GitInfoDetected { cwd, info }).await;
+                });
+            }
+            BackendCommand::CheckoutGitBranch { cwd, branch } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let err = checkout_git_branch_async(&cwd, &branch).await.err();
+                    let _ = tx
+                        .send(BackendEvent::GitCheckoutFinished {
+                            branch,
+                            error: err,
+                        })
+                        .await;
+                    let info = resolve_git_info(&cwd).await;
+                    let _ = tx.send(BackendEvent::GitInfoDetected { cwd, info }).await;
+                });
+            }
+            BackendCommand::CreateGitBranch { cwd, branch } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let err = create_git_branch_async(&cwd, &branch).await.err();
+                    let _ = tx
+                        .send(BackendEvent::GitCheckoutFinished {
+                            branch,
+                            error: err,
+                        })
+                        .await;
+                    let info = resolve_git_info(&cwd).await;
+                    let _ = tx.send(BackendEvent::GitInfoDetected { cwd, info }).await;
+                });
+            }
+            BackendCommand::CreateGitWorktree { cwd, branch } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    match create_git_worktree_async(&cwd, &branch).await {
+                        Ok(wt_path) => {
+                            let _ = tx
+                                .send(BackendEvent::GitWorktreeCreated {
+                                    path: wt_path,
+                                    branch,
+                                    error: None,
+                                })
+                                .await;
+                        }
+                        Err(err) => {
+                            let _ = tx
+                                .send(BackendEvent::GitWorktreeCreated {
+                                    path: cwd.clone(),
+                                    branch,
+                                    error: Some(err),
+                                })
+                                .await;
+                        }
+                    }
+                    let info = resolve_git_info(&cwd).await;
+                    let _ = tx.send(BackendEvent::GitInfoDetected { cwd, info }).await;
+                });
+            }
+            BackendCommand::LoadGitDiff {
+                cwd,
+                rel_path,
+                untracked,
+            } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let full_path = cwd.join(&rel_path);
+                    match load_git_diff_async(&cwd, &rel_path, untracked).await {
+                        Ok(diff_text) => {
+                            let _ = tx
+                                .send(BackendEvent::GitDiffLoaded {
+                                    rel_path,
+                                    full_path,
+                                    diff_text,
+                                    error: None,
+                                })
+                                .await;
+                        }
+                        Err(err) => {
+                            let _ = tx
+                                .send(BackendEvent::GitDiffLoaded {
+                                    rel_path,
+                                    full_path,
+                                    diff_text: None,
+                                    error: Some(err),
+                                })
+                                .await;
+                        }
+                    }
+                });
+            }
+            BackendCommand::ToggleGitStage {
+                cwd,
+                rel_path,
+                stage,
+            } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let args = if stage {
+                        vec!["add", "--", rel_path.as_str()]
+                    } else {
+                        vec!["reset", "HEAD", "--", rel_path.as_str()]
+                    };
+                    let res = run_git(&cwd, &args, 4).await;
+                    let (message, is_error) = match res {
+                        Some(out) if out.status.success() => (
+                            if stage {
+                                format!("Файл добавлен в индекс (stage): {rel_path}")
+                            } else {
+                                format!("Файл убран из индекса (unstage): {rel_path}")
+                            },
+                            false,
+                        ),
+                        Some(out) => (
+                            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                            true,
+                        ),
+                        None => ("Ошибка выполнения git".into(), true),
+                    };
+                    let _ = tx
+                        .send(BackendEvent::GitFileActionFinished { message, is_error })
+                        .await;
+                    let info = resolve_git_info(&cwd).await;
+                    let _ = tx.send(BackendEvent::GitInfoDetected { cwd, info }).await;
+                });
+            }
+            BackendCommand::RevertGitFile {
+                cwd,
+                rel_path,
+                untracked,
+            } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let (message, is_error) = if untracked {
+                        let target = cwd.join(&rel_path);
+                        let rm = if target.is_dir() {
+                            tokio::fs::remove_dir_all(&target).await
+                        } else {
+                            tokio::fs::remove_file(&target).await
+                        };
+                        match rm {
+                            Ok(()) => (format!("Удалён неотслеживаемый файл: {rel_path}"), false),
+                            Err(e) => (format!("Не удалось удалить {rel_path}: {e}"), true),
+                        }
+                    } else {
+                        match run_git(&cwd, &["checkout", "--", &rel_path], 4).await {
+                            Some(out) if out.status.success() => {
+                                (format!("Изменения отменены: {rel_path}"), false)
+                            }
+                            Some(out) => (
+                                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                                true,
+                            ),
+                            None => ("Ошибка git checkout --".into(), true),
+                        }
+                    };
+                    let _ = tx
+                        .send(BackendEvent::GitFileActionFinished { message, is_error })
+                        .await;
+                    let info = resolve_git_info(&cwd).await;
+                    let _ = tx.send(BackendEvent::GitInfoDetected { cwd, info }).await;
+                });
+            }
+            BackendCommand::RunPaneTerminalCommand { cwd, command } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let (output, failed) = run_local_shell_async(&cwd, &command).await;
+                    let _ = tx
+                        .send(BackendEvent::PaneTerminalFinished {
+                            cwd: cwd.clone(),
+                            command,
+                            output,
+                            failed,
+                        })
+                        .await;
+                    let info = resolve_git_info(&cwd).await;
+                    let _ = tx.send(BackendEvent::GitInfoDetected { cwd, info }).await;
+                });
+            }
+            BackendCommand::ScanWorkspaceFiles { cwd } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let files = scan_workspace_files_async(&cwd).await;
+                    let _ = tx
+                        .send(BackendEvent::WorkspaceFilesScanned { cwd, files })
+                        .await;
+                });
+            }
+            BackendCommand::RunShellCommand {
+                session_id,
+                cwd,
+                command,
+            } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let (output, failed) = run_local_shell_async(&cwd, &command).await;
+                    let _ = tx
+                        .send(BackendEvent::ShellCommandFinished {
+                            session_id,
+                            command,
+                            output,
+                            failed,
+                        })
+                        .await;
+                    let info = resolve_git_info(&cwd).await;
+                    let _ = tx.send(BackendEvent::GitInfoDetected { cwd, info }).await;
+                });
+            }
+            BackendCommand::ForkSession { session_id, cwd } => {
+                let Some(client) = active_client.clone() else {
+                    let _ = event_tx
+                        .send(BackendEvent::SessionError(
+                            "ACP-агент не подключён".into(),
+                        ))
+                        .await;
+                    continue;
+                };
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let params = SessionForkParams {
+                        session_id,
+                        cwd: cwd.to_string_lossy().into_owned(),
+                        mcp_servers: Vec::new(),
+                    };
+                    match client.session_fork(params).await {
+                        Ok(res) => {
+                            let account_hint = res
+                                .meta
+                                .as_ref()
+                                .map(AccountInfo::from_json_meta)
+                                .unwrap_or_default();
+                            let _ = tx
+                                .send(BackendEvent::SessionCreated {
+                                    session_id: res.session_id,
+                                    cwd,
+                                    modes: res.modes,
+                                    config_options: res.config_options,
+                                    account_hint,
+                                    initial_prompt: None,
+                                    initial_attachments: Vec::new(),
+                                })
+                                .await;
+                        }
+                        Err(err) => {
+                            let _ = tx
+                                .send(BackendEvent::SessionError(format!(
+                                    "Не удалось ответвить чат (fork): {err}"
+                                )))
+                                .await;
+                        }
+                    }
+                });
+            }
+            BackendCommand::PrepareDraftSession {
+                cwd,
+                pending_config,
+                pending_mode,
+            } => {
+                let Some(client) = active_client.clone() else {
+                    continue;
+                };
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let params = SessionNewParams::new(cwd.to_string_lossy());
+                    match client.session_new(params).await {
+                        Ok(mut res) => {
+                            let session_id = res.session_id.clone();
+                            for (cfg_id, val) in pending_config {
+                                if let Ok(updated) = client
+                                    .session_set_config_option(&session_id, cfg_id, val)
+                                    .await
+                                    && !updated.config_options.is_empty()
+                                {
+                                    res.config_options = updated.config_options;
+                                }
+                            }
+                            if let Some(mode_id) = pending_mode
+                                && client.session_set_mode(&session_id, &mode_id).await.is_ok()
+                                && let Some(m) = res.modes.as_mut()
+                            {
+                                m.current_mode_id = mode_id;
+                            }
+                            let account_hint = res
+                                .meta
+                                .as_ref()
+                                .map(AccountInfo::from_json_meta)
+                                .unwrap_or_default();
+
+                            let _ = tx
+                                .send(BackendEvent::DraftSessionReady {
+                                    session_id,
+                                    cwd,
+                                    modes: res.modes,
+                                    config_options: res.config_options,
+                                    account_hint,
+                                })
+                                .await;
+                        }
+                        Err(err) => {
+                            debug!(error = %err, "Draft session pre-warm failed");
+                        }
+                    }
+                });
+            }
+            BackendCommand::FetchQuota { proxy, use_mock } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(BackendEvent::QuotaLoading).await;
+                    if use_mock {
+                        let _ = tx
+                            .send(BackendEvent::QuotaUpdated(QuotaSnapshot::mock_sample()))
+                            .await;
+                        return;
+                    }
+                    match fetch_agy_quota(Path::new("agy"), &proxy).await {
+                        Ok(snapshot) => {
+                            let _ = tx.send(BackendEvent::QuotaUpdated(snapshot)).await;
+                        }
+                        Err(err) => {
+                            let _ = tx.send(BackendEvent::QuotaError(err.to_string())).await;
+                        }
+                    }
+                });
+            }
+            BackendCommand::CreateSession {
+                cwd,
+                initial_prompt,
+                initial_attachments,
+                pending_config,
+                pending_mode,
+            } => {
+                let Some(client) = active_client.clone() else {
+                    let _ = event_tx
+                        .send(BackendEvent::SessionError(
+                            "ACP-агент не подключён. Нажмите «Переподключить».".into(),
+                        ))
+                        .await;
+                    continue;
+                };
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let params = SessionNewParams::new(cwd.to_string_lossy());
+                    match client.session_new(params).await {
+                        Ok(mut res) => {
+                            let session_id = res.session_id.clone();
+
+                            // Apply any model/thinking/mode overrides the user selected before sending
+                            for (cfg_id, val) in pending_config {
+                                if let Ok(updated) = client
+                                    .session_set_config_option(&session_id, cfg_id, val)
+                                    .await
+                                    && !updated.config_options.is_empty()
+                                {
+                                    res.config_options = updated.config_options;
+                                }
+                            }
+                            if let Some(mode_id) = pending_mode
+                                && client.session_set_mode(&session_id, &mode_id).await.is_ok()
+                                && let Some(m) = res.modes.as_mut()
+                            {
+                                m.current_mode_id = mode_id;
+                            }
+
+                            let account_hint = res
+                                .meta
+                                .as_ref()
+                                .map(AccountInfo::from_json_meta)
+                                .unwrap_or_default();
+
+                            let _ = tx
+                                .send(BackendEvent::SessionCreated {
+                                    session_id: session_id.clone(),
+                                    cwd,
+                                    modes: res.modes,
+                                    config_options: res.config_options,
+                                    account_hint,
+                                    initial_prompt: initial_prompt.clone(),
+                                    initial_attachments: initial_attachments.clone(),
+                                })
+                                .await;
+
+                            if initial_prompt.is_some() || !initial_attachments.is_empty() {
+                                let text = initial_prompt.unwrap_or_default();
+                                run_prompt_turn(client, session_id, text, initial_attachments, tx)
+                                    .await;
+                            }
+                        }
+                        Err(err) => {
+                            let _ = tx
+                                .send(BackendEvent::SessionError(format!(
+                                    "Не удалось создать сессию: {err}"
+                                )))
+                                .await;
+                        }
+                    }
+                });
+            }
+            BackendCommand::ListSessions { cwd } => {
+                let Some(client) = active_client.clone() else {
+                    continue;
+                };
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let cwd_str = cwd.map(|p| p.to_string_lossy().into_owned());
+                    let mut all = Vec::new();
+                    let mut cursor: Option<String> = None;
+                    for _page in 0..5 {
+                        match client
+                            .session_list(SessionListParams {
+                                cwd: cwd_str.clone(),
+                                cursor: cursor.clone(),
+                            })
+                            .await
+                        {
+                            Ok(res) => {
+                                all.extend(res.sessions);
+                                cursor = res.next_cursor;
+                                if cursor.is_none() || all.len() >= 150 {
+                                    break;
+                                }
+                            }
+                            Err(err) => {
+                                debug!(error = %err, "session/list failed");
+                                break;
+                            }
+                        }
+                    }
+                    let _ = tx.send(BackendEvent::SessionsListed { sessions: all }).await;
+                });
+            }
+            BackendCommand::LoadSession { session_id, cwd } => {
+                let Some(client) = active_client.clone() else {
+                    let _ = event_tx
+                        .send(BackendEvent::SessionLoadError {
+                            session_id,
+                            message: "ACP-агент не подключён".into(),
+                        })
+                        .await;
+                    continue;
+                };
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let cwd_str = cwd.to_string_lossy().into_owned();
+                    let caps = client.capabilities().unwrap_or_default();
+
+                    let res = if caps.supports_load_session() {
+                        match client
+                            .session_load(SessionLoadParams {
+                                session_id: session_id.clone(),
+                                cwd: cwd_str.clone(),
+                                mcp_servers: Vec::new(),
+                            })
+                            .await
+                        {
+                            Ok(ok) => Ok(ok),
+                            Err(load_err) if caps.supports_resume() => client
+                                .session_resume(SessionResumeParams {
+                                    session_id: session_id.clone(),
+                                    cwd: cwd_str,
+                                    mcp_servers: Vec::new(),
+                                })
+                                .await
+                                .map_err(|_| load_err),
+                            Err(e) => Err(e),
+                        }
+                    } else if caps.supports_resume() {
+                        client
+                            .session_resume(SessionResumeParams {
+                                session_id: session_id.clone(),
+                                cwd: cwd_str,
+                                mcp_servers: Vec::new(),
+                            })
+                            .await
+                    } else {
+                        Err(agy_acp::AcpError::Protocol(
+                            "Агент не поддерживает загрузку истории сессий".into(),
+                        ))
+                    };
+
+                    // Let the ACP event forwarder flush replayed history updates before SessionLoaded.
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+
+                    match res {
+                        Ok(loaded) => {
+                            let account_hint = loaded
+                                .meta
+                                .as_ref()
+                                .map(AccountInfo::from_json_meta)
+                                .unwrap_or_default();
+                            let _ = tx
+                                .send(BackendEvent::SessionLoaded {
+                                    session_id,
+                                    modes: loaded.modes,
+                                    config_options: loaded.config_options,
+                                    account_hint,
+                                })
+                                .await;
+                        }
+                        Err(err) => {
+                            let _ = tx
+                                .send(BackendEvent::SessionLoadError {
+                                    session_id,
+                                    message: format!("Не удалось загрузить чат: {err}"),
+                                })
+                                .await;
+                        }
+                    }
+                });
+            }
+            BackendCommand::SendPrompt {
+                session_id,
+                text,
+                attachments,
+            } => {
+                let Some(client) = active_client.clone() else {
+                    let _ = event_tx
+                        .send(BackendEvent::PromptError {
+                            session_id,
+                            message: "ACP-агент не подключён".into(),
+                            auth_required: false,
+                        })
+                        .await;
+                    continue;
+                };
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    run_prompt_turn(client, session_id, text, attachments, tx).await;
+                });
+            }
+            BackendCommand::SetConfigOption {
+                session_id,
+                config_id,
+                value,
+            } => {
+                if let Some(client) = active_client.clone() {
+                    let tx = event_tx.clone();
+                    tokio::spawn(async move {
+                        match client
+                            .session_set_config_option(&session_id, config_id, value)
+                            .await
+                        {
+                            Ok(res) if !res.config_options.is_empty() => {
+                                let _ = tx
+                                    .send(BackendEvent::ConfigOptionsUpdated {
+                                        session_id,
+                                        config_options: res.config_options,
+                                    })
+                                    .await;
+                            }
+                            Ok(_) => {}
+                            Err(err) => {
+                                warn!(error = %err, "Failed to update ACP config option");
+                            }
+                        }
+                    });
+                }
+            }
+            BackendCommand::SetSessionMode {
+                session_id,
+                mode_id,
+            } => {
+                if let Some(client) = active_client.clone() {
+                    tokio::spawn(async move {
+                        if let Err(err) = client.session_set_mode(&session_id, mode_id).await {
+                            warn!(error = %err, "Failed to update ACP session mode");
+                        }
+                    });
+                }
+            }
+            BackendCommand::CancelSession { session_id } => {
+                if let Some(client) = active_client.clone() {
+                    tokio::spawn(async move {
+                        if let Err(err) = client.session_cancel(&session_id).await {
+                            warn!(error = %err, "Failed to send session/cancel");
+                        }
+                    });
+                }
+            }
+            BackendCommand::CloseSession { session_id } => {
+                if let Some(client) = active_client.clone() {
+                    tokio::spawn(async move {
+                        let _ = client.session_close(&session_id).await;
+                    });
+                }
+            }
+            BackendCommand::Authenticate { method_id } => {
+                let Some(client) = active_client.clone() else {
+                    let _ = event_tx
+                        .send(BackendEvent::Authenticated {
+                            method_id,
+                            error: Some("ACP-агент не подключён".into()),
+                        })
+                        .await;
+                    continue;
+                };
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let err = client
+                        .authenticate(&method_id)
+                        .await
+                        .err()
+                        .map(|e| e.to_string());
+                    let _ = tx
+                        .send(BackendEvent::Authenticated {
+                            method_id,
+                            error: err,
+                        })
+                        .await;
+                });
+            }
+            BackendCommand::TogglePluginCli { name, enabled } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let action = if enabled { "enable" } else { "disable" };
+                    let res = tokio::time::timeout(
+                        Duration::from_secs(10),
+                        tokio::process::Command::new("agy")
+                            .args(["plugin", action, &name])
+                            .output(),
+                    )
+                    .await;
+                    let (message, is_error) = match res {
+                        Ok(Ok(out)) if out.status.success() => (
+                            format!(
+                                "Плагин «{name}» {} (переподключите ACP для применения)",
+                                if enabled { "включён" } else { "отключён" }
+                            ),
+                            false,
+                        ),
+                        Ok(Ok(out)) => {
+                            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                            let detail = if err.is_empty() { stdout } else { err };
+                            (format!("Ошибка agy plugin {action} {name}: {detail}"), true)
+                        }
+                        _ => (
+                            format!("Не удалось выполнить agy plugin {action} {name}"),
+                            true,
+                        ),
+                    };
+                    let _ = tx
+                        .send(BackendEvent::CustomizationCliResult { message, is_error })
+                        .await;
+                });
+            }
+            BackendCommand::ToggleMcpCli { name, enabled } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let action = if enabled { "enable" } else { "disable" };
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(8),
+                        tokio::process::Command::new("agy")
+                            .args(["mcp", action, &name])
+                            .output(),
+                    )
+                    .await;
+                    let _ = tx
+                        .send(BackendEvent::CustomizationCliResult {
+                            message: format!(
+                                "MCP «{name}» {} (применится в новой сессии / при переподключении)",
+                                if enabled { "включён" } else { "отключён" }
+                            ),
+                            is_error: false,
+                        })
+                        .await;
+                });
+            }
+            BackendCommand::Shutdown => {
+                if let Some(client) = active_client.take() {
+                    let _ = client.shutdown().await;
+                }
+                break;
+            }
+        }
+    }
+
+    debug!("Backend Tokio loop exited");
+}
