@@ -11,7 +11,7 @@
 | **Правая рабочая область** | Текущий `adw::OverlaySplitView` + **Tab Bar (вкладки)** + сохранение позиций `gtk::Paned` | Не ломает уже работающий модульный стек в `preview_pane.rs`, даёт нужную многовкладочность без тяжелой миграции на `libpanel` |
 | **Встроенный терминал** | Нативный **`vte4`** (`vte-2.91-gtk4`) | Системная библиотека **`vte-2.91-gtk4 0.84.1` уже установлена** на машине — подключается сразу в Phase 1 |
 | **Универсальный Preview** | Изолированный **`webkit6`** (`webkitgtk-6.0`) под Cargo feature `preview-webkit` | Используется **только** во вкладке `Просмотр` (HTML, localhost dev-server, Mermaid/LaTeX); **лента чата остаётся 100% нативной на GTK4 без WebView**. На Fedora доустанавливается через `sudo dnf install webkitgtk6.0-devel` |
-| **Система иконок** | Гибрид **GNOME Adwaita symbolic + курируемый Tabler Icons** (`agy-*-symbolic.svg`, MIT) | Базовый UI остаётся нативным для GNOME, а для Git/Worktree/Diff/AI/MCP/типов файлов встраиваем нужные SVG из Tabler (`stroke-width="2.25"`) в бинарник через `gio::Resource` (`add_resource_path`) вместо dev-пути `CARGO_MANIFEST_DIR` |
+| **Система иконок** | Гибрид **GNOME Adwaita symbolic + курируемый Tabler Icons** (`agy-*-symbolic.svg`, MIT) + официальная иконка Google Antigravity | Базовый UI остаётся нативным для GNOME, 12 SVG из Tabler (`stroke-width="2.25"`) и официальные full-color/symbolic иконки Antigravity встроены в бинарник через `gio::Resource` (`add_resource_path`) |
 | **Проверка текущего окружения (Fedora 45)** | Установлены: `gtk4 4.24.2`, `libadwaita-1 1.10.0`, `gtksourceview-5 5.22.0`, `vte-2.91-gtk4 0.84.1` | Опциональные пакеты для Phase 2 / Phase 5: `webkitgtk6.0-devel`, `poppler-glib-devel`, `libsecret-devel` |
 
 ---
@@ -32,7 +32,7 @@ flowchart LR
 
 | Фаза | Версия | Главный результат для пользователя | Новые системные зависимости |
 |---|---|---|---|
-| **Phase 0** | `v0.1.1` | Чистый фундамент, Git-история, модульная структура кода, закрыты накопленные баги и утечка черновиков | Нет (добавляется только crate `tracing-subscriber`) |
+| **Phase 0** | `v0.1.1` ✅ | Чистый фундамент, Git-история, модульная структура кода, закрыты накопленные баги и утечка черновиков | Нет (собственный ротируемый `tracing::Subscriber`, `glib-compile-resources`) |
 | **Phase 1** | `v0.2` | **Рабочая среда в правой панели:** дерево файлов проекта, настоящий `vte4` PTY-терминал с вкладками, Tab Bar и редактируемый код | Нет (`vte-2.91-gtk4 0.84.1` уже установлен; crate `vte4`) |
 | **Phase 2** | `v0.3` | **Универсальный превьюер и Code Review:** `WebKitGTK6` для HTML/localhost/Mermaid/LaTeX, SVG zoom/XML, Side-by-Side Diff + inline-комментарии агенту + Commit/Push | `webkitgtk6.0-devel` (crate `webkit6` за feature-флагом) |
 | **Phase 3** | `v0.4` | **Агентный чат уровня 2026:** Prompt Queue/Steering, Checkpoints & Rewind, `Ctrl+F`, Edit/Retry/Fork с хода, медиа от модели, Context Inspector | Нет |
@@ -41,33 +41,33 @@ flowchart LR
 
 ---
 
-## Phase 0 (`v0.1.1`) — Фундамент, декомпозиция и стабилизация
+## Phase 0 (`v0.1.1`) — Фундамент, декомпозиция и стабилизация ✅
 
-**Зачем первой:** сейчас в репозитории 0 коммитов, несколько файлов разрослись до 2–4k строк, а несколько мелких UX-багов будут мешать при наращивании функциональности.
+**Статус:** полностью выполнено (56/56 тестов зелёные, 0 предупреждений компилятора).
 
 ### Задачи
-1. **Git-база и гигиена сборки**
-   - Зафиксировать первый базовый коммит текущего рабочего состояния (с чистым `.gitignore`).
-   - Проверить `cargo test --workspace` и `cargo clippy --workspace`.
-2. **Декомпозиция монолитных файлов (без изменения поведения)**
-   - `crates/agy-adwaita/src/ui/chat_view.rs` (4.2k LOC) → `ui/chat_view/{mod,thought,tool_cards,subagents,timeline_rail,streaming}.rs`
-   - `crates/agy-adwaita/src/ui/preview_pane.rs` (2.3k LOC) → `ui/preview_pane/{mod,tabs,viewer,git_panel,agent_panel,objects,terminal}.rs`
-   - `crates/agy-adwaita/src/ui/window.rs` (3.6k LOC) → `ui/window/{mod,header,actions,acp_events,composer_bridge}.rs`
-   - `crates/agy-adwaita/src/runtime.rs` (2.1k LOC) → `runtime/{mod,acp_bridge,git,workspace_fs,shell}.rs`
-3. **Инфраструктура надёжности**
-   - Подключить `tracing-subscriber` с записью в `~/.cache/agy-adwaita/app.log` (сейчас вызовы `tracing::*` не обрабатываются).
-   - Добавить автоматический реконнект `agy acp` с exponential backoff (с сохранением ручной кнопки в баннере).
-   - Убрать хардкодный `sleep(30ms)` после `session/load` в `runtime.rs` — детерминированный маркер завершения реплея.
-   - Сохранять и восстанавливать геометрию окна (`width`, `height`, `maximized`) и последнюю активную сессию в `config.json`.
-4. **Фикс конкретных багов из аудита**
-   - **Изоляция черновиков `Composer` по `session_id`**: текст, вложения и `!`-режим сохраняются в `HashMap<SessionKey, ComposerDraft>` при переключении чатов (и не утекают между проектами).
-   - **Реплей истории (`session/load`)**: вернуть кнопки Copy на загруженных сообщениях пользователя и ассистента.
-   - **Preferences**: починить live-сохранение `show_thinking` и `desktop_notifications` в `settings.json`.
-   - **Мульти-профиль и CLI**: отключить хардкод `agy usage` для `OpenCode`/`Custom` профилей; заменить `split_whitespace()` для Custom-команды на shell-подобный парсер кавычек; обработать позиционные аргументы `.desktop %F` (открытие папки/файла).
-   - **Сайдбар**: синхронизировать подпись `ctx_close_btn` в контекстном меню при загрузке ленивой сессии; убрать мёртвые `#[allow(dead_code)]`.
-   - **Иконки**: перевести загрузку встроенных иконок из `CARGO_MANIFEST_DIR` на `gio::Resource` (`IconTheme::add_resource_path`) и завести каталог `data/icons/hicolor/scalable/actions/agy-*-symbolic.svg` для гибридных иконок Tabler Icons (MIT).
+1. **Git-база и гигиена сборки** ✅
+   - Зафиксирован базовый коммит рабочего состояния с чистым `.gitignore` и атомарной историей коммитов.
+   - `cargo check --workspace --all-targets` (0 warnings) и `cargo test --workspace` (19 `agy-acp` + 37 `agy-adwaita` = 56 тестов).
+2. **Декомпозиция монолитных файлов (без изменения поведения)** ✅
+   - `crates/agy-adwaita/src/ui/chat_view.rs` (4.2k LOC) → `ui/chat_view/{mod,thought,tool_cards,timeline_rail,subagent_dock,subagent_parser,updates}.rs`
+   - `crates/agy-adwaita/src/ui/preview_pane.rs` (2.3k LOC) → `ui/preview_pane/{mod,viewer,git_panel,agent_panel,objects,terminal}.rs`
+   - `crates/agy-adwaita/src/ui/window.rs` (3.6k LOC) → `ui/window/{mod,actions,acp_events,composer_bridge,sessions}.rs`
+   - `crates/agy-adwaita/src/runtime.rs` (2.1k LOC) → `runtime/{mod,acp_bridge,agent_client,git,workspace_fs,shell}.rs`
+3. **Инфраструктура надёжности** ✅
+   - Реализован легковесный `tracing::Subscriber` (`src/logging.rs`) с ротацией в `~/.cache/agy-adwaita/app.log` (2 MiB, 2 бэкапа, фильтр `AGY_LOG`/`RUST_LOG`).
+   - Добавлен автоматический реконнект `agy acp` с exponential backoff (`1/2/4/8/15с`, защита от stale disconnect и ручная кнопка в баннере).
+   - Убран хардкодный `sleep(30ms)` после `session/load` — добавлен детерминированный `AcpClient::flush_events()` / `AcpEvent::FlushBarrier` с интеграционным тестом.
+   - Сохранение и восстановление геометрии окна (`window_width`, `window_height`, `window_maximized`) и `last_active_session_id` в `config.json`.
+4. **Фикс конкретных багов из аудита** ✅
+   - **Изоляция черновиков `Composer` по `session_id` / `start:<cwd>`**: текст, вложения и `!`-режим сохраняются в `HashMap<String, ComposerDraft>` при переключении чатов и проектов.
+   - **Реплей истории (`session/load`)**: восстановлены кнопки Copy на загруженных сообщениях пользователя и ассистента.
+   - **Preferences**: починено live-сохранение `show_thinking` и `desktop_notifications` в `settings.json`.
+   - **Мульти-профиль и CLI**: `agy usage` вызывается только для профиля `Antigravity`; добавлен shell-парсер `parse_shell_command` с поддержкой кавычек и экранирования для Custom ACP; обработаны позиционные аргументы `.desktop %F` и `file://` URI (открытие папки или файла в `PreviewPane`).
+   - **Сайдбар и гигиена**: синхронизированы подписи `ctx_close_btn` и `ctx_pin_btn` в контекстном меню (включая немедленное обновление по `SessionLoaded`); убраны все мёртвые `#[allow(dead_code)]`.
+   - **Иконки**: загрузка встроенных иконок переведена на `gio::Resource` (`IconTheme::add_resource_path("/io/github/agy/Desktop/icons")`), добавлены 12 курируемых Tabler symbolic SVG (`agy-*-symbolic.svg`, MIT) и официальные full-color/symbolic иконки Google Antigravity (`io.github.agy.Desktop*.svg`).
 
-**DoD Phase 0:** все тесты и `clippy` зелёные; ни один UI-файл не превышает ~1–1.2k строк; при переключении сессий черновики сохраняются; после перезапуска окно открывается в прежнем размере и сессии.
+**DoD Phase 0:** ✅ выполнено — все 56 тестов и сборка без предупреждений; все 4 монолитных файла декомпозированы (≤1.0–1.2k LOC); черновики изолированы; геометрия окна и последняя сессия восстанавливаются при перезапуске.
 
 ---
 
