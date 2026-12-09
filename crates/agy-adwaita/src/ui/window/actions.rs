@@ -235,6 +235,14 @@ impl MainWindow {
             .connect_fork(move |sid| w.fork_session_by_id(&sid));
 
         let w = self.clone();
+        self.sidebar
+            .connect_dismiss_inbox(move |sid| w.dismiss_inbox_session(&sid));
+
+        let w = self.clone();
+        self.sidebar
+            .connect_dismiss_all_inbox(move || w.dismiss_all_inbox());
+
+        let w = self.clone();
         self.sidebar.connect_select_project(move |path| {
             w.add_or_select_workspace(path, true);
         });

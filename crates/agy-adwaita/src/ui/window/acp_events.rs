@@ -614,6 +614,7 @@ impl MainWindow {
                                 if is_active {
                                     self.header_title_label.set_label(&item.title);
                                 }
+                                self.sync_inbox();
                             }
                         }
                     }
@@ -843,6 +844,7 @@ impl MainWindow {
                 for item in &reset_items {
                     self.sidebar.update_session(item);
                 }
+                self.sync_inbox();
                 for view in views {
                     view.mark_disconnected();
                 }

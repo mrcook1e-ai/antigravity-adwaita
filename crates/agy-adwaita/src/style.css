@@ -1225,3 +1225,59 @@ list.composer-ac-list > row:selected:hover {
 .parent-back-btn:hover {
     background-color: color-mix(in srgb, currentColor 11%, transparent);
 }
+
+/* Sidebar "Входящие" (Inbox / Mission Control) */
+.sidebar-inbox-badge {
+    font-size: 0.72em;
+    font-weight: 700;
+    padding: 0 6px;
+    min-height: 16px;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.sidebar-inbox-badge-urgent {
+    background-color: var(--warning-bg-color);
+    color: var(--warning-fg-color);
+}
+
+.sidebar-inbox-list {
+    background: transparent;
+    padding: 0 0 2px 0;
+}
+
+.sidebar-inbox-list > row {
+    padding: 2px 6px;
+    border-radius: 8px;
+}
+
+.inbox-kind-approval {
+    color: var(--warning-color);
+}
+
+.inbox-kind-error {
+    color: var(--error-color);
+}
+
+.inbox-kind-done {
+    color: var(--success-color);
+}
+
+label.inbox-kind-approval,
+label.inbox-kind-error,
+label.inbox-kind-done {
+    opacity: 0.9;
+}
+
+.sidebar-inbox-dismiss {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
+    opacity: 0.0;
+    transition: opacity 110ms ease;
+}
+
+.sidebar-inbox-list > row:hover .sidebar-inbox-dismiss,
+.sidebar-inbox-dismiss:focus {
+    opacity: 0.8;
+}

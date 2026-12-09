@@ -8,7 +8,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 
 use crate::state::{
-    SessionStatus, SessionSummaryItem, WorkspaceEntry, compact_path, folder_display_name,
+    InboxEntry, SessionStatus, SessionSummaryItem, WorkspaceEntry, compact_path, folder_display_name,
     match_workspace_for_cwd, normalize_dir_path,
 };
 
@@ -74,6 +74,13 @@ pub struct Sidebar {
     other_expanded_all: Rc<Cell<bool>>,
     footer_spinner: adw::Spinner,
     footer_status: gtk::Label,
+    inbox_section: gtk::Box,
+    inbox_count_label: gtk::Label,
+    inbox_list: gtk::ListBox,
+    inbox_clear_btn: gtk::Button,
+    inbox_entries: Rc<RefCell<Vec<InboxEntry>>>,
+    on_dismiss_inbox: Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
+    on_dismiss_all_inbox: Rc<RefCell<Option<Box<dyn Fn()>>>>,
     project_order: Rc<RefCell<Vec<PathBuf>>>,
     project_sections: Rc<RefCell<HashMap<PathBuf, ProjectSectionWidgets>>>,
     rows: Rc<RefCell<HashMap<String, SessionRowWidgets>>>,
@@ -199,6 +206,93 @@ impl Sidebar {
             .build();
         ext_btn.connect_clicked(move |_| on_open_extensions());
 
+        // "Входящие" (Inbox / Mission Control): background sessions needing attention
+        let inbox_section = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .margin_bottom(6)
+            .visible(false)
+            .css_classes(["sidebar-inbox"])
+            .build();
+
+        let inbox_hdr_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(2)
+            .valign(gtk::Align::Center)
+            .build();
+
+        let inbox_hdr_inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .valign(gtk::Align::Center)
+            .build();
+        let inbox_icon = gtk::Image::from_icon_name("agy-inbox-symbolic");
+        inbox_icon.add_css_class("sidebar-nav-icon");
+        let inbox_lbl = gtk::Label::builder()
+            .label("Входящие")
+            .halign(gtk::Align::Start)
+            .build();
+        let inbox_count_label = gtk::Label::builder()
+            .label("0")
+            .valign(gtk::Align::Center)
+            .css_classes(["caption", "sidebar-inbox-badge"])
+            .build();
+        let inbox_spacer = gtk::Box::builder().hexpand(true).build();
+        let inbox_chevron = gtk::Image::from_icon_name("pan-down-symbolic");
+        inbox_chevron.add_css_class("dim-label");
+        inbox_hdr_inner.append(&inbox_icon);
+        inbox_hdr_inner.append(&inbox_lbl);
+        inbox_hdr_inner.append(&inbox_count_label);
+        inbox_hdr_inner.append(&inbox_spacer);
+        inbox_hdr_inner.append(&inbox_chevron);
+
+        let inbox_hdr_btn = gtk::Button::builder()
+            .child(&inbox_hdr_inner)
+            .hexpand(true)
+            .tooltip_text("Чаты, которые ждут подтверждения, завершили работу или упали с ошибкой")
+            .focus_on_click(false)
+            .css_classes(["flat", "sidebar-nav-btn"])
+            .build();
+
+        let inbox_clear_btn = gtk::Button::builder()
+            .icon_name("edit-clear-all-symbolic")
+            .tooltip_text("Отметить всё прочитанным")
+            .focus_on_click(false)
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "circular", "sidebar-header-icon-btn"])
+            .build();
+
+        inbox_hdr_row.append(&inbox_hdr_btn);
+        inbox_hdr_row.append(&inbox_clear_btn);
+
+        let inbox_list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["navigation-sidebar", "sidebar-inbox-list"])
+            .build();
+        let inbox_revealer = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .transition_duration(120)
+            .reveal_child(true)
+            .child(&inbox_list)
+            .build();
+
+        {
+            let rev = inbox_revealer.clone();
+            let chev = inbox_chevron.clone();
+            inbox_hdr_btn.connect_clicked(move |_| {
+                let next = !rev.reveals_child();
+                rev.set_reveal_child(next);
+                chev.set_icon_name(Some(if next {
+                    "pan-down-symbolic"
+                } else {
+                    "pan-end-symbolic"
+                }));
+            });
+        }
+
+        inbox_section.append(&inbox_hdr_row);
+        inbox_section.append(&inbox_revealer);
+
         // Compact search entry for filtering sessions across projects
         let search_entry = gtk::SearchEntry::builder()
             .placeholder_text("Поиск по чатам…")
@@ -322,6 +416,7 @@ impl Sidebar {
         list_container.append(&new_btn);
         list_container.append(&stats_btn);
         list_container.append(&ext_btn);
+        list_container.append(&inbox_section);
         list_container.append(&search_entry);
         list_container.append(&section_row);
         list_container.append(&projects_box);
@@ -401,6 +496,13 @@ impl Sidebar {
             other_expanded_all,
             footer_spinner,
             footer_status,
+            inbox_section,
+            inbox_count_label,
+            inbox_list: inbox_list.clone(),
+            inbox_clear_btn: inbox_clear_btn.clone(),
+            inbox_entries: Rc::new(RefCell::new(Vec::new())),
+            on_dismiss_inbox: Rc::new(RefCell::new(None)),
+            on_dismiss_all_inbox: Rc::new(RefCell::new(None)),
             project_order: Rc::new(RefCell::new(Vec::new())),
             project_sections: Rc::new(RefCell::new(HashMap::new())),
             rows: Rc::new(RefCell::new(HashMap::new())),
@@ -434,8 +536,141 @@ impl Sidebar {
             sb_for_toggle.refresh_other_visibility();
         });
 
+        {
+            let sb = sidebar.clone();
+            inbox_list.connect_row_activated(move |_, row| {
+                let idx = row.index();
+                if idx < 0 {
+                    return;
+                }
+                let sid = sb
+                    .inbox_entries
+                    .borrow()
+                    .get(idx as usize)
+                    .map(|e| e.session_id.clone());
+                if let Some(sid) = sid
+                    && let Some(cb) = sb.on_select_session.borrow().as_ref()
+                {
+                    cb(sid);
+                }
+            });
+        }
+        {
+            let sb = sidebar.clone();
+            inbox_clear_btn.connect_clicked(move |_| {
+                if let Some(cb) = sb.on_dismiss_all_inbox.borrow().as_ref() {
+                    cb();
+                }
+            });
+        }
+
         sidebar.wire_listbox_selection(&sidebar.other_list_box);
         sidebar
+    }
+
+    pub fn connect_dismiss_inbox<F: Fn(String) + 'static>(&self, cb: F) {
+        *self.on_dismiss_inbox.borrow_mut() = Some(Box::new(cb));
+    }
+
+    pub fn connect_dismiss_all_inbox<F: Fn() + 'static>(&self, cb: F) {
+        *self.on_dismiss_all_inbox.borrow_mut() = Some(Box::new(cb));
+    }
+
+    /// Rebuilds the "Входящие" attention list (hidden entirely when nothing needs attention).
+    pub fn set_inbox(&self, entries: Vec<InboxEntry>) {
+        if *self.inbox_entries.borrow() == entries {
+            return;
+        }
+        while let Some(c) = self.inbox_list.first_child() {
+            self.inbox_list.remove(&c);
+        }
+
+        let count = entries.len();
+        self.inbox_section.set_visible(count > 0);
+        self.inbox_count_label.set_label(&count.to_string());
+        let has_approval = entries
+            .iter()
+            .any(|e| !e.kind.is_dismissable());
+        if has_approval {
+            self.inbox_count_label.add_css_class("sidebar-inbox-badge-urgent");
+        } else {
+            self.inbox_count_label
+                .remove_css_class("sidebar-inbox-badge-urgent");
+        }
+        self.inbox_clear_btn
+            .set_visible(entries.iter().any(|e| e.kind.is_dismissable()));
+
+        for entry in &entries {
+            let row_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(8)
+                .valign(gtk::Align::Center)
+                .margin_top(3)
+                .margin_bottom(3)
+                .margin_start(2)
+                .margin_end(2)
+                .build();
+
+            let ic = gtk::Image::from_icon_name(entry.kind.icon_name());
+            ic.add_css_class(entry.kind.css_class());
+
+            let col = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(1)
+                .hexpand(true)
+                .build();
+            col.append(
+                &gtk::Label::builder()
+                    .label(&entry.title)
+                    .halign(gtk::Align::Start)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(["caption", "heading"])
+                    .build(),
+            );
+            let mut sub = format!("{} · {}", entry.kind.label(), entry.project_label);
+            if let Some(t) = &entry.time_label {
+                sub.push_str(" · ");
+                sub.push_str(t);
+            }
+            col.append(
+                &gtk::Label::builder()
+                    .label(&sub)
+                    .halign(gtk::Align::Start)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(["caption", "dim-label", entry.kind.css_class()])
+                    .build(),
+            );
+
+            row_box.append(&ic);
+            row_box.append(&col);
+
+            if entry.kind.is_dismissable() {
+                let dismiss_btn = gtk::Button::builder()
+                    .icon_name("window-close-symbolic")
+                    .tooltip_text("Убрать из входящих")
+                    .focus_on_click(false)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["flat", "circular", "sidebar-inbox-dismiss"])
+                    .build();
+                let sid = entry.session_id.clone();
+                let cb_ref = Rc::clone(&self.on_dismiss_inbox);
+                dismiss_btn.connect_clicked(move |_| {
+                    if let Some(cb) = cb_ref.borrow().as_ref() {
+                        cb(sid.clone());
+                    }
+                });
+                row_box.append(&dismiss_btn);
+            }
+
+            let row = gtk::ListBoxRow::builder()
+                .child(&row_box)
+                .activatable(true)
+                .tooltip_text(format!("Открыть чат «{}»", entry.title))
+                .build();
+            self.inbox_list.append(&row);
+        }
+
+        *self.inbox_entries.borrow_mut() = entries;
     }
 
     pub fn widget(&self) -> &adw::ToolbarView {

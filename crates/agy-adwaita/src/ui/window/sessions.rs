@@ -9,7 +9,8 @@ use libadwaita::prelude::*;
 
 use crate::state::{
     AcpProfileKind, ComposerDraft, LifetimeStats, SessionStatus, SessionSummaryItem, compact_path,
-    composer_draft_key, folder_display_name, format_tokens, normalize_dir_path,
+    build_inbox_entries, composer_draft_key, folder_display_name, format_tokens,
+    normalize_dir_path,
 };
 use crate::ui::stats_window::StatsDashboardData;
 
@@ -163,6 +164,7 @@ impl MainWindow {
             self.show_new_chat_screen();
         }
         self.sync_stats_and_tray();
+        self.sync_inbox();
     }
 
     pub(super) fn show_new_chat_screen(&self) {
@@ -213,6 +215,7 @@ impl MainWindow {
             let mut need_load = false;
             let item = if let Some(item) = st.sessions.get_mut(session_id) {
                 item.unread_done = false;
+                item.unread_error = false;
                 if !item.is_loaded && !item.is_loading {
                     item.is_loading = true;
                     need_load = true;
@@ -284,6 +287,7 @@ impl MainWindow {
         self.sync_active_preview_pane();
         self.sync_active_agent_widgets();
         self.sync_stats_and_tray();
+        self.sync_inbox();
         let composer_for_focus = self.composer.clone();
         glib::idle_add_local_once(move || composer_for_focus.focus_input());
         if self.split_view.is_collapsed() {
@@ -307,10 +311,19 @@ impl MainWindow {
     ) {
         let updated = {
             let mut st = self.state.borrow_mut();
+            let is_active = st.active_session_id.as_deref() == Some(session_id);
             if let Some(item) = st.sessions.get_mut(session_id) {
                 item.status = status;
                 if mark_unread {
                     item.unread_done = true;
+                }
+                if status.is_busy() {
+                    // A new turn supersedes any stale "failed" / "done" attention markers
+                    item.unread_error = false;
+                    item.unread_done = false;
+                } else if status == SessionStatus::Error && !is_active {
+                    item.unread_error = true;
+                    item.unread_done = false;
                 }
                 Some(item.clone())
             } else {
@@ -320,6 +333,56 @@ impl MainWindow {
         if let Some(item) = updated {
             self.sidebar.update_session(&item);
         }
+        self.sync_inbox();
+    }
+
+    /// Recomputes the sidebar "Входящие" (Inbox) attention list from current session state.
+    pub(super) fn sync_inbox(&self) {
+        let entries = {
+            let st = self.state.borrow();
+            build_inbox_entries(
+                &st.sessions,
+                &st.session_order,
+                st.active_session_id.as_deref(),
+            )
+        };
+        self.sidebar.set_inbox(entries);
+    }
+
+    /// Clears Inbox attention markers (`Готово` / `Ошибка`) for one session without opening it.
+    pub(super) fn dismiss_inbox_session(&self, session_id: &str) {
+        let updated = {
+            let mut st = self.state.borrow_mut();
+            st.sessions.get_mut(session_id).map(|item| {
+                item.unread_done = false;
+                item.unread_error = false;
+                item.clone()
+            })
+        };
+        if let Some(item) = updated {
+            self.sidebar.update_session(&item);
+        }
+        self.sync_inbox();
+    }
+
+    /// Clears all dismissable Inbox markers; pending approvals stay until answered.
+    pub(super) fn dismiss_all_inbox(&self) {
+        let updated: Vec<SessionSummaryItem> = {
+            let mut st = self.state.borrow_mut();
+            st.sessions
+                .values_mut()
+                .filter(|it| it.unread_done || it.unread_error)
+                .map(|it| {
+                    it.unread_done = false;
+                    it.unread_error = false;
+                    it.clone()
+                })
+                .collect()
+        };
+        for item in &updated {
+            self.sidebar.update_session(item);
+        }
+        self.sync_inbox();
     }
 
     pub(super) fn sync_active_composer_streaming(&self) {
