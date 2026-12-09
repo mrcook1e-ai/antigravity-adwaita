@@ -39,18 +39,27 @@ struct SessionRowWidgets {
 struct ProjectSectionWidgets {
     container: gtk::Box,
     project_btn: gtk::Button,
+    folder_icon: gtk::Image,
+    chevron_btn: gtk::Button,
     branch_label: gtk::Label,
-    collapse_btn: gtk::Button,
-    remove_btn: gtk::Button,
     count_label: gtk::Label,
     actions_box: gtk::Box,
     list_box: gtk::ListBox,
     more_btn: gtk::Button,
+    empty_btn: gtk::Button,
     expanded_all: Rc<Cell<bool>>,
     revealer: gtk::Revealer,
     hovered: Rc<Cell<bool>>,
     can_remove: Rc<Cell<bool>>,
     has_branch: Rc<Cell<bool>>,
+}
+
+/// Secondary project actions dispatched from the project context menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectAction {
+    OpenFiles,
+    OpenTerminal,
+    OpenExternal,
 }
 
 /// Multi-project Antigravity App-inspired navigation sidebar:
@@ -95,6 +104,8 @@ pub struct Sidebar {
     on_new_chat_in_project: Rc<RefCell<Option<Box<dyn Fn(PathBuf)>>>>,
     on_remove_project: Rc<RefCell<Option<Box<dyn Fn(PathBuf)>>>>,
     on_toggle_collapse: Rc<RefCell<Option<Box<dyn Fn(PathBuf, bool)>>>>,
+    on_project_action: Rc<RefCell<Option<Box<dyn Fn(PathBuf, ProjectAction)>>>>,
+    active_popover: Rc<RefCell<Option<gtk::Popover>>>,
 }
 
 impl Sidebar {
@@ -353,8 +364,9 @@ impl Sidebar {
             .hexpand(true)
             .build();
         let other_header_chevron = gtk::Image::from_icon_name("pan-end-symbolic");
-        other_hdr_inner.append(&other_header_label);
+        other_header_chevron.add_css_class("sidebar-chevron");
         other_hdr_inner.append(&other_header_chevron);
+        other_hdr_inner.append(&other_header_label);
 
         let other_header_btn = gtk::Button::builder()
             .child(&other_hdr_inner)
@@ -517,6 +529,8 @@ impl Sidebar {
             on_new_chat_in_project: Rc::new(RefCell::new(None)),
             on_remove_project: Rc::new(RefCell::new(None)),
             on_toggle_collapse: Rc::new(RefCell::new(None)),
+            on_project_action: Rc::new(RefCell::new(None)),
+            active_popover: Rc::new(RefCell::new(None)),
         };
 
         {
@@ -717,6 +731,10 @@ impl Sidebar {
         *self.on_toggle_collapse.borrow_mut() = Some(Box::new(cb));
     }
 
+    pub fn connect_project_action<F: Fn(PathBuf, ProjectAction) + 'static>(&self, cb: F) {
+        *self.on_project_action.borrow_mut() = Some(Box::new(cb));
+    }
+
     pub fn set_footer_status(&self, text: &str, tooltip: Option<&str>, busy: bool) {
         self.footer_spinner.set_visible(busy);
         self.footer_status.set_label(text);
@@ -733,7 +751,7 @@ impl Sidebar {
         if let Some(sec) = self.project_sections.borrow().get(&norm) {
             if let Some(br) = branch.filter(|b| !b.is_empty()) {
                 let text = if dirty_count > 0 {
-                    format!("{br}•")
+                    format!("{br} ●{dirty_count}")
                 } else {
                     br.to_string()
                 };
@@ -1198,8 +1216,23 @@ impl Sidebar {
             .spacing(1)
             .build();
 
-        // Use gtk::Overlay so hovering action buttons NEVER changes project row width or height!
-        let header_overlay = gtk::Overlay::new();
+        // Header: [chevron] [folder · name · branch/count]  + hover pill overlay [+ ⋯]
+        let header_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(0)
+            .valign(gtk::Align::Center)
+            .build();
+
+        let chevron_btn = gtk::Button::builder()
+            .icon_name(if collapsed {
+                "pan-end-symbolic"
+            } else {
+                "pan-down-symbolic"
+            })
+            .focus_on_click(false)
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "sidebar-chevron-btn"])
+            .build();
 
         let folder_inner = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -1207,13 +1240,19 @@ impl Sidebar {
             .hexpand(true)
             .valign(gtk::Align::Center)
             .build();
-        let folder_icon = gtk::Image::from_icon_name("folder-symbolic");
+        let folder_icon = gtk::Image::from_icon_name(if collapsed {
+            "folder-symbolic"
+        } else {
+            "folder-open-symbolic"
+        });
         folder_icon.add_css_class("sidebar-nav-icon");
+        folder_icon.add_css_class("sidebar-project-icon");
         let folder_lbl = gtk::Label::builder()
             .label(folder_display_name(path))
             .halign(gtk::Align::Start)
             .hexpand(true)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .css_classes(["sidebar-project-name"])
             .build();
         let branch_label = gtk::Label::builder()
             .valign(gtk::Align::Center)
@@ -1241,7 +1280,10 @@ impl Sidebar {
             .css_classes(["flat", "sidebar-project-btn"])
             .build();
 
-        // Floating hover-only actions pill over the right edge of the project row
+        header_row.append(&chevron_btn);
+        header_row.append(&project_btn);
+
+        // Floating hover-only actions pill: only safe actions (destructive ones live in the menu)
         let actions_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(1)
@@ -1252,18 +1294,6 @@ impl Sidebar {
             .css_classes(["sidebar-hover-pill"])
             .build();
 
-        let collapse_btn = gtk::Button::builder()
-            .icon_name(if collapsed {
-                "pan-end-symbolic"
-            } else {
-                "pan-down-symbolic"
-            })
-            .tooltip_text("Свернуть/развернуть чаты")
-            .focus_on_click(false)
-            .visible(false)
-            .css_classes(["flat", "circular", "sidebar-row-action-btn"])
-            .build();
-
         let new_in_proj_btn = gtk::Button::builder()
             .icon_name("list-add-symbolic")
             .tooltip_text(format!("Новый чат в {}", folder_display_name(path)))
@@ -1271,18 +1301,18 @@ impl Sidebar {
             .css_classes(["flat", "circular", "sidebar-row-action-btn"])
             .build();
 
-        let remove_btn = gtk::Button::builder()
-            .icon_name("window-close-symbolic")
-            .tooltip_text("Убрать проект из списка")
+        let menu_btn = gtk::Button::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text("Действия с проектом")
             .focus_on_click(false)
             .css_classes(["flat", "circular", "sidebar-row-action-btn"])
             .build();
 
-        actions_box.append(&collapse_btn);
         actions_box.append(&new_in_proj_btn);
-        actions_box.append(&remove_btn);
+        actions_box.append(&menu_btn);
 
-        header_overlay.set_child(Some(&project_btn));
+        let header_overlay = gtk::Overlay::new();
+        header_overlay.set_child(Some(&header_row));
         header_overlay.add_overlay(&actions_box);
 
         let body_box = gtk::Box::builder()
@@ -1304,8 +1334,18 @@ impl Sidebar {
             .css_classes(["flat", "caption", "sidebar-more-btn", "sidebar-project-more-btn"])
             .build();
 
+        // Quiet empty state so a project without chats never looks broken
+        let empty_btn = gtk::Button::builder()
+            .label("Нет чатов · начать новый")
+            .halign(gtk::Align::Start)
+            .focus_on_click(false)
+            .visible(false)
+            .css_classes(["flat", "caption", "sidebar-more-btn", "sidebar-project-more-btn"])
+            .build();
+
         body_box.append(&list_box);
         body_box.append(&more_btn);
+        body_box.append(&empty_btn);
 
         let revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideDown)
@@ -1319,135 +1359,271 @@ impl Sidebar {
         let has_branch = Rc::new(Cell::new(false));
         let expanded_all = Rc::new(Cell::new(false));
 
+        let sec = ProjectSectionWidgets {
+            container: container.clone(),
+            project_btn: project_btn.clone(),
+            folder_icon: folder_icon.clone(),
+            chevron_btn: chevron_btn.clone(),
+            branch_label,
+            count_label,
+            actions_box: actions_box.clone(),
+            list_box: list_box.clone(),
+            more_btn: more_btn.clone(),
+            empty_btn: empty_btn.clone(),
+            expanded_all: Rc::clone(&expanded_all),
+            revealer: revealer.clone(),
+            hovered: Rc::clone(&hovered),
+            can_remove: Rc::clone(&can_remove),
+            has_branch,
+        };
+
         // Expand/collapse extra chats for this project
-        let lb_for_more = list_box.clone();
-        let exp_for_more = Rc::clone(&expanded_all);
-        let q_for_more = Rc::clone(&self.search_query);
-        let r2s_for_more = Rc::clone(&self.row_to_session);
-        let rows_for_more = Rc::clone(&self.rows);
-        more_btn.connect_clicked(move |btn| {
-            let next = !exp_for_more.get();
-            exp_for_more.set(next);
-            apply_listbox_row_cap(
-                &lb_for_more,
-                btn,
-                PROJECT_VISIBLE_LIMIT,
-                next,
-                &q_for_more.borrow(),
-                &r2s_for_more.borrow(),
-                &rows_for_more.borrow(),
-            );
-        });
+        {
+            let lb = list_box.clone();
+            let exp = Rc::clone(&expanded_all);
+            let q = Rc::clone(&self.search_query);
+            let r2s = Rc::clone(&self.row_to_session);
+            let rows = Rc::clone(&self.rows);
+            more_btn.connect_clicked(move |btn| {
+                let next = !exp.get();
+                exp.set(next);
+                apply_listbox_row_cap(
+                    &lb,
+                    btn,
+                    PROJECT_VISIBLE_LIMIT,
+                    next,
+                    &q.borrow(),
+                    &r2s.borrow(),
+                    &rows.borrow(),
+                );
+            });
+        }
 
         // Hover controller on the overlay (zero layout impact!)
-        let motion = gtk::EventControllerMotion::new();
-        let hov_ref = Rc::clone(&hovered);
-        let can_rm_ref = Rc::clone(&can_remove);
-        let has_br_ref = Rc::clone(&has_branch);
-        let lb_for_hov = list_box.clone();
-        let rev_for_hov = revealer.clone();
-        let br_for_hov = branch_label.clone();
-        let cnt_for_hov = count_label.clone();
-        let act_for_hov = actions_box.clone();
-        let col_for_hov = collapse_btn.clone();
-        let rm_for_hov = remove_btn.clone();
-        motion.connect_contains_pointer_notify(move |ctrl| {
-            hov_ref.set(ctrl.contains_pointer());
-            sync_project_header_controls(
-                &lb_for_hov,
-                &rev_for_hov,
-                &br_for_hov,
-                &cnt_for_hov,
-                &act_for_hov,
-                &col_for_hov,
-                &rm_for_hov,
-                hov_ref.get(),
-                can_rm_ref.get(),
-                has_br_ref.get(),
-            );
-        });
-        header_overlay.add_controller(motion);
-
-        // Collapse toggle button
-        let rev_clone = revealer.clone();
-        let lb_for_col = list_box.clone();
-        let br_for_col = branch_label.clone();
-        let cnt_for_col = count_label.clone();
-        let act_for_col = actions_box.clone();
-        let rm_for_col = remove_btn.clone();
-        let hov_for_col = Rc::clone(&hovered);
-        let can_rm_for_col = Rc::clone(&can_remove);
-        let has_br_for_col = Rc::clone(&has_branch);
-        let path_for_col = path.to_path_buf();
-        let toggle_cb = Rc::clone(&self.on_toggle_collapse);
-        collapse_btn.connect_clicked(move |btn| {
-            let now_revealed = !rev_clone.reveals_child();
-            rev_clone.set_reveal_child(now_revealed);
-            btn.set_icon_name(if now_revealed {
-                "pan-down-symbolic"
-            } else {
-                "pan-end-symbolic"
+        {
+            let motion = gtk::EventControllerMotion::new();
+            let sb = self.clone();
+            let key = path.to_path_buf();
+            motion.connect_contains_pointer_notify(move |ctrl| {
+                if let Some(sec) = sb.project_sections.borrow().get(&key) {
+                    sec.hovered.set(ctrl.contains_pointer());
+                    sync_project_header_controls(sec, !sb.search_query.borrow().is_empty());
+                }
             });
-            sync_project_header_controls(
-                &lb_for_col,
-                &rev_clone,
-                &br_for_col,
-                &cnt_for_col,
-                &act_for_col,
-                btn,
-                &rm_for_col,
-                hov_for_col.get(),
-                can_rm_for_col.get(),
-                has_br_for_col.get(),
-            );
-            if let Some(cb) = toggle_cb.borrow().as_ref() {
-                cb(path_for_col.clone(), !now_revealed);
-            }
-        });
+            header_overlay.add_controller(motion);
+        }
 
-        let path_for_sel = path.to_path_buf();
-        let sel_cb = Rc::clone(&self.on_select_project);
-        project_btn.connect_clicked(move |_| {
-            if let Some(cb) = sel_cb.borrow().as_ref() {
-                cb(path_for_sel.clone());
-            }
-        });
+        // Persistent chevron toggles collapse
+        {
+            let sb = self.clone();
+            let key = path.to_path_buf();
+            chevron_btn.connect_clicked(move |_| sb.toggle_project_collapsed(&key));
+        }
 
-        let path_for_new = path.to_path_buf();
-        let new_cb = Rc::clone(&self.on_new_chat_in_project);
-        new_in_proj_btn.connect_clicked(move |_| {
-            if let Some(cb) = new_cb.borrow().as_ref() {
-                cb(path_for_new.clone());
-            }
-        });
+        {
+            let path_for_sel = path.to_path_buf();
+            let sel_cb = Rc::clone(&self.on_select_project);
+            project_btn.connect_clicked(move |_| {
+                if let Some(cb) = sel_cb.borrow().as_ref() {
+                    cb(path_for_sel.clone());
+                }
+            });
+        }
 
-        let path_for_rm = path.to_path_buf();
-        let rm_cb = Rc::clone(&self.on_remove_project);
-        remove_btn.connect_clicked(move |_| {
-            if let Some(cb) = rm_cb.borrow().as_ref() {
-                cb(path_for_rm.clone());
-            }
-        });
+        for btn in [&new_in_proj_btn, &empty_btn] {
+            let path_for_new = path.to_path_buf();
+            let new_cb = Rc::clone(&self.on_new_chat_in_project);
+            btn.connect_clicked(move |_| {
+                if let Some(cb) = new_cb.borrow().as_ref() {
+                    cb(path_for_new.clone());
+                }
+            });
+        }
+
+        // "⋯" button and right-click both open the project context menu
+        {
+            // Anchor to the always-mapped header row: the hover pill hides as soon as the
+            // pointer moves into the popover, which would otherwise unmap its parent.
+            let sb = self.clone();
+            let key = path.to_path_buf();
+            let anchor = header_overlay.clone();
+            menu_btn.connect_clicked(move |btn| {
+                let center = gtk::graphene::Point::new(btn.width() as f32 / 2.0, btn.height() as f32);
+                let (x, y) = btn
+                    .compute_point(&anchor, &center)
+                    .map(|p| (f64::from(p.x()), f64::from(p.y())))
+                    .unwrap_or((anchor.width() as f64 - 16.0, anchor.height() as f64));
+                sb.show_project_menu(&anchor, x, y, &key);
+            });
+        }
+        {
+            let rclick = gtk::GestureClick::builder().button(3).build();
+            let sb = self.clone();
+            let key = path.to_path_buf();
+            let anchor = header_overlay.clone();
+            rclick.connect_pressed(move |g, _, x, y| {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                sb.show_project_menu(&anchor, x, y, &key);
+            });
+            header_overlay.add_controller(rclick);
+        }
 
         container.append(&header_overlay);
         container.append(&revealer);
 
-        ProjectSectionWidgets {
-            container,
-            project_btn,
-            branch_label,
-            collapse_btn,
-            remove_btn,
-            count_label,
-            actions_box,
-            list_box,
-            more_btn,
-            expanded_all,
-            revealer,
-            hovered,
-            can_remove,
-            has_branch,
+        sec
+    }
+
+    fn toggle_project_collapsed(&self, path: &Path) {
+        let now_collapsed = {
+            let sections = self.project_sections.borrow();
+            let Some(sec) = sections.get(path) else {
+                return;
+            };
+            let now_revealed = !sec.revealer.reveals_child();
+            sec.revealer.set_reveal_child(now_revealed);
+            sync_project_header_controls(sec, !self.search_query.borrow().is_empty());
+            !now_revealed
+        };
+        if let Some(cb) = self.on_toggle_collapse.borrow().as_ref() {
+            cb(path.to_path_buf(), now_collapsed);
         }
+    }
+
+    fn show_project_menu(&self, anchor: &impl IsA<gtk::Widget>, x: f64, y: f64, path: &Path) {
+        if let Some(prev) = self.active_popover.borrow_mut().take() {
+            prev.popdown();
+        }
+        let (is_collapsed, can_remove) = {
+            let sections = self.project_sections.borrow();
+            let Some(sec) = sections.get(path) else {
+                return;
+            };
+            (!sec.revealer.reveals_child(), sec.can_remove.get())
+        };
+
+        let menu_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .margin_top(4)
+            .margin_bottom(4)
+            .margin_start(4)
+            .margin_end(4)
+            .build();
+
+        let popover = gtk::Popover::builder()
+            .has_arrow(false)
+            .position(gtk::PositionType::Bottom)
+            .css_classes(["composer-ac-popover"])
+            .child(&menu_box)
+            .build();
+        popover.set_parent(anchor);
+        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+
+        let add_item = |icon: &str, label: &str, destructive: bool| -> gtk::Button {
+            let btn = make_menu_row(icon, label, destructive);
+            menu_box.append(&btn);
+            btn
+        };
+
+        let new_btn = add_item("list-add-symbolic", "Новый чат в проекте", false);
+        {
+            let cb = Rc::clone(&self.on_new_chat_in_project);
+            let p = path.to_path_buf();
+            let pop = popover.clone();
+            new_btn.connect_clicked(move |_| {
+                pop.popdown();
+                if let Some(cb) = cb.borrow().as_ref() {
+                    cb(p.clone());
+                }
+            });
+        }
+
+        menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+
+        for (icon, label, action) in [
+            ("agy-files-symbolic", "Открыть в «Файлах»", ProjectAction::OpenFiles),
+            ("agy-terminal-symbolic", "Открыть терминал здесь", ProjectAction::OpenTerminal),
+            ("document-open-symbolic", "Открыть в файловом менеджере", ProjectAction::OpenExternal),
+        ] {
+            let btn = add_item(icon, label, false);
+            let cb = Rc::clone(&self.on_project_action);
+            let p = path.to_path_buf();
+            let pop = popover.clone();
+            btn.connect_clicked(move |_| {
+                pop.popdown();
+                if let Some(cb) = cb.borrow().as_ref() {
+                    cb(p.clone(), action);
+                }
+            });
+        }
+
+        let copy_btn = add_item("edit-copy-symbolic", "Копировать путь", false);
+        {
+            let p = path.to_path_buf();
+            let pop = popover.clone();
+            copy_btn.connect_clicked(move |_| {
+                pop.popdown();
+                if let Some(display) = gtk::gdk::Display::default() {
+                    display.clipboard().set_text(&p.display().to_string());
+                }
+            });
+        }
+
+        let collapse_btn = add_item(
+            if is_collapsed {
+                "pan-down-symbolic"
+            } else {
+                "pan-end-symbolic"
+            },
+            if is_collapsed {
+                "Развернуть чаты"
+            } else {
+                "Свернуть чаты"
+            },
+            false,
+        );
+        {
+            let sb = self.clone();
+            let p = path.to_path_buf();
+            let pop = popover.clone();
+            collapse_btn.connect_clicked(move |_| {
+                pop.popdown();
+                sb.toggle_project_collapsed(&p);
+            });
+        }
+
+        menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+
+        let remove_btn = add_item("list-remove-symbolic", "Убрать из списка…", true);
+        remove_btn.set_sensitive(can_remove);
+        if !can_remove {
+            remove_btn.set_tooltip_text(Some("Нельзя убрать единственный проект"));
+        }
+        {
+            let cb = Rc::clone(&self.on_remove_project);
+            let p = path.to_path_buf();
+            let pop = popover.clone();
+            remove_btn.connect_clicked(move |_| {
+                pop.popdown();
+                if let Some(cb) = cb.borrow().as_ref() {
+                    cb(p.clone());
+                }
+            });
+        }
+
+        let slot = Rc::clone(&self.active_popover);
+        popover.connect_closed(move |pop| {
+            let is_current = slot.borrow().as_ref() == Some(pop);
+            if is_current {
+                *slot.borrow_mut() = None;
+            }
+            // Defer unparent until GTK finishes dispatching the click that closed us
+            let pop = pop.clone();
+            gtk::glib::idle_add_local_once(move || pop.unparent());
+        });
+        *self.active_popover.borrow_mut() = Some(popover.clone());
+        popover.popup();
     }
 
     fn wire_listbox_selection(&self, lb: &gtk::ListBox) {
@@ -1604,48 +1780,63 @@ fn refresh_project_section(
         sec.revealer.set_reveal_child(true);
     }
     sec.container.set_visible(query.is_empty() || matched > 0);
-    sync_project_header_controls(
-        &sec.list_box,
-        &sec.revealer,
-        &sec.branch_label,
-        &sec.count_label,
-        &sec.actions_box,
-        &sec.collapse_btn,
-        &sec.remove_btn,
-        sec.hovered.get(),
-        sec.can_remove.get(),
-        sec.has_branch.get(),
-    );
+    sync_project_header_controls(sec, !query.is_empty());
 }
 
-#[allow(clippy::too_many_arguments)]
-fn sync_project_header_controls(
-    list_box: &gtk::ListBox,
-    revealer: &gtk::Revealer,
-    branch_label: &gtk::Label,
-    count_label: &gtk::Label,
-    actions_box: &gtk::Box,
-    collapse_btn: &gtk::Button,
-    remove_btn: &gtk::Button,
-    hovered: bool,
-    can_remove: bool,
-    has_branch: bool,
-) {
-    let session_count = count_listbox_children(list_box);
+fn sync_project_header_controls(sec: &ProjectSectionWidgets, filtering: bool) {
+    let session_count = count_listbox_children(&sec.list_box);
     let has_sessions = session_count > 0;
-    let is_collapsed = !revealer.reveals_child();
+    let is_collapsed = !sec.revealer.reveals_child();
+    let hovered = sec.hovered.get();
 
-    collapse_btn.set_visible(has_sessions);
-    remove_btn.set_visible(can_remove);
-    actions_box.set_visible(hovered);
-    branch_label.set_visible(has_branch && !hovered && !is_collapsed);
-
-    if has_sessions && is_collapsed {
-        count_label.set_label(&format!("{session_count}"));
-        count_label.set_visible(true);
+    sec.chevron_btn.set_icon_name(if is_collapsed {
+        "pan-end-symbolic"
     } else {
-        count_label.set_visible(false);
+        "pan-down-symbolic"
+    });
+    sec.folder_icon.set_icon_name(Some(if is_collapsed {
+        "folder-symbolic"
+    } else {
+        "folder-open-symbolic"
+    }));
+    sec.actions_box.set_visible(hovered);
+    sec.branch_label
+        .set_visible(sec.has_branch.get() && !hovered);
+    sec.empty_btn.set_visible(!has_sessions && !filtering);
+
+    if has_sessions && is_collapsed && !hovered {
+        sec.count_label.set_label(&format!("{session_count}"));
+        sec.count_label.set_visible(true);
+    } else {
+        sec.count_label.set_visible(false);
     }
+}
+
+fn make_menu_row(icon_name: &str, label: &str, destructive: bool) -> gtk::Button {
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .valign(gtk::Align::Center)
+        .build();
+    let ic = gtk::Image::from_icon_name(icon_name);
+    ic.add_css_class("sidebar-nav-icon");
+    let lbl = gtk::Label::builder()
+        .label(label)
+        .halign(gtk::Align::Start)
+        .hexpand(true)
+        .css_classes(["caption"])
+        .build();
+    if destructive {
+        ic.add_css_class("error");
+        lbl.add_css_class("error");
+    }
+    row.append(&ic);
+    row.append(&lbl);
+    gtk::Button::builder()
+        .child(&row)
+        .focus_on_click(false)
+        .css_classes(["flat", "preview-tab-action-row"])
+        .build()
 }
 
 fn apply_row_state(w: &SessionRowWidgets, item: &SessionSummaryItem) {

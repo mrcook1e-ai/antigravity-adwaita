@@ -14,6 +14,7 @@ use crate::state::{
     folder_display_name,
 };
 use crate::ui::chat_view::ChatView;
+use crate::ui::sidebar::ProjectAction;
 use crate::ui::palette::{
     PaletteAction, PaletteItem, present_command_palette, present_file_palette,
     present_shortcuts_dialog,
@@ -254,7 +255,11 @@ impl MainWindow {
 
         let w = self.clone();
         self.sidebar
-            .connect_remove_project(move |path| w.remove_workspace(path));
+            .connect_remove_project(move |path| w.confirm_remove_workspace(path));
+
+        let w = self.clone();
+        self.sidebar
+            .connect_project_action(move |path, action| w.handle_project_action(path, action));
 
         let w = self.clone();
         self.sidebar
@@ -646,6 +651,54 @@ impl MainWindow {
             }
             PaletteAction::SwitchSession(sid) => self.switch_to_session(&sid),
             PaletteAction::SelectProject(path) => self.add_or_select_workspace(path, true),
+        }
+    }
+
+    fn confirm_remove_workspace(&self, path: PathBuf) {
+        let name = folder_display_name(&path);
+        let dialog = adw::AlertDialog::builder()
+            .heading("Убрать проект из списка?")
+            .body(format!(
+                "«{name}» пропадёт из боковой панели. Папка на диске и история чатов не удаляются — проект можно добавить снова."
+            ))
+            .build();
+        dialog.add_response("cancel", "Отмена");
+        dialog.add_response("remove", "Убрать");
+        dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+
+        let w = self.clone();
+        dialog.connect_response(None, move |_, resp| {
+            if resp == "remove" {
+                w.remove_workspace(path.clone());
+            }
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    fn handle_project_action(&self, path: PathBuf, action: ProjectAction) {
+        match action {
+            ProjectAction::OpenExternal => {
+                let file = gio::File::for_path(&path);
+                gtk::FileLauncher::new(Some(&file)).launch(
+                    Some(&self.window),
+                    gio::Cancellable::NONE,
+                    |_| {},
+                );
+            }
+            ProjectAction::OpenFiles | ProjectAction::OpenTerminal => {
+                // Make the project active (without leaving the current chat screen) so the
+                // right workspace panel points at it, then reveal the requested module.
+                self.add_or_select_workspace(path, false);
+                self.preview_toggle_btn.set_visible(true);
+                self.right_split.set_show_sidebar(true);
+                if action == ProjectAction::OpenFiles {
+                    self.preview_pane.focus_files_filter();
+                } else {
+                    self.preview_pane.show_terminal_tab();
+                }
+            }
         }
     }
 

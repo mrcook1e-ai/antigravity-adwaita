@@ -112,8 +112,34 @@
     font-weight: 500;
 }
 
-.sidebar-project-active {
-    background-color: color-mix(in srgb, currentColor 7%, transparent);
+.sidebar-project-btn {
+    padding-left: 4px;
+}
+
+/* Active workspace: accent folder + stronger name, no background (selection belongs to chats) */
+.sidebar-project-active .sidebar-project-icon {
+    color: var(--accent-color);
+    opacity: 1.0;
+}
+
+.sidebar-project-active .sidebar-project-name {
+    font-weight: 650;
+}
+
+.sidebar-chevron-btn {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0;
+    border-radius: 6px;
+    opacity: 0.5;
+}
+
+.sidebar-chevron-btn:hover {
+    opacity: 1.0;
+}
+
+.sidebar-chevron {
+    opacity: 0.7;
 }
 
 .sidebar-count-badge {
