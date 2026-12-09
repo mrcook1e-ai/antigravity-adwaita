@@ -1,4 +1,6 @@
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use agy_acp::{
@@ -22,16 +24,19 @@ pub(super) async fn backend_loop(
     event_tx: async_channel::Sender<BackendEvent>,
 ) {
     let mut active_client: Option<AcpClient> = None;
+    let active_gen = Arc::new(AtomicU64::new(0));
 
     while let Some(cmd) = cmd_rx.recv().await {
         match cmd {
             BackendCommand::Connect(cfg) => {
+                let next_gen = active_gen.fetch_add(1, Ordering::AcqRel) + 1;
                 if let Some(old) = active_client.take() {
                     let _ = old.shutdown().await;
                 }
                 let _ = event_tx.send(BackendEvent::Connecting).await;
 
-                match connect_agent(&cfg, event_tx.clone()).await {
+                match connect_agent(&cfg, event_tx.clone(), next_gen, Arc::clone(&active_gen)).await
+                {
                     Ok((client, init_ev)) => {
                         active_client = Some(client);
                         let _ = event_tx.send(init_ev).await;
@@ -523,8 +528,9 @@ pub(super) async fn backend_loop(
                         ))
                     };
 
-                    // Let the ACP event forwarder flush replayed history updates before SessionLoaded.
-                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    // Deterministically drain all replayed `session/update` notifications through
+                    // the ACP event router and forwarder before emitting `SessionLoaded`.
+                    client.flush_events().await;
 
                     match res {
                         Ok(loaded) => {
@@ -712,6 +718,7 @@ pub(super) async fn backend_loop(
                 });
             }
             BackendCommand::Shutdown => {
+                active_gen.fetch_add(1, Ordering::AcqRel);
                 if let Some(client) = active_client.take() {
                     let _ = client.shutdown().await;
                 }

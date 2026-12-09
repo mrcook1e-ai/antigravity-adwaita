@@ -20,7 +20,9 @@ impl MainWindow {
         } = submission;
 
         let (connected, creating, active_sid, cwd, pending_cfg, pending_mode) = {
-            let st = self.state.borrow();
+            let mut st = self.state.borrow_mut();
+            let key = st.active_draft_key.clone();
+            st.composer_drafts.remove(&key);
             (
                 st.connected,
                 st.creating_session,

@@ -12,7 +12,7 @@ pub mod proxy;
 pub mod quota;
 pub mod rpc;
 
-pub use client::{AcpClient, AcpEvent, PermissionRequest};
+pub use client::{AcpClient, AcpEvent, FlushBarrier, PermissionRequest};
 pub use error::{AcpError, Result, rpc_codes};
 pub use process::{AgentCommand, AgyLaunchOptions, ExitStatusInfo, ProcessSupervisor};
 pub use protocol::{

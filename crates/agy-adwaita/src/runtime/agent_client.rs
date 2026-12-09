@@ -1,4 +1,6 @@
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use agy_acp::mock::{MockServerConfig, run_mock_server};
@@ -202,9 +204,94 @@ pub(super) async fn run_prompt_turn(
     }
 }
 
+/// Shell-like command tokenizer supporting single quotes, double quotes, and backslash escapes.
+///
+/// Used for custom ACP launch commands so paths with spaces and quoted flag arguments work cleanly.
+pub fn parse_shell_command(raw: &str) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut token_started = false;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = raw.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+
+        if in_double {
+            match ch {
+                '"' => in_double = false,
+                '\\' => match chars.peek().copied() {
+                    Some(next @ ('"' | '\\' | '$' | '`')) => {
+                        chars.next();
+                        current.push(next);
+                    }
+                    Some(_) => current.push('\\'),
+                    None => {
+                        return Err("Незавершённое экранирование `\\` в команде ACP".to_string());
+                    }
+                },
+                _ => current.push(ch),
+            }
+            continue;
+        }
+
+        match ch {
+            '\'' => {
+                in_single = true;
+                token_started = true;
+            }
+            '"' => {
+                in_double = true;
+                token_started = true;
+            }
+            '\\' => match chars.next() {
+                Some(escaped) => {
+                    current.push(escaped);
+                    token_started = true;
+                }
+                None => {
+                    return Err("Незавершённое экранирование `\\` в конце команды ACP".to_string());
+                }
+            },
+            c if c.is_whitespace() => {
+                if token_started {
+                    args.push(std::mem::take(&mut current));
+                    token_started = false;
+                }
+            }
+            other => {
+                current.push(other);
+                token_started = true;
+            }
+        }
+    }
+
+    if in_single {
+        return Err("Незакрытая одинарная кавычка `'` в команде ACP".to_string());
+    }
+    if in_double {
+        return Err("Незакрытая двойная кавычка `\"` в команде ACP".to_string());
+    }
+    if token_started {
+        args.push(current);
+    }
+
+    Ok(args)
+}
+
 pub(super) async fn connect_agent(
     cfg: &LaunchConfig,
     event_tx: async_channel::Sender<BackendEvent>,
+    connection_gen: u64,
+    active_gen: Arc<AtomicU64>,
 ) -> Result<(AcpClient, BackendEvent), String> {
     let wire_log_path = cfg.wire_log_path.clone().or_else(|| {
         if cfg.settings.wire_log_enabled {
@@ -281,9 +368,11 @@ pub(super) async fn connect_agent(
                         "Укажите команду запуска для пользовательского ACP-профиля в Настройках"
                             .to_string()
                     })?;
-                let mut parts = raw.split_whitespace();
+                let parsed = parse_shell_command(raw)?;
+                let mut parts = parsed.into_iter();
                 let prog = parts
                     .next()
+                    .filter(|p| !p.is_empty())
                     .ok_or_else(|| "Пустая команда ACP".to_string())?;
                 let mut cmd = AgentCommand::new(prog)
                     .args(parts)
@@ -327,27 +416,32 @@ pub(super) async fn connect_agent(
                         break;
                     }
                 }
+                AcpEvent::FlushBarrier(barrier) => {
+                    barrier.complete();
+                }
                 AcpEvent::ProcessExited {
                     status,
                     stderr_tail,
                 } => {
                     reported_exit = true;
-                    let reason = match status {
-                        Some(st) => format!(
-                            "Процесс агента завершился (code={:?}, signal={:?})",
-                            st.code, st.signal
-                        ),
-                        None => "Процесс агента завершился".to_string(),
-                    };
-                    let _ = forward_tx
-                        .send(BackendEvent::Disconnected {
-                            reason,
-                            stderr_tail,
-                        })
-                        .await;
+                    if active_gen.load(Ordering::Acquire) == connection_gen {
+                        let reason = match status {
+                            Some(st) => format!(
+                                "Процесс агента завершился (code={:?}, signal={:?})",
+                                st.code, st.signal
+                            ),
+                            None => "Процесс агента завершился".to_string(),
+                        };
+                        let _ = forward_tx
+                            .send(BackendEvent::Disconnected {
+                                reason,
+                                stderr_tail,
+                            })
+                            .await;
+                    }
                 }
                 AcpEvent::TransportClosed => {
-                    if !reported_exit {
+                    if !reported_exit && active_gen.load(Ordering::Acquire) == connection_gen {
                         let _ = forward_tx
                             .send(BackendEvent::Disconnected {
                                 reason: "Соединение ACP закрыто".to_string(),
@@ -428,4 +522,38 @@ fn default_acp_log_file() -> Option<PathBuf> {
     let dir = base.join("agy-adwaita");
     let _ = std::fs::create_dir_all(&dir);
     Some(dir.join("agy-acp.log"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_shell_command;
+
+    #[test]
+    fn parses_shell_command_with_quotes_spaces_and_escapes() {
+        assert_eq!(
+            parse_shell_command(r#""/opt/My Agent/bin/acp" --flag 'hello world' --msg="a \"b\" c""#)
+                .unwrap(),
+            vec![
+                "/opt/My Agent/bin/acp",
+                "--flag",
+                "hello world",
+                "--msg=a \"b\" c",
+            ]
+        );
+        assert_eq!(
+            parse_shell_command(r"my\ agent --path=/tmp/a\ b --empty ''").unwrap(),
+            vec!["my agent", "--path=/tmp/a b", "--empty", ""]
+        );
+        assert_eq!(
+            parse_shell_command("  opencode   acp  ").unwrap(),
+            vec!["opencode", "acp"]
+        );
+    }
+
+    #[test]
+    fn rejects_unclosed_quotes_and_trailing_backslash() {
+        assert!(parse_shell_command("agent 'unclosed").is_err());
+        assert!(parse_shell_command(r#"agent "unclosed"#).is_err());
+        assert!(parse_shell_command(r"agent --arg\").is_err());
+    }
 }

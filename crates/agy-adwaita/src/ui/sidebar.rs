@@ -28,6 +28,8 @@ struct SessionRowWidgets {
     time_label: gtk::Label,
     trailing_stack: gtk::Stack,
     close_btn: gtk::Button,
+    ctx_pin_label: gtk::Label,
+    ctx_close_label: gtk::Label,
     hovered: Rc<Cell<bool>>,
     status: Rc<Cell<SessionStatus>>,
     unread_done: Rc<Cell<bool>>,
@@ -719,7 +721,7 @@ impl Sidebar {
             .build();
         ctx_popover.set_parent(&row);
 
-        let mk_ctx_btn = |icon: &str, label: &str| -> gtk::Button {
+        let mk_ctx_btn = |icon: &str, label: &str| -> (gtk::Button, gtk::Label) {
             let b_row = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(8)
@@ -728,27 +730,27 @@ impl Sidebar {
             let ic = gtk::Image::from_icon_name(icon);
             ic.add_css_class("sidebar-nav-icon");
             b_row.append(&ic);
-            b_row.append(
-                &gtk::Label::builder()
-                    .label(label)
-                    .halign(gtk::Align::Start)
-                    .css_classes(["caption"])
-                    .build(),
-            );
-            gtk::Button::builder()
+            let lbl = gtk::Label::builder()
+                .label(label)
+                .halign(gtk::Align::Start)
+                .css_classes(["caption"])
+                .build();
+            b_row.append(&lbl);
+            let btn = gtk::Button::builder()
                 .child(&b_row)
                 .focus_on_click(false)
                 .css_classes(["flat"])
-                .build()
+                .build();
+            (btn, lbl)
         };
 
-        let pin_btn = mk_ctx_btn(
+        let (pin_btn, ctx_pin_label) = mk_ctx_btn(
             "view-pin-symbolic",
             if item.pinned { "Открепить" } else { "Закрепить" },
         );
-        let rename_btn = mk_ctx_btn("document-edit-symbolic", "Переименовать…");
-        let fork_btn = mk_ctx_btn("edit-copy-symbolic", "Ответвить чат (Fork)");
-        let ctx_close_btn = mk_ctx_btn("window-close-symbolic", close_tooltip);
+        let (rename_btn, _) = mk_ctx_btn("document-edit-symbolic", "Переименовать…");
+        let (fork_btn, _) = mk_ctx_btn("edit-copy-symbolic", "Ответвить чат (Fork)");
+        let (ctx_close_btn, ctx_close_label) = mk_ctx_btn("window-close-symbolic", close_tooltip);
         ctx_box.append(&pin_btn);
         ctx_box.append(&rename_btn);
         ctx_box.append(&fork_btn);
@@ -856,6 +858,8 @@ impl Sidebar {
             time_label,
             trailing_stack,
             close_btn,
+            ctx_pin_label,
+            ctx_close_label,
             hovered,
             status: status_cell,
             unread_done: unread_cell,
@@ -889,11 +893,15 @@ impl Sidebar {
             *w.title_lower.borrow_mut() = item.title.to_ascii_lowercase();
             w.pinned.set(item.pinned);
             w.pin_icon.set_visible(item.pinned);
-            w.close_btn.set_tooltip_text(Some(if item.is_loaded {
+            let close_text = if item.is_loaded {
                 "Закрыть чат"
             } else {
                 "Скрыть из списка"
-            }));
+            };
+            w.close_btn.set_tooltip_text(Some(close_text));
+            w.ctx_close_label.set_label(close_text);
+            w.ctx_pin_label
+                .set_label(if item.pinned { "Открепить" } else { "Закрепить" });
             apply_row_state(w, item);
         }
     }

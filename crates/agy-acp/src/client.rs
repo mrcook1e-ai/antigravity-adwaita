@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncWrite};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, warn};
 
 use crate::error::{AcpError, Result, rpc_codes};
@@ -66,6 +66,37 @@ impl Drop for PermissionRequest {
     }
 }
 
+/// Deterministic synchronization marker inserted into the [`AcpEvent`] stream by
+/// [`AcpClient::flush_events`].
+///
+/// Resolving (or dropping) this barrier notifies the caller that every notification
+/// received prior to the barrier has been delivered and processed in FIFO order.
+#[derive(Debug)]
+pub struct FlushBarrier {
+    ack: Option<oneshot::Sender<()>>,
+}
+
+impl FlushBarrier {
+    fn new(ack: oneshot::Sender<()>) -> Self {
+        Self { ack: Some(ack) }
+    }
+
+    /// Explicitly marks all preceding events as flushed to downstream consumers.
+    pub fn complete(mut self) {
+        if let Some(tx) = self.ack.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl Drop for FlushBarrier {
+    fn drop(&mut self) {
+        if let Some(tx) = self.ack.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
 /// High-level event stream emitted by [`AcpClient`].
 #[derive(Debug)]
 pub enum AcpEvent {
@@ -73,6 +104,7 @@ pub enum AcpEvent {
     PermissionRequest(PermissionRequest),
     OtherNotification(IncomingNotification),
     OtherRequest(IncomingRequest),
+    FlushBarrier(FlushBarrier),
     ProcessExited {
         status: Option<ExitStatusInfo>,
         stderr_tail: String,
@@ -86,6 +118,7 @@ pub struct AcpClient {
     transport: JsonRpcTransport,
     supervisor: Option<ProcessSupervisor>,
     init_result: Arc<RwLock<Option<InitializeResult>>>,
+    flush_tx: mpsc::UnboundedSender<oneshot::Sender<()>>,
 }
 
 impl AcpClient {
@@ -96,12 +129,14 @@ impl AcpClient {
     ) -> Result<(Self, mpsc::Receiver<AcpEvent>)> {
         let spawned = ProcessSupervisor::spawn(cmd)?;
         let (transport, channels) = JsonRpcTransport::spawn(spawned.stdout, spawned.stdin, config);
-        let events = spawn_event_router(channels, Some(spawned.supervisor.clone()));
+        let (flush_tx, flush_rx) = mpsc::unbounded_channel();
+        let events = spawn_event_router(channels, Some(spawned.supervisor.clone()), flush_rx);
 
         let client = Self {
             transport,
             supervisor: Some(spawned.supervisor),
             init_result: Arc::new(RwLock::new(None)),
+            flush_tx,
         };
 
         Ok((client, events))
@@ -118,12 +153,14 @@ impl AcpClient {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (transport, channels) = JsonRpcTransport::spawn(reader, writer, config);
-        let events = spawn_event_router(channels, None);
+        let (flush_tx, flush_rx) = mpsc::unbounded_channel();
+        let events = spawn_event_router(channels, None, flush_rx);
 
         let client = Self {
             transport,
             supervisor: None,
             init_result: Arc::new(RwLock::new(None)),
+            flush_tx,
         };
 
         (client, events)
@@ -267,6 +304,18 @@ impl AcpClient {
         self.call("session/set_config_option", &params).await
     }
 
+    /// Waits until all ACP notifications/requests received prior to this call have been routed
+    /// through the event stream and acknowledged by the event consumer.
+    ///
+    /// Used after `session/load` or `session/resume` so replayed `session/update` notifications
+    /// are guaranteed to be delivered strictly before the UI marks history replay finished.
+    pub async fn flush_events(&self) {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if self.flush_tx.send(ack_tx).is_ok() {
+            let _ = ack_rx.await;
+        }
+    }
+
     /// Gracefully closes stdin and stops the supervised subprocess (if any).
     pub async fn shutdown(&self) -> Option<ExitStatusInfo> {
         self.transport.shutdown().await;
@@ -292,6 +341,7 @@ impl AcpClient {
 fn spawn_event_router(
     mut channels: RpcChannels,
     supervisor: Option<ProcessSupervisor>,
+    mut flush_rx: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
 ) -> mpsc::Receiver<AcpEvent> {
     let (event_tx, event_rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
 
@@ -299,10 +349,12 @@ fn spawn_event_router(
         let mut exit_rx = supervisor.as_ref().map(ProcessSupervisor::subscribe_exit);
         let mut notifs_open = true;
         let mut reqs_open = true;
+        let mut flush_open = true;
         let mut exit_reported = false;
 
         while notifs_open || reqs_open {
             tokio::select! {
+                biased;
                 maybe_notif = channels.notifications.recv(), if notifs_open => {
                     match maybe_notif {
                         Some(notif) => {
@@ -324,6 +376,49 @@ fn spawn_event_router(
                             }
                         }
                         None => reqs_open = false,
+                    }
+                }
+                maybe_flush = flush_rx.recv(), if flush_open => {
+                    match maybe_flush {
+                        Some(ack_tx) => {
+                            while notifs_open {
+                                match channels.notifications.try_recv() {
+                                    Ok(notif) => {
+                                        let ev = route_notification(notif);
+                                        if event_tx.send(ev).await.is_err() {
+                                            return;
+                                        }
+                                    }
+                                    Err(mpsc::error::TryRecvError::Empty) => break,
+                                    Err(mpsc::error::TryRecvError::Disconnected) => {
+                                        notifs_open = false;
+                                    }
+                                }
+                            }
+                            while reqs_open {
+                                match channels.requests.try_recv() {
+                                    Ok(req) => {
+                                        if let Some(ev) = route_request(req) {
+                                            if event_tx.send(ev).await.is_err() {
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    Err(mpsc::error::TryRecvError::Empty) => break,
+                                    Err(mpsc::error::TryRecvError::Disconnected) => {
+                                        reqs_open = false;
+                                    }
+                                }
+                            }
+                            if event_tx
+                                .send(AcpEvent::FlushBarrier(FlushBarrier::new(ack_tx)))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        None => flush_open = false,
                     }
                 }
                 changed = async {

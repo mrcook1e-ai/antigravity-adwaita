@@ -49,7 +49,7 @@ enum ToolHandle {
 
 struct UserReplayBlock {
     label: gtk::Label,
-    text: String,
+    text: Rc<RefCell<String>>,
 }
 
 struct ChatState {
@@ -278,17 +278,23 @@ impl ChatView {
                 st.loading_row = Some(row);
             }
         } else {
-            let loading_row = {
+            let was_replaying = self.state.borrow().replaying;
+            self.finalize_active_turn_blocks();
+            let (loading_row, tail_md) = {
                 let mut st = self.state.borrow_mut();
                 st.replaying = false;
                 st.active_user_replay = None;
-                st.loading_row.take()
+                (
+                    st.loading_row.take(),
+                    std::mem::take(&mut st.last_turn_markdown),
+                )
             };
             if let Some(row) = loading_row {
                 self.messages_box.remove(&row);
             }
-            self.finalize_active_turn_blocks();
-            self.state.borrow_mut().last_turn_markdown.clear();
+            if was_replaying && !tail_md.is_empty() {
+                self.append_turn_meta_row(tail_md, None);
+            }
             self.sticky_to_bottom.set(true);
             self.scroll_to_bottom();
         }

@@ -414,7 +414,6 @@ impl MarkdownView {
         &self.container
     }
 
-    #[allow(dead_code)]
     pub fn raw_markdown(&self) -> &str {
         &self.raw_markdown
     }

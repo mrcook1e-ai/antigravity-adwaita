@@ -23,9 +23,9 @@ use serde_json::Value;
 
 use crate::runtime::BackendController;
 use crate::state::{
-    GitRepoInfo, LaunchConfig, LifetimeStats, PreviewItem, PreviewObjectKind, SessionSummaryItem,
-    SubagentItem, TodoItem, TodoStatus, WorkspaceStore, compact_path, folder_display_name,
-    truncate_chars,
+    ComposerDraft, GitRepoInfo, LaunchConfig, LifetimeStats, PreviewItem, PreviewObjectKind,
+    SessionSummaryItem, SubagentItem, TodoItem, TodoStatus, WorkspaceStore, compact_path,
+    composer_draft_key, folder_display_name, truncate_chars,
 };
 use crate::tray::{TrayAction, TrayIndicator};
 use crate::ui::chat_view::ChatView;
@@ -37,6 +37,7 @@ use crate::ui::sidebar::Sidebar;
 use crate::ui::stats_window::StatsWindow;
 
 const QUOTA_POST_TURN_DEBOUNCE_SECS: u64 = 60;
+const RECONNECT_BACKOFF_SECS: &[u64] = &[1, 2, 4, 8, 15];
 
 struct DraftSession {
     session_id: String,
@@ -53,6 +54,8 @@ struct WindowState {
     workspace_files: HashMap<PathBuf, Vec<String>>,
     available_commands: Vec<AvailableCommand>,
     connected: bool,
+    reconnect_attempts: u32,
+    shutting_down: bool,
     auth_required: bool,
     auth_methods: Vec<AuthMethod>,
     capabilities: AgentCapabilities,
@@ -68,6 +71,9 @@ struct WindowState {
     run_stats: LifetimeStats,
     lifetime_stats: LifetimeStats,
     active_session_id: Option<String>,
+    pending_restore_session_id: Option<String>,
+    composer_drafts: HashMap<String, ComposerDraft>,
+    active_draft_key: String,
     default_modes: Option<SessionModesState>,
     default_config_options: Vec<SessionConfigOption>,
     pending_config_overrides: HashMap<String, Value>,
@@ -115,6 +121,7 @@ pub struct MainWindow {
     stats_window: StatsWindow,
     tray: Rc<RefCell<Option<TrayIndicator>>>,
     quota_timer: Rc<RefCell<Option<glib::SourceId>>>,
+    reconnect_timer: Rc<RefCell<Option<glib::SourceId>>>,
     code_line_numbers: Rc<Cell<bool>>,
     backend: BackendController,
     state: Rc<RefCell<WindowState>>,
@@ -128,6 +135,17 @@ impl MainWindow {
         let active_cwd = workspaces.active_path(&config.initial_cwd);
         config.initial_cwd = active_cwd.clone();
 
+        let (init_win_w, init_win_h) = config.settings.resolved_window_size();
+        let init_win_max = config.settings.window_maximized;
+        let open_file_on_start = config.open_file_on_start.clone();
+        let pending_restore_session_id =
+            if !config.explicit_cwd && open_file_on_start.is_none() {
+                config.settings.last_active_session_id.clone()
+            } else {
+                None
+            };
+        let initial_draft_key = composer_draft_key(None, &active_cwd);
+
         let (backend, event_rx) = BackendController::start();
 
         let state = Rc::new(RefCell::new(WindowState {
@@ -138,6 +156,8 @@ impl MainWindow {
             available_commands: Vec::new(),
             config: config.clone(),
             connected: false,
+            reconnect_attempts: 0,
+            shutting_down: false,
             auth_required: false,
             auth_methods: Vec::new(),
             capabilities: AgentCapabilities::default(),
@@ -153,6 +173,9 @@ impl MainWindow {
             run_stats: LifetimeStats::default(),
             lifetime_stats: LifetimeStats::load(),
             active_session_id: None,
+            pending_restore_session_id,
+            composer_drafts: HashMap::new(),
+            active_draft_key: initial_draft_key,
             default_modes: None,
             default_config_options: Vec::new(),
             pending_config_overrides: HashMap::new(),
@@ -165,11 +188,14 @@ impl MainWindow {
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Agy Desktop")
-            .default_width(1160)
-            .default_height(760)
+            .default_width(init_win_w)
+            .default_height(init_win_h)
             .width_request(380)
             .height_request(480)
             .build();
+        if init_win_max {
+            window.maximize();
+        }
 
         let header = adw::HeaderBar::builder()
             .css_classes(["clean-headerbar"])
@@ -632,6 +658,7 @@ impl MainWindow {
             stats_window,
             tray: Rc::new(RefCell::new(None)),
             quota_timer: Rc::new(RefCell::new(None)),
+            reconnect_timer: Rc::new(RefCell::new(None)),
             code_line_numbers,
             backend,
             state,
@@ -734,6 +761,12 @@ impl MainWindow {
         this.refresh_quota();
         this.sync_stats_and_tray();
 
+        if let Some(start_file) = open_file_on_start
+            && start_file.is_file()
+        {
+            this.open_local_file_preview(start_file);
+        }
+
         this
     }
 
@@ -752,6 +785,9 @@ impl MainWindow {
             TrayAction::RefreshQuota => w.refresh_quota(),
             TrayAction::OpenMain => w.present(),
             TrayAction::Quit => {
+                w.state.borrow_mut().shutting_down = true;
+                w.cancel_reconnect_timer();
+                w.persist_window_state();
                 w.backend.shutdown();
                 w.app.quit();
             }
@@ -1007,6 +1043,32 @@ impl MainWindow {
         self.todo_strip_clamp.set_visible(true);
     }
 
+    fn open_local_file_preview(&self, path: PathBuf) {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase());
+        let is_img = ext.as_deref().is_some_and(|e| {
+            matches!(e, "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp")
+        });
+        self.open_preview_item(PreviewItem {
+            id: format!("file:{}", path.display()),
+            title: folder_display_name(&path),
+            subtitle: Some(compact_path(&path)),
+            icon_name: if is_img {
+                "image-x-generic-symbolic"
+            } else {
+                "text-x-generic-symbolic"
+            },
+            badge: ext,
+            kind: if is_img {
+                PreviewObjectKind::Image { path }
+            } else {
+                PreviewObjectKind::File { path }
+            },
+        });
+    }
+
     fn open_preview_item(&self, item: PreviewItem) {
         let active_view = {
             let st = self.state.borrow();
@@ -1108,29 +1170,7 @@ impl MainWindow {
         if let Some(path) = local_path
             && path.is_file()
         {
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|s| s.to_ascii_lowercase());
-            let is_img = ext.as_deref().is_some_and(|e| {
-                matches!(e, "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp")
-            });
-            self.open_preview_item(PreviewItem {
-                id: format!("file:{}", path.display()),
-                title: folder_display_name(&path),
-                subtitle: Some(compact_path(&path)),
-                icon_name: if is_img {
-                    "image-x-generic-symbolic"
-                } else {
-                    "text-x-generic-symbolic"
-                },
-                badge: ext,
-                kind: if is_img {
-                    PreviewObjectKind::Image { path }
-                } else {
-                    PreviewObjectKind::File { path }
-                },
-            });
+            self.open_local_file_preview(path);
             return;
         }
 

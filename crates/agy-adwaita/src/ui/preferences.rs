@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use agy_acp::{DEFAULT_NO_PROXY, PoolProxyEntry, ProxyConfig, ProxyMode, load_agy_proxy_pool};
@@ -35,12 +35,6 @@ pub fn apply_color_scheme(pref: ColorSchemePref) {
 pub enum PreferencesPageTarget {
     Agent,
     Extensions,
-    #[allow(dead_code)]
-    Network,
-    #[allow(dead_code)]
-    Interface,
-    #[allow(dead_code)]
-    System,
 }
 
 pub struct PreferencesCallbacks {
@@ -1148,9 +1142,6 @@ pub fn present_preferences_dialog(
     let initial_name = match initial_page {
         PreferencesPageTarget::Agent => "agent",
         PreferencesPageTarget::Extensions => "extensions",
-        PreferencesPageTarget::Network => "network",
-        PreferencesPageTarget::Interface => "interface",
-        PreferencesPageTarget::System => "system",
     };
     dialog.set_visible_page_name(initial_name);
 
@@ -1197,7 +1188,13 @@ pub fn present_preferences_dialog(
         let cli_ref = Rc::clone(&draft_cli);
         thinking_row.connect_active_notify(move |row| {
             let val = row.is_active();
-            cli_ref.borrow_mut().show_thinking = val;
+            {
+                let mut cli = cli_ref.borrow_mut();
+                cli.show_thinking = val;
+                if let Err(err) = cli.save() {
+                    tracing::warn!(error = %err, "Failed to persist showThinking to settings.json");
+                }
+            }
             emit(&move |s| s.show_thinking = val);
         });
     }
@@ -1227,7 +1224,13 @@ pub fn present_preferences_dialog(
         let cli_ref = Rc::clone(&draft_cli);
         notif_row.connect_active_notify(move |row| {
             let val = row.is_active();
-            cli_ref.borrow_mut().notifications = val;
+            {
+                let mut cli = cli_ref.borrow_mut();
+                cli.notifications = val;
+                if let Err(err) = cli.save() {
+                    tracing::warn!(error = %err, "Failed to persist notifications to settings.json");
+                }
+            }
             emit(&move |s| s.desktop_notifications = val);
         });
     }
@@ -1381,9 +1384,6 @@ fn opt_trimmed(raw: &str) -> Option<String> {
         Some(t.to_string())
     }
 }
-
-#[allow(dead_code)]
-fn _keep_path_import(_: &Path) {}
 
 fn default_agy_pool_path(mode: &ProxyMode) -> Option<PathBuf> {
     if let ProxyMode::AgyPool {

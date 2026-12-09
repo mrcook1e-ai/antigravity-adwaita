@@ -10,7 +10,6 @@ static GRESOURCE_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/agy-ad
 static RESOURCE_REGISTERED: OnceLock<()> = OnceLock::new();
 
 /// Curated hybrid Tabler-style symbolic icons embedded in the binary.
-#[allow(dead_code)]
 pub const BUNDLED_SYMBOLIC_ICONS: &[&str] = &[
     "agy-git-branch-symbolic",
     "agy-git-commit-symbolic",
@@ -49,6 +48,11 @@ pub fn setup_icons() {
     if let Some(display) = gdk::Display::default() {
         let icon_theme = gtk::IconTheme::for_display(&display);
         icon_theme.add_resource_path(ICON_RESOURCE_PREFIX);
+        tracing::debug!(
+            bundled_icons = BUNDLED_SYMBOLIC_ICONS.len(),
+            prefix = ICON_RESOURCE_PREFIX,
+            "Registered bundled GResource icon theme path"
+        );
 
         // Keep dev-tree fallback for local overrides while developing.
         let local_icons = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/icons");

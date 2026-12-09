@@ -13,8 +13,8 @@ use serde_json::Value;
 
 use crate::fuzzy::rank_matches;
 use crate::state::{
-    ComposerAttachment, ComposerSubmission, GitRepoInfo, MentionCandidate, MentionKind,
-    SendKeyPref, SlashCommandItem, folder_display_name, truncate_chars,
+    ComposerAttachment, ComposerDraft, ComposerSubmission, GitRepoInfo, MentionCandidate,
+    MentionKind, SendKeyPref, SlashCommandItem, folder_display_name, truncate_chars,
 };
 
 #[derive(Debug, Clone)]
@@ -76,6 +76,7 @@ pub struct Composer {
     is_connected: Rc<Cell<bool>>,
     is_busy_creating: Rc<Cell<bool>>,
     suppress_dropdowns: Rc<Cell<bool>>,
+    suppress_text_signals: Rc<Cell<bool>>,
     send_key: Rc<Cell<SendKeyPref>>,
     on_send: Rc<RefCell<Option<Box<dyn Fn(ComposerSubmission)>>>>,
     on_cancel: Rc<RefCell<Option<Box<dyn Fn()>>>>,
@@ -345,6 +346,7 @@ impl Composer {
             is_connected: Rc::new(Cell::new(false)),
             is_busy_creating: Rc::new(Cell::new(false)),
             suppress_dropdowns: Rc::new(Cell::new(false)),
+            suppress_text_signals: Rc::new(Cell::new(false)),
             send_key: Rc::new(Cell::new(SendKeyPref::Enter)),
             on_send: Rc::new(RefCell::new(None)),
             on_cancel: Rc::new(RefCell::new(None)),
@@ -384,6 +386,38 @@ impl Composer {
         self.attachments.borrow_mut().push(att);
         self.rebuild_attachments_strip();
         self.refresh_button_state();
+    }
+
+    /// Captures current unsent text, attachments, and `!` shell mode for per-session draft isolation.
+    pub fn snapshot_draft(&self) -> ComposerDraft {
+        let buf = self.text_view.buffer();
+        let text = buf
+            .text(&buf.start_iter(), &buf.end_iter(), false)
+            .to_string();
+        ComposerDraft {
+            text,
+            attachments: self.attachments.borrow().clone(),
+            shell_mode: self.shell_mode.get(),
+        }
+    }
+
+    /// Replaces composer contents with a saved session/project draft without triggering `!` or popovers.
+    pub fn restore_draft(&self, draft: ComposerDraft) {
+        self.hide_autocomplete();
+        self.plus_popover.popdown();
+        self.text_view.reset_im_context();
+
+        self.suppress_text_signals.set(true);
+        let buf = self.text_view.buffer();
+        buf.set_text(&draft.text);
+        let end = buf.end_iter();
+        buf.place_cursor(&end);
+        self.placeholder.set_visible(buf.char_count() == 0);
+        self.suppress_text_signals.set(false);
+
+        *self.attachments.borrow_mut() = draft.attachments;
+        self.rebuild_attachments_strip();
+        self.set_shell_mode(draft.shell_mode);
     }
 
     pub fn set_shell_mode(&self, enabled: bool) {
@@ -1588,6 +1622,9 @@ impl Composer {
         let buffer = self.text_view.buffer();
         let this = self.clone();
         buffer.connect_changed(move |buf| {
+            if this.suppress_text_signals.get() {
+                return;
+            }
             let text = buf.text(&buf.start_iter(), &buf.end_iter(), false);
             // Fallback for `!` via IME/paste: defer buffer clear until GTK exits its edit action
             // so we never invalidate TextView's in-flight iterator inside `changed`.

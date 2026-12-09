@@ -294,6 +294,7 @@ impl ChatView {
                 if let Some(text) = content_to_display_text(&content) {
                     let mut new_turn_widget: Option<(gtk::Widget, String)> = None;
                     let mut updated_turn_text: Option<String> = None;
+                    let mut finalized_prev_md: Option<String> = None;
                     {
                         let mut st = self.state.borrow_mut();
                         st.active_explore_group = None;
@@ -302,31 +303,76 @@ impl ChatView {
                         }
                         if let Some(mut assistant) = st.active_assistant.take() {
                             assistant.finish();
+                            append_md(&mut st.last_turn_markdown, assistant.raw_markdown());
                         }
                         if let Some(user_blk) = st.active_user_replay.as_mut() {
-                            user_blk.text.push_str(&text);
-                            user_blk.label.set_text(&user_blk.text);
-                            updated_turn_text = Some(user_blk.text.clone());
+                            let mut buf = user_blk.text.borrow_mut();
+                            buf.push_str(&text);
+                            user_blk.label.set_text(&buf);
+                            updated_turn_text = Some(buf.clone());
                         } else {
-                            let card = gtk::Box::builder()
-                                .orientation(gtk::Orientation::Vertical)
-                                .halign(gtk::Align::Fill)
-                                .css_classes(["user-prompt-card"])
-                                .build();
-                            let label = gtk::Label::builder()
-                                .label(&text)
-                                .halign(gtk::Align::Fill)
-                                .xalign(0.0)
-                                .wrap(true)
-                                .wrap_mode(gtk::pango::WrapMode::WordChar)
-                                .selectable(true)
-                                .build();
-                            card.append(&label);
-                            self.messages_box.append(&card);
-                            new_turn_widget = Some((card.upcast(), text.clone()));
-                            st.active_user_replay = Some(UserReplayBlock { label, text });
+                            if replaying {
+                                let prev = std::mem::take(&mut st.last_turn_markdown);
+                                if !prev.is_empty() {
+                                    finalized_prev_md = Some(prev);
+                                }
+                            } else {
+                                st.last_turn_markdown.clear();
+                            }
                         }
                     }
+
+                    if let Some(prev_md) = finalized_prev_md {
+                        self.append_turn_meta_row(prev_md, None);
+                    }
+
+                    if updated_turn_text.is_none() {
+                        let card = gtk::Box::builder()
+                            .orientation(gtk::Orientation::Vertical)
+                            .halign(gtk::Align::Fill)
+                            .css_classes(["user-prompt-card"])
+                            .build();
+                        let row = gtk::Box::builder()
+                            .orientation(gtk::Orientation::Horizontal)
+                            .spacing(8)
+                            .valign(gtk::Align::Start)
+                            .build();
+                        let label = gtk::Label::builder()
+                            .label(&text)
+                            .halign(gtk::Align::Fill)
+                            .xalign(0.0)
+                            .hexpand(true)
+                            .wrap(true)
+                            .wrap_mode(gtk::pango::WrapMode::WordChar)
+                            .selectable(true)
+                            .build();
+                        let shared_text = Rc::new(RefCell::new(text.clone()));
+                        let copy_btn = gtk::Button::builder()
+                            .icon_name("edit-copy-symbolic")
+                            .tooltip_text("Скопировать сообщение")
+                            .valign(gtk::Align::Start)
+                            .focus_on_click(false)
+                            .css_classes(["flat", "circular", "capsule-mini-btn"])
+                            .build();
+                        let txt_ref = Rc::clone(&shared_text);
+                        let toast_cb = Rc::clone(&self.md_callbacks.on_toast);
+                        copy_btn.connect_clicked(move |_| {
+                            if let Some(display) = gdk::Display::default() {
+                                display.clipboard().set_text(&txt_ref.borrow());
+                            }
+                            toast_cb("Сообщение скопировано");
+                        });
+                        row.append(&label);
+                        row.append(&copy_btn);
+                        card.append(&row);
+                        self.messages_box.append(&card);
+                        new_turn_widget = Some((card.upcast(), text));
+                        self.state.borrow_mut().active_user_replay = Some(UserReplayBlock {
+                            label,
+                            text: shared_text,
+                        });
+                    }
+
                     if let Some((w, txt)) = new_turn_widget {
                         self.timeline.push_turn(w, &txt);
                     } else if let Some(txt) = updated_turn_text {
@@ -514,6 +560,10 @@ impl ChatView {
         }
 
         let turn_md = std::mem::take(&mut self.state.borrow_mut().last_turn_markdown);
+        self.append_turn_meta_row(turn_md, usage);
+    }
+
+    pub(super) fn append_turn_meta_row(&self, turn_md: String, usage: Option<&TokenUsage>) {
         let usage_text = usage.and_then(format_turn_usage_line);
 
         if !turn_md.is_empty() || usage_text.is_some() {

@@ -883,3 +883,71 @@ async fn mock_swarm_turn_streams_title_sharded_workers_and_status() {
                 == Some("status")
     }));
 }
+
+#[tokio::test]
+async fn flush_events_deterministically_orders_session_load_replay_before_completion() {
+    let (client, mut events) = spawn_in_memory_mock(Duration::ZERO);
+    client
+        .initialize(InitializeParams::default_for_client("test-ui", "0.1"))
+        .await
+        .unwrap();
+
+    let (ordered_tx, mut ordered_rx) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
+    let fwd_tx = ordered_tx.clone();
+    tokio::spawn(async move {
+        while let Some(ev) = events.recv().await {
+            match ev {
+                AcpEvent::SessionUpdate(_) => {
+                    // Simulate a slow downstream forwarder (longer than the old 30ms sleep in total)
+                    // to prove deterministic ordering without any fixed sleep.
+                    tokio::time::sleep(Duration::from_millis(8)).await;
+                    let _ = fwd_tx.send("update");
+                }
+                AcpEvent::FlushBarrier(barrier) => {
+                    barrier.complete();
+                }
+                AcpEvent::TransportClosed => break,
+                _ => {}
+            }
+        }
+    });
+
+    // Create a session and record a prompt turn so `session/load` has history to replay.
+    let session = client
+        .session_new(SessionNewParams::new("/tmp/project"))
+        .await
+        .unwrap();
+    let _prompt = client
+        .session_prompt_text(&session.session_id, "hello mock history")
+        .await
+        .unwrap();
+    client.flush_events().await;
+    // Drain events from the live prompt turn before measuring `session/load` replay.
+    while ordered_rx.try_recv().is_ok() {}
+
+    let _loaded = client
+        .session_load(SessionLoadParams {
+            session_id: session.session_id.clone(),
+            cwd: "/tmp/project".to_string(),
+            mcp_servers: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    client.flush_events().await;
+    let _ = ordered_tx.send("session_loaded");
+    drop(ordered_tx);
+    client.shutdown().await;
+
+    let mut seen = Vec::new();
+    while let Some(tag) = ordered_rx.recv().await {
+        seen.push(tag);
+    }
+
+    assert!(
+        seen.len() >= 2,
+        "expected replayed updates + session_loaded marker, got {seen:?}"
+    );
+    assert_eq!(seen.last().copied(), Some("session_loaded"));
+    assert!(seen[..seen.len() - 1].iter().all(|&t| t == "update"));
+}

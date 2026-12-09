@@ -8,8 +8,8 @@ use gtk::prelude::*;
 
 use crate::runtime::BackendEvent;
 use crate::state::{
-    PreviewItem, PreviewObjectKind, SessionStatus, SessionSummaryItem, compact_path,
-    folder_display_name, normalize_dir_path,
+    AcpProfileKind, PreviewItem, PreviewObjectKind, SessionStatus, SessionSummaryItem,
+    compact_path, folder_display_name, normalize_dir_path,
 };
 use crate::ui::chat_view::ChatView;
 
@@ -77,9 +77,11 @@ impl MainWindow {
                 let supports_list = capabilities.supports_list();
 
                 let supports_image = capabilities.supports_image();
+                self.cancel_reconnect_timer();
                 {
                     let mut st = self.state.borrow_mut();
                     st.connected = true;
+                    st.reconnect_attempts = 0;
                     st.auth_required = false;
                     st.auth_methods = auth_methods;
                     st.account.merge_from(&account_hint);
@@ -88,6 +90,7 @@ impl MainWindow {
                 }
                 self.composer.set_supports_image(supports_image);
                 self.composer.set_connected(true);
+                self.banner.set_button_label(Some("Переподключить"));
                 self.banner.set_revealed(false);
                 self.sidebar
                     .set_footer_status(&short_ver, Some(&tooltip), false);
@@ -132,10 +135,12 @@ impl MainWindow {
                 }
                 self.composer.set_creating_session(false);
                 self.composer.set_connected(false);
-                self.banner.set_title(&format!("Ошибка подключения: {msg}"));
+                let err_title = format!("Ошибка подключения: {msg}");
+                self.banner.set_title(&err_title);
                 self.banner.set_revealed(true);
                 self.sidebar
                     .set_footer_status("Ошибка", Some(&msg), false);
+                self.schedule_auto_reconnect(&err_title);
             }
             BackendEvent::GitInfoDetected { cwd, info } => {
                 let norm = normalize_dir_path(&cwd);
@@ -334,23 +339,37 @@ impl MainWindow {
                 self.sync_stats_and_tray();
             }
             BackendEvent::QuotaUpdated(snapshot) => {
-                {
+                let applicable = {
                     let mut st = self.state.borrow_mut();
-                    st.quota_loading = false;
-                    st.quota_error = None;
-                    st.account.merge_from(&snapshot.account);
-                    st.quota = Some(snapshot);
-                    st.last_quota_fetch = Some(Instant::now());
+                    let ok = st.config.use_mock
+                        || st.config.settings.acp_profile == AcpProfileKind::Antigravity;
+                    if ok {
+                        st.quota_loading = false;
+                        st.quota_error = None;
+                        st.account.merge_from(&snapshot.account);
+                        st.quota = Some(snapshot);
+                        st.last_quota_fetch = Some(Instant::now());
+                    }
+                    ok
+                };
+                if applicable {
+                    self.sync_stats_and_tray();
                 }
-                self.sync_stats_and_tray();
             }
             BackendEvent::QuotaError(err) => {
-                {
+                let applicable = {
                     let mut st = self.state.borrow_mut();
-                    st.quota_loading = false;
-                    st.quota_error = Some(err);
+                    let ok = st.config.use_mock
+                        || st.config.settings.acp_profile == AcpProfileKind::Antigravity;
+                    if ok {
+                        st.quota_loading = false;
+                        st.quota_error = Some(err);
+                    }
+                    ok
+                };
+                if applicable {
+                    self.sync_stats_and_tray();
                 }
-                self.sync_stats_and_tray();
             }
             BackendEvent::SessionsListed { sessions } => {
                 let mut any_pinned = false;
@@ -399,6 +418,28 @@ impl MainWindow {
                         self.sidebar.add_session(item, false);
                     }
                 }
+
+                let restore_sid = {
+                    let mut st = self.state.borrow_mut();
+                    if st.active_session_id.is_none() {
+                        if let Some(target) = st.pending_restore_session_id.clone() {
+                            if st.sessions.contains_key(&target) {
+                                st.pending_restore_session_id = None;
+                                Some(target)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        st.pending_restore_session_id = None;
+                        None
+                    }
+                };
+                if let Some(sid) = restore_sid {
+                    self.switch_to_session(&sid);
+                }
             }
             BackendEvent::SessionLoaded {
                 session_id,
@@ -406,10 +447,10 @@ impl MainWindow {
                 config_options,
                 account_hint,
             } => {
-                let (is_active, view) = {
+                let (is_active, view, updated_item) = {
                     let mut st = self.state.borrow_mut();
                     st.account.merge_from(&account_hint);
-                    if let Some(item) = st.sessions.get_mut(&session_id) {
+                    let updated = if let Some(item) = st.sessions.get_mut(&session_id) {
                         item.is_loaded = true;
                         item.is_loading = false;
                         if modes.is_some() {
@@ -418,12 +459,19 @@ impl MainWindow {
                         if !config_options.is_empty() {
                             item.config_options = config_options.clone();
                         }
-                    }
+                        Some(item.clone())
+                    } else {
+                        None
+                    };
                     (
                         st.active_session_id.as_deref() == Some(session_id.as_str()),
                         st.chat_views.get(&session_id).cloned(),
+                        updated,
                     )
                 };
+                if let Some(item) = updated_item {
+                    self.sidebar.update_session(&item);
+                }
                 if let Some(chat_view) = view {
                     chat_view.set_replaying(false);
                 }
@@ -682,10 +730,15 @@ impl MainWindow {
                         st.lifetime_stats.record(u);
                         let _ = st.lifetime_stats.save();
                     }
-                    let should_refresh = st
-                        .last_quota_fetch
-                        .map(|t| t.elapsed() >= Duration::from_secs(QUOTA_POST_TURN_DEBOUNCE_SECS))
-                        .unwrap_or(true);
+                    let supports_quota = st.config.use_mock
+                        || st.config.settings.acp_profile == AcpProfileKind::Antigravity;
+                    let should_refresh = supports_quota
+                        && st
+                            .last_quota_fetch
+                            .map(|t| {
+                                t.elapsed() >= Duration::from_secs(QUOTA_POST_TURN_DEBOUNCE_SECS)
+                            })
+                            .unwrap_or(true);
                     (
                         st.active_session_id.as_deref() == Some(&session_id),
                         cwd,
@@ -804,6 +857,7 @@ impl MainWindow {
                 };
                 self.sidebar
                     .set_footer_status("Откл.", Some(&tip), false);
+                self.schedule_auto_reconnect(&reason);
             }
         }
     }

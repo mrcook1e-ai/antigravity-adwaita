@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gtk4 as gtk;
@@ -8,8 +8,8 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use crate::state::{
-    LifetimeStats, SessionStatus, SessionSummaryItem, compact_path, folder_display_name,
-    format_tokens, normalize_dir_path,
+    AcpProfileKind, ComposerDraft, LifetimeStats, SessionStatus, SessionSummaryItem, compact_path,
+    composer_draft_key, folder_display_name, format_tokens, normalize_dir_path,
 };
 use crate::ui::stats_window::StatsDashboardData;
 
@@ -108,18 +108,42 @@ impl MainWindow {
         }
     }
 
+    pub(super) fn switch_composer_draft(&self, next_key: String) {
+        let current_key = self.state.borrow().active_draft_key.clone();
+        if current_key == next_key {
+            return;
+        }
+        let current_draft = self.composer.snapshot_draft();
+        let restored = {
+            let mut st = self.state.borrow_mut();
+            if !current_key.is_empty() {
+                if current_draft.is_empty() {
+                    st.composer_drafts.remove(&current_key);
+                } else {
+                    st.composer_drafts.insert(current_key, current_draft);
+                }
+            }
+            st.active_draft_key = next_key.clone();
+            st.composer_drafts.remove(&next_key).unwrap_or_default()
+        };
+        self.composer.restore_draft(restored);
+    }
+
     pub(super) fn close_session_by_id(&self, sid: &str) {
         let (was_busy, was_active, was_loaded, view) = {
             let mut st = self.state.borrow_mut();
             st.session_order.retain(|id| id != sid);
             let removed = st.sessions.remove(sid);
             st.workspaces.hide_session(sid);
+            st.composer_drafts
+                .remove(&composer_draft_key(Some(sid), Path::new("")));
             let was_busy = removed.as_ref().is_some_and(|item| item.status.is_busy());
             let was_loaded = removed.as_ref().is_some_and(|item| item.is_loaded);
             let view = st.chat_views.remove(sid);
             let was_active = st.active_session_id.as_deref() == Some(sid);
             if was_active {
                 st.active_session_id = None;
+                st.active_draft_key.clear();
             }
             (was_busy, was_active, was_loaded, view)
         };
@@ -135,17 +159,25 @@ impl MainWindow {
             self.stack.remove(chat_view.widget());
         }
         if was_active {
+            self.composer.restore_draft(ComposerDraft::default());
             self.show_new_chat_screen();
         }
         self.sync_stats_and_tray();
     }
 
     pub(super) fn show_new_chat_screen(&self) {
-        let git_info = {
+        let (cwd, git_info) = {
             let mut st = self.state.borrow_mut();
             st.active_session_id = None;
-            st.git_info_by_cwd.get(&st.cwd).cloned()
+            st.pending_restore_session_id = None;
+            if st.config.settings.last_active_session_id.take().is_some() {
+                let _ = st.config.settings.save();
+            }
+            let cwd = st.cwd.clone();
+            let git = st.git_info_by_cwd.get(&cwd).cloned();
+            (cwd, git)
         };
+        self.switch_composer_draft(composer_draft_key(None, &cwd));
         self.sidebar.select_session(None);
         self.set_start_layout(true);
         self.header_title_label.set_label("");
@@ -164,9 +196,20 @@ impl MainWindow {
     }
 
     pub(super) fn switch_to_session(&self, session_id: &str) {
+        let exists = self.state.borrow().sessions.contains_key(session_id);
+        if !exists {
+            return;
+        }
+        self.switch_composer_draft(composer_draft_key(Some(session_id), Path::new("")));
+
         let (item_opt, need_load, needs_view) = {
             let mut st = self.state.borrow_mut();
             st.active_session_id = Some(session_id.to_string());
+            st.pending_restore_session_id = None;
+            if st.config.settings.last_active_session_id.as_deref() != Some(session_id) {
+                st.config.settings.last_active_session_id = Some(session_id.to_string());
+                let _ = st.config.settings.save();
+            }
             let mut need_load = false;
             let item = if let Some(item) = st.sessions.get_mut(session_id) {
                 item.unread_done = false;
@@ -527,10 +570,24 @@ impl MainWindow {
     }
 
     pub(super) fn refresh_quota(&self) {
-        let (proxy, use_mock) = {
+        let (proxy, use_mock, supports_agy_quota) = {
             let st = self.state.borrow();
-            (st.config.settings.proxy.clone(), st.config.use_mock)
+            let supports = st.config.use_mock
+                || st.config.settings.acp_profile == AcpProfileKind::Antigravity;
+            (st.config.settings.proxy.clone(), st.config.use_mock, supports)
         };
+        if !supports_agy_quota {
+            {
+                let mut st = self.state.borrow_mut();
+                st.quota = None;
+                st.quota_loading = false;
+                st.quota_error = Some(
+                    "Квоты аккаунта доступны только для профиля Google Antigravity".to_string(),
+                );
+            }
+            self.sync_stats_and_tray();
+            return;
+        }
         self.backend.fetch_quota(proxy, use_mock);
     }
 
@@ -574,6 +631,8 @@ impl MainWindow {
 
         if open_start_screen {
             self.show_new_chat_screen();
+        } else if cwd_changed && self.state.borrow().active_session_id.is_none() {
+            self.switch_composer_draft(composer_draft_key(None, &norm_cwd));
         }
 
         if cwd_changed {
@@ -604,6 +663,7 @@ impl MainWindow {
                 return;
             }
             let next = st.workspaces.remove(&norm);
+            st.composer_drafts.remove(&composer_draft_key(None, &norm));
             let mut old_draft = None;
             if st.cwd == norm
                 && let Some(next_path) = &next
@@ -623,6 +683,9 @@ impl MainWindow {
         self.rebucket_sidebar_sessions();
 
         if let Some(next_cwd) = new_active {
+            if self.state.borrow().active_session_id.is_none() {
+                self.switch_composer_draft(composer_draft_key(None, &next_cwd));
+            }
             self.backend.detect_git_info(next_cwd);
             self.prepare_draft_session_if_needed();
         }

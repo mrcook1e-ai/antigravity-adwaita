@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use gtk4 as gtk;
 use gtk::gdk;
@@ -20,7 +21,7 @@ use crate::ui::preferences::{
     PreferencesCallbacks, PreferencesPageTarget, present_preferences_dialog,
 };
 
-use super::MainWindow;
+use super::{MainWindow, RECONNECT_BACKOFF_SECS};
 
 impl MainWindow {
     pub(super) fn wire_actions(&self, app: &adw::Application) {
@@ -304,11 +305,13 @@ impl MainWindow {
         });
         self.window.add_controller(key_ctrl);
 
-        let backend = self.backend.clone();
-        let app_for_close = self.app.clone();
+        let w = self.clone();
         self.window.connect_close_request(move |_| {
-            backend.shutdown();
-            app_for_close.quit();
+            w.state.borrow_mut().shutting_down = true;
+            w.cancel_reconnect_timer();
+            w.persist_window_state();
+            w.backend.shutdown();
+            w.app.quit();
             glib::Propagation::Proceed
         });
     }
@@ -588,8 +591,16 @@ impl MainWindow {
             let prev_tray = st.config.settings.show_tray_indicator;
             let prev_poll = st.config.settings.quota_poll;
             let preserved_right_pane = st.config.settings.right_pane.clone();
+            let preserved_win_w = st.config.settings.window_width;
+            let preserved_win_h = st.config.settings.window_height;
+            let preserved_win_max = st.config.settings.window_maximized;
+            let preserved_last_sid = st.config.settings.last_active_session_id.clone();
             st.config.settings = new_settings.clone();
             st.config.settings.right_pane = preserved_right_pane;
+            st.config.settings.window_width = preserved_win_w;
+            st.config.settings.window_height = preserved_win_h;
+            st.config.settings.window_maximized = preserved_win_max;
+            st.config.settings.last_active_session_id = preserved_last_sid;
             let _ = st.config.settings.save();
             let views: Vec<ChatView> = st.chat_views.values().cloned().collect();
             (prev_tray, prev_poll, views)
@@ -664,8 +675,86 @@ impl MainWindow {
         );
     }
 
+    pub(super) fn persist_window_state(&self) {
+        let maximized = self.window.is_maximized();
+        let (width, height) = (self.window.width(), self.window.height());
+        let mut st = self.state.borrow_mut();
+        st.config.settings.window_maximized = maximized;
+        if !maximized && width >= 380 && height >= 380 {
+            st.config.settings.window_width = Some(width);
+            st.config.settings.window_height = Some(height);
+        }
+        st.config.settings.last_active_session_id = st.active_session_id.clone();
+        let _ = st.config.settings.save();
+    }
+
+    pub(super) fn cancel_reconnect_timer(&self) {
+        if let Some(source_id) = self.reconnect_timer.borrow_mut().take() {
+            source_id.remove();
+        }
+    }
+
+    pub(super) fn schedule_auto_reconnect(&self, base_reason: &str) {
+        let next_attempt = {
+            let mut st = self.state.borrow_mut();
+            if st.shutting_down || st.config.use_mock {
+                return;
+            }
+            let idx = st.reconnect_attempts as usize;
+            if idx < RECONNECT_BACKOFF_SECS.len() {
+                st.reconnect_attempts += 1;
+                Some((
+                    RECONNECT_BACKOFF_SECS[idx],
+                    st.reconnect_attempts,
+                    RECONNECT_BACKOFF_SECS.len(),
+                ))
+            } else {
+                None
+            }
+        };
+
+        self.cancel_reconnect_timer();
+
+        match next_attempt {
+            Some((delay_secs, attempt, max_attempts)) => {
+                self.banner.set_title(&format!(
+                    "{base_reason} · Повтор через {delay_secs}с ({attempt}/{max_attempts})"
+                ));
+                self.banner.set_button_label(Some("Переподключить сейчас"));
+                let w = self.clone();
+                let win_weak = self.window.downgrade();
+                let id = glib::timeout_add_local_once(Duration::from_secs(delay_secs), move || {
+                    *w.reconnect_timer.borrow_mut() = None;
+                    if win_weak.upgrade().is_none() {
+                        return;
+                    }
+                    let cfg = {
+                        let st = w.state.borrow();
+                        if st.shutting_down || st.connected {
+                            return;
+                        }
+                        st.config.clone()
+                    };
+                    w.backend.connect(cfg);
+                });
+                *self.reconnect_timer.borrow_mut() = Some(id);
+            }
+            None => {
+                self.banner
+                    .set_title(&format!("{base_reason} · Автопереподключение остановлено"));
+                self.banner.set_button_label(Some("Переподключить"));
+            }
+        }
+    }
+
     pub(super) fn reconnect_backend(&self) {
-        let cfg = self.state.borrow().config.clone();
+        self.cancel_reconnect_timer();
+        let cfg = {
+            let mut st = self.state.borrow_mut();
+            st.reconnect_attempts = 0;
+            st.config.clone()
+        };
+        self.banner.set_button_label(Some("Переподключить"));
         self.backend.connect(cfg);
     }
 }
