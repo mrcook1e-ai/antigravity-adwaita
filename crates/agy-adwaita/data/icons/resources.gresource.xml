@@ -3,6 +3,9 @@
   <gresource prefix="/io/github/agy/Desktop/icons/scalable/apps">
     <file alias="io.github.agy.Desktop.svg" preprocess="xml-stripblanks">hicolor/scalable/apps/io.github.agy.Desktop.svg</file>
   </gresource>
+  <gresource prefix="/io/github/agy/Desktop/icons/symbolic/apps">
+    <file alias="io.github.agy.Desktop-symbolic.svg" preprocess="xml-stripblanks">hicolor/symbolic/apps/io.github.agy.Desktop-symbolic.svg</file>
+  </gresource>
   <gresource prefix="/io/github/agy/Desktop/icons/scalable/actions">
     <file alias="agy-git-branch-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-git-branch-symbolic.svg</file>
     <file alias="agy-git-commit-symbolic.svg" preprocess="xml-stripblanks">hicolor/scalable/actions/agy-git-commit-symbolic.svg</file>

@@ -71,6 +71,12 @@ mod tests {
             .expect("bundled app icon must exist in GResource");
         assert!(!app_bytes.is_empty());
 
+        let app_sym_path = format!("{ICON_RESOURCE_PREFIX}/symbolic/apps/{APP_ID}-symbolic.svg");
+        let app_sym_bytes =
+            gio::resources_lookup_data(&app_sym_path, gio::ResourceLookupFlags::NONE)
+                .expect("bundled symbolic app icon must exist in GResource");
+        assert!(!app_sym_bytes.is_empty());
+
         for name in BUNDLED_SYMBOLIC_ICONS {
             let path = format!("{ICON_RESOURCE_PREFIX}/scalable/actions/{name}.svg");
             let data = gio::resources_lookup_data(&path, gio::ResourceLookupFlags::NONE)
