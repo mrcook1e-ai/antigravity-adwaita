@@ -1,0 +1,13 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+
+# Logs & local runtime state
+*.log
+.env
+.agy-adwaita-state/
+
+# IDE / Editors
+.vscode/
+.idea/
+*.swp

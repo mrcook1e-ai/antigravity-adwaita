@@ -1,0 +1,298 @@
+# Полная карта категорий и модулей AI Desktop-приложения (`agy-adwaita`)
+
+> **Назначение документа:** единый каталог всех категорий и модулей, составляющих полноценное **AI Coding / Agentic Desktop App** на Linux (GTK4 / Libadwaita), сопоставленный с практиками ведущих приложений 2025–2026 гг. и текущим состоянием кодовой базы `agy-adwaita` (~30.4k LOC).
+>
+> Приоритетный план реализации по фазам вынесен в [ROADMAP.md](ROADMAP.md).
+
+### Зафиксированные архитектурные решения
+- **Терминал:** подключаем нативный `vte4` (`vte-2.91-gtk4` уже установлен в системе: `0.84.1`).
+- **Универсальный Preview:** подключаем изолированный `webkit6` (`webkitgtk-6.0`, опциональный Cargo feature для вкладки Preview — **лента чата остаётся 100% нативной на GTK4 без WebView**).
+- **Компоновка правой рабочей области:** развиваем текущий `adw::OverlaySplitView`, добавляя **Tab Bar (вкладки открытых файлов/артефактов)** и **сохранение позиций сплиттеров (`gtk::Paned`)** (без миграции на `libpanel`).
+- **Система иконок (гибрид GNOME + Tabler Icons):** базовые системные действия — нативные GNOME Adwaita `*-symbolic`; для недостающих dev/AI/Git/MCP/файловых иконок — курируемый набор из [Tabler Icons](https://github.com/tabler/tabler-icons) (MIT, outline, `stroke-width="2.25"`, нейминг `agy-*-symbolic.svg`), встроенный прямо в бинарник через `gio::Resource` + `IconTheme::add_resource_path` (чтобы авто-перекраска под Light/Dark/Accent работала в релизном бинарнике/RPM/Flatpak).
+
+### Легенда статусов в текущей кодовой базе
+- `✅` — реализовано
+- `🟡` — реализовано частично / есть ограничения или заглушки
+- `⬜` — отсутствует
+
+### Референсы
+| Приложение | Ключевые Desktop-паттерны |
+|---|---|
+| **Claude Code Desktop / Claude Desktop** | Mission Control сайдбар, Worktree-сессии, Side Chat (`/btw`), вкладки/панели, inline-комментарии в Diff, живой Browser Preview с визуальным фидбеком, библиотека Artifacts с версиями |
+| **OpenAI Codex Desktop App** | Среды `Local / Worktree / Cloud`, визуальный Side-by-Side Diff + inline-комментарии, встроенный терминал внутри worktree |
+| **Google Antigravity IDE** | Agent Manager (Mission Control), асинхронный **Inbox**, структурированные **Artifacts** (Plans, Walkthroughs, Generative UI), браузерный субагент со скриншотами/записями |
+| **Zed Agent Panel (автор ACP)** | Нативная скорость на Rust, открытый ACP, `@file`/`@symbol`, компактизация («New From Summary»), checkpoints/rewind, 1-click Branch Review |
+| **OpenCode Desktop / Cursor 3 / Windsurf** | Prompt Queuing & mid-stream Steering, иерархия субагентов, hunk-level Accept/Reject, Rules/Memories, MCP Hub |
+| **Conductor / Superset / Opcode / T3 Code** | Оркестрация агентов на Git worktrees, 1-click PR, конструктор субагентов и MCP, аналитика токенов/стоимости |
+| **Warp / Goose Desktop / Cherry Studio / Roo Code** | Блоки, Recipes/Workflows, Scheduler (Cron), Prompt Enhancer, трей и фоновый режим, гибкая настройка UI |
+| **GNOME Builder / GNOME HIG (Libadwaita)** | `VTE4` PTY-терминал, `GtkSourceView5` редактор, `WebKitGTK6` песочница, порталы, мульти-окна, сохранение состояния |
+
+---
+
+## Общая карта категорий
+
+```mermaid
+flowchart TB
+    Shell["5. Оболочка окна, HeaderBar, Command Palette, Multi-Window"]
+    Left["3. Left Sidebar<br/>Проекты · Inbox · Сессии · Футер"]
+    ChatIn["1. Модуль чата: Input<br/>Композер · Контекст · Queue · Режимы"]
+    ChatOut["2. Модуль чата: Output<br/>Лента · Инструменты · План · Субагенты"]
+    Right["4. Right Sidebar / Workspace<br/>Файлы · Git Review · Терминал · Превью · Контекст"]
+
+    Cross1["6. Расширения: MCP · Skills · Rules · Hooks · Workflows"]
+    Cross2["7. Безопасность: Sandbox · Permissions · Secrets"]
+    Cross3["8. ОС-интеграция: Tray · Notifications · CLI/Portals"]
+    Cross4["9. Наблюдаемость: Квоты · Статистика · ACP Диагностика"]
+    Cross5["10. UX-фундамент: Onboarding · Настройки · Perf · i18n"]
+
+    Shell --> Left
+    Shell --> ChatOut
+    Shell --> Right
+    ChatOut --- ChatIn
+    Cross1 -.-> Shell
+    Cross2 -.-> Shell
+    Cross3 -.-> Shell
+    Cross4 -.-> Shell
+    Cross5 -.-> Shell
+```
+
+---
+
+## 1. Модуль чата — Окно Input (Композер и ввод контекста)
+
+Кодовая база: `crates/agy-adwaita/src/ui/composer.rs` (1 839 LOC), `crates/agy-adwaita/src/ui/window.rs`.
+
+### 1.1. Текстовый редактор ввода
+| Фича / подмодуль | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| Многострочный ввод с авто-ростом и `Enter`/`Ctrl+Enter` | Claude, Cursor, OpenCode | `✅` | `gtk::TextView` 38–176px, `SendKeyPref` |
+| Изоляция черновиков и вложений **на каждую сессию** | Claude, Codex, Zed | `⬜` | Сейчас один общий `Composer` — текст, `!`-режим и вложения утекают при переключении чата |
+| История отправленных промптов (`↑`/`↓`) | Warp, Claude Code, Codex | `⬜` | Есть только в правом «Терминале» |
+| Свёртка длинных вставок («Pasted snippet chip») | Claude Code, Cursor | `⬜` | Большие вставки растягивают поле ввода |
+| Счётчик токенов ввода / размера контекста рядом с полем | Zed, Cursor, OpenCode, Roo Code | `⬜` | В шапке есть usage-pill, но в композере счётчика нет |
+| Prompt Enhancer / сохранённые шаблоны (Recipes) | Roo Code, Goose, Warp Drive | `⬜` | Нет библиотеки быстрых шаблонов |
+
+### 1.2. Контекст, вложения и `@`-упоминания
+| Фича / подмодуль | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| `@`-автодополнение с fuzzy-поиском | Zed, Cursor, Claude Code | `✅` | Файлы проекта (`git ls-files`), скиллы, `git-diff`, корневые `AGENTS.md`/`GEMINI.md`/`CLAUDE.md` |
+| Расширенные `@`-источники (`@dir/`, `@file:L10-50`, `@symbol`, `@branch`, `@url`, `@mcp:`, `@chat`) | Cursor, Zed, Roo Code | `⬜` | Только файлы, скиллы, `git-diff` и 3 корневых файла правил |
+| Вложения файлов и картинок (`FileDialog`, `Ctrl+V`, Drag-and-Drop) | Claude Desktop, OpenCode, Cursor | `✅` | Файлы ≤256 KB, изображения ≤10 MB с превью 28×28 |
+| Drag-and-Drop из дерева проекта / Git-панели в композер | Cursor, Zed, Claude Code | `⬜` | Появится вместе с File Explorer |
+| Быстрый скриншот экрана / области через XDG Desktop Portal | Claude Desktop, ChatGPT Desktop | `⬜` | Нативно для Wayland/GNOME |
+| Голосовой ввод (Speech-to-Text) / аудио-вложения | Claude Desktop, Cursor, Cherry Studio | `⬜` | `ContentBlock::Audio` есть в `agy-acp`, в UI не используется |
+
+### 1.3. Команды, скиллы и интерактивные режимы ввода
+| Фича / подмодуль | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| `/` Slash-команды и скиллы | Claude Code, OpenCode, Antigravity | `✅` | ACP-команды, скиллы, 11 локальных GUI-команд |
+| Workflows / Recipes в `/` меню + превью описания | Goose, Antigravity, Cursor | `⬜` | Воркфлоу не сканируются |
+| `!` Локальный shell-режим прямо из композера | Claude Code, Warp | `✅` | Янтарная рамка + кнопка «В контекст» |
+| **Prompt Queue и Steering во время стриминга** | Cursor, Claude Code, Codex | `⬜` | Сейчас отправка заблокирована на время генерации |
+| **Side Chat (`/btw`, `Ctrl+;`)** | Claude Code Desktop | `⬜` | Побочный вопрос в контексте сессии без загрязнения треда |
+
+### 1.4. Панель управления сессией и Git-футер
+| Фича / подмодуль | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| Динамические селекторы Model / Effort / Mode из ACP | OpenCode, Claude Code, Zed | `✅` | Прогреваются через `DraftSession` до первого хода |
+| Git-футер: Local/Worktree, ветки, checkout/create, ahead/behind, dirty pill | Codex, Claude Code, Conductor | `✅` | Реализован в `composer.rs` |
+| Оперативные переключатели среды в композере (Sandbox, ACP-профиль, набор MCP) | Claude Code, Codex, Zed | `🟡` | Нет быстрого тоггла Sandbox и выбора профиля/MCP без Preferences |
+
+---
+
+## 2. Модуль чата — Окно Output (Лента диалога, инструменты, агенты)
+
+Кодовая база: `crates/agy-adwaita/src/ui/chat_view.rs` (4 188 LOC), `markdown.rs` (1 640 LOC), `code_block.rs` (393 LOC).
+
+### 2.1. Рендеринг текста, кода и медиа
+| Фича / подмодуль | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| Нативный инкрементальный Markdown + 60 FPS сглаженный стриминг | Zed | `✅` | Заголовки, списки, таблицы, GFM Alerts, сноски, `<details>`, `file://` и `conversation://` |
+| Блоки кода (`GtkSourceView5`, 40+ языков, авто-тема, Copy, Open in Pane) | Claude Desktop, OpenCode | `✅` | Инкрементальное обновление без перехвата скролла |
+| **Визуальные диаграммы (Mermaid) и математика (LaTeX/KaTeX)** | Claude Desktop, Cherry Studio, Cursor | `⬜` | Сейчас сырой текст/код; рендер через изолированный превьюер или SVG |
+| **Медиа от модели**: `ContentBlock::Image`, `Audio`, удалённые `http(s)`-картинки | Claude Desktop, Antigravity, Cherry Studio | `⬜` | Сейчас `Image`/`Audio` от модели отбрасываются в `content_to_display_text` |
+| **Artifact Cards в ленте** (рукопожатие чат ↔ правая панель + версии v1/v2) | Claude Artifacts, Antigravity Artifacts | `🟡` | Объекты попадают в правый список, но нет карточек артефактов с версионированием |
+
+### 2.2. Рассуждения, вызовы инструментов и гейты одобрения
+| Фича / подмодуль | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| Блок рассуждений (`ThoughtBlock`) с таймером и авто-сворачиванием | Claude Desktop, OpenCode | `✅` | Plain text (без Markdown внутри мыслей) |
+| Группировка последовательных explore-шагов + капсулы инструментов | Claude Code, OpenCode, Windsurf | `✅` | `ExploreGroupWidget` + `StandaloneToolCard` + inline-диффы |
+| **Живой стриминг вывода команд / `ToolCallContent::Terminal`** | Cursor, Windsurf, Warp, Claude Code | `🟡` | `ToolCallContent::Terminal` сейчас заглушка `"Терминал: <id>"` |
+| **Inline Permission Cards** (`session/request_permission`) | OpenCode, Claude Code | `🟡` | Нет inline-diff для файловых правок, нет хоткеев (`Enter`/`Esc`/`1-3`) и «Добавить в allowlist» |
+| **Интерактивные вопросы от агента (Clarification / Multi-choice Cards)** | Claude Code, Antigravity | `⬜` | Нет нативных карточек выбора вариантов |
+
+### 2.3. Планы, Todo, Субагенты и Swarms
+| Фича / подмодуль | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| План / чек-лист (`plan`, `update_steps`, `TodoWrite`) | Claude Code, Antigravity, Cursor | `✅` | Inline + sticky-полоса над композером + правая панель |
+| Карточка итогов / Walkthrough | Antigravity, Claude Code Recap | `⬜` | Нет авто-сводки по итогам серии правок |
+| Субагенты (`SubagentCornerDock`) и управление роями (**Swarm Board**) | Cursor Subagents, Antigravity | `🟡` | Есть dock и переход в дочерний чат; нет управления из UI (`send_message`/kill) и обзорной доски роя |
+
+### 2.4. История, Checkpoints, Навигация и Производительность
+| Фича / подмодуль | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| Умный авто-скролл + кнопка «Вниз» + правый `TimelineRail` | Claude, OpenCode | `✅` | Работает стабильно |
+| **Checkpoints & Rewind (`/rewind`, `Esc+Esc`)** | Claude Code, Cursor, Zed, Roo Code | `⬜` | Авто-снапшот файлов + чата на каждом ходе и откат |
+| **Действия на каждом сообщении**: Edit & Resend, Retry, Fork с хода, Delete, Copy | Claude Desktop, Zed, Cherry Studio | `🟡` | Copy работает на свежих ходах, но отсутствует на загруженных из истории (`session/load`) |
+| **Поиск по текущему чату (`Ctrl+F`)** | Стандарт Desktop App | `⬜` | Отсутствует |
+| **Управление контекстом**: `/compact` и «Новый чат из саммари» | Zed, Claude Code, Goose | `🟡` | Есть pill в шапке, нет кнопок действий |
+| **Экспорт диалога** (Markdown / HTML / JSON) | Claude Desktop, Cherry Studio, Opcode | `⬜` | Отсутствует |
+| **Стартовый экран (Empty State)** с быстрыми контекстными подсказками | Claude Desktop, Codex, Cursor | `🟡` | Есть выбор проекта + композер; нет быстрых промптов |
+| **Виртуализация длинных сессий (`gtk::ListView`)** | Zed, GNOME HIG | `⬜` | Все сообщения в `gtk::Box`, все открытые `ChatView` в `gtk::Stack` |
+
+---
+
+## 3. Модуль проектов и навигации (Left Sidebar)
+
+Кодовая база: `crates/agy-adwaita/src/ui/sidebar.rs` (1 477 LOC).
+
+### 3.1. Верхняя часть (Top)
+| Фича / подмодуль | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| `+ Новый чат` (`Ctrl+N`), сворачивание (`Ctrl+B`), быстрые разделы | Claude Desktop, OpenCode | `✅` | «Лимиты и статистика», «MCP и навыки» |
+| **Inbox / Центр внимания (Mission Control)** | Antigravity Inbox, Claude Code Desktop | `⬜` | Единый список сессий, ждущих апрува / завершивших работу / упавших с ошибкой |
+| **Поиск и фильтрация сессий** (fuzzy, поиск по тексту, фильтры по статусу) | Claude Code, Codex | `🟡` | Сейчас substring-поиск только по заголовку |
+| Быстрые разделы: **Библиотека артефактов**, **Автоматизации (Cron)**, **Рецепты** | Claude Desktop, Goose | `⬜` | Отсутствуют |
+
+### 3.2. Центральная часть (Middle)
+| Фича / подмодуль | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| Группировка по проектам + ветка Git + dirty-точка + «Показать ещё» + `Разговоры` | OpenCode, Codex, Claude Code | `✅` | Базовая модель работает |
+| Живые статусы (`Spinner`, `Warn`, `Unread`, время) + контекстное меню сессии | OpenCode, Claude Code, Codex | `✅` | Баг: `ctx_close_btn` не обновляет подпись после загрузки сессии |
+| **Иерархия Git Worktrees под проектом** | Codex, Conductor, Superset, Claude Code | `⬜` | Сейчас worktrees добавляются как плоские отдельные проекты |
+| **Вложенное дерево `Fork` и `Subagent`-сессий** | `UX_DESIGN.md`, Cursor, Antigravity | `⬜` | Сейчас плоские строки `↳ Role` |
+| **Контекстное меню проекта** (открыть в Files/IDE/Terminal, настройки проекта, создать Worktree, порядок DnD) | Conductor, Codex, GNOME Builder | `⬜` | Отсутствует |
+| **Счётчик изменений (`+N -M`) и статус PR на карточке сессии** | Codex, Claude Code, Conductor | `⬜` | Отсутствует |
+| **Архив сессий** (вместо скрытия с массовым восстановлением) | Claude Desktop, Codex | `🟡` | Только `hidden_sessions` в Preferences |
+| Виртуализация списка сессий | GNOME HIG | `⬜` | Создаются виджеты и поповеры для всех 150 сессий сразу |
+
+### 3.3. Нижняя часть (Bottom)
+| Фича / подмодуль | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| `Настройки` (`Ctrl+,`) и статус ACP-соединения | OpenCode, Goose | `✅` | Версия, прокси и capabilities в тултипе |
+| **Мини-виджет квот (5h / weekly) и аккаунта** | Claude Desktop, Opcode | `⬜` | Квоты только в `StatsWindow` и трее |
+| **Быстрый переключатель Профиля ACP / Прокси / Песочницы** | Cherry Studio, OpenCode | `⬜` | Только через `PreferencesDialog` |
+| **Кнопка диагностики / логов ACP** | Opcode, Goose | `⬜` | Нет быстрого доступа к `stderr` и `wire.jsonl` |
+
+---
+
+## 4. Модуль обзора проекта и рабочей области (Right Sidebar / Workspace)
+
+Кодовая база: `crates/agy-adwaita/src/ui/preview_pane.rs` (2 278 LOC).
+
+### 4.1. Оболочка и управление панелями
+| Фича / подмодуль | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| Модульный стек + Single Tab + ресайз ширины (280–880px) | VS Code, OpenCode | `✅` | Порядок, скрытие и ширина сохраняются |
+| **Вкладки (Tab Bar) открытых файлов/артефактов** внутри `Просмотр` | Claude Code, Cursor, Zed, GNOME Builder | `⬜` | Сейчас открыт строго один объект |
+| **Сохранение вертикальных позиций сплиттеров (`gtk::Paned`)** | VS Code, GNOME Builder | `⬜` | Сбрасываются при пересборке |
+
+### 4.2. Файлы проекта (Project File Explorer)
+| Фича / подмодуль | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| **Дерево директорий проекта** (`gtk::TreeListModel` + `ListView`, `.gitignore`, тоггл скрытых, `additionalDirectories`) | Cursor, Zed, Claude Code, GNOME Builder | `⬜` | Полностью отсутствует |
+| **Живой File Watcher** (`gio::FileMonitor`) и **Git-декорации** (`M`/`A`/`U`/`D`) | VS Code, Zed, Cursor | `⬜` | Авто-обновление при правках агента |
+| **Действия**: открыть во вкладке, **«В контекст `@`» в 1 клик**, Drag-and-Drop в чат, CRUD файлов, копировать путь | Cursor, Zed, Claude Code | `⬜` | Прямой мост Обзор → Композер |
+| **Полнотекстовый поиск по проекту** (`ripgrep`-стиль) | VS Code, Zed, Cursor | `⬜` | Поиск по коду с переходом к строке |
+
+### 4.3. Git-изменения и Code Review
+| Фича / подмодуль | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| `git status`, Stage/Unstage, Revert/Delete, Attach diff, Unified diff | OpenCode, Codex | `✅` | Базовый цикл работает |
+| **Side-by-Side Diff** (Unified ↔ Split) | Codex, OpenCode, Cursor, Zed | `⬜` | Отсутствует |
+| **Inline-комментирование строк в Diff → отправка замечаний агенту** | Claude Code Desktop, Codex App | `⬜` | Ключевой workflow ревью кода от агента |
+| **Hunk-level Accept / Reject / Stage** | Cursor, Zed, OpenCode | `⬜` | Сейчас операции только на весь файл |
+| **Commit UI** (+ авто-генерация сообщения агентом), **Amend, Push, Pull, Fetch, Stash** | Cursor, Conductor, Zed | `⬜` | Отсутствует |
+| **Git Log, Branch Diff («Review Branch») и PR-воркфлоу (`gh`/`glab`)** | Zed, Conductor, Codex | `⬜` | Отсутствует |
+| Переключатель скоупа: «Правки этой сессии» vs «Весь `git status`» | Claude Code, Codex | `⬜` | Отсутствует |
+
+### 4.4. Терминал и процессы (Terminal & Runners)
+| Фича / подмодуль | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| **Настоящий PTY-терминал (`vte4`)**: `$SHELL`, постоянный `cd`/env, ANSI/TrueColor, TUI, `Ctrl+C`, поиск, кликабельные пути | VS Code, Zed, Claude Code, Codex | `⬜` | Сейчас одноразовый `/bin/sh -c` раннер (30с); `vte-2.91-gtk4 0.84.1` уже есть в системе |
+| **Вкладки терминала + терминал в выбранном Git Worktree** | Codex, Conductor, Warp | `⬜` | Отсутствует |
+| Мост **Terminal → Chat** («Отправить выделение / ошибку в контекст») | Warp, Cursor, Claude Code | `🟡` | Сейчас отправляется только весь последний вывод целиком |
+| **Менеджер фоновых процессов / Dev-серверов** (порты, логи, Stop/Restart, «Открыть в Web Preview») | Claude Code Desktop, Antigravity | `⬜` | Отсутствует |
+
+### 4.5. Просмотр и редактирование артефактов / файлов (Universal Viewer)
+| Формат / возможность | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| **Исходный код** (`GtkSourceView5`) с **редактированием** (`Ctrl+S`, Undo/Redo, `Ctrl+F`) | Zed, Claude Code | `🟡` | Сейчас строго read-only |
+| **Markdown** (`.md`, планы, walkthroughs, `SKILL.md`): переключатель **Rendered ↔ Source/Edit** + комментирование плана | Claude Docs, Antigravity | `🟡` | Только нативный read-only рендер |
+| **Web / HTML / Live Localhost Preview (`WebKitGTK6`)**: адресная строка, Reload, viewport, DevTools/Console | Claude Code, OpenCode, Antigravity | `⬜` | Требует `webkitgtk6.0-devel` (фича `preview-webkit`) |
+| **Visual Feedback Loop** из Web Preview (скриншот, выбор элемента, console errors → в чат) | Claude Code Desktop, Antigravity | `⬜` | Поверх `WebKitGTK6` |
+| **SVG**: Zoom/Pan, шахматный фон прозрачности, переключатель **Visual ↔ XML Code** | Claude Artifacts | `🟡` | Сейчас статичный `gtk::Picture` |
+| **Диаграммы (Mermaid / PlantUML / Graphviz)** | Claude Artifacts, Antigravity | `⬜` | Визуальный рендер + экспорт SVG/PNG |
+| **Изображения**: Zoom/Pan, 1:1, метаданные, сравнение до/после | Claude Desktop, Antigravity | `🟡` | Только `ContentFit::Contain` |
+| **PDF** (`poppler`), **CSV/TSV** (таблица), **JSON/YAML** (дерево), **Видео/Аудио** (`gtk::Video`) | Antigravity, универсальные клиенты | `⬜` | Отсутствуют |
+| **Версионирование и экспорт артефактов** (v1 / v2 / v3, Save As) | Claude Artifacts | `⬜` | Плоский список «Объекты» без версий |
+
+### 4.6. Инспектор контекста и агента
+| Фича / подмодуль | Референсы | Статус | Детали / пробелы |
+|---|---|---|---|
+| План / Todo, список субагентов, Объекты сессии | Antigravity, Claude Code | `✅` | Модули «Агент» и «Объекты» |
+| **Context Inspector**: загруженные правила, `cwd` + `additionalDirs`, активные MCP-инструменты, разбивка токенов | Zed, Cursor | `⬜` | Запланирован ещё в `PLAN.md` M4 |
+
+---
+
+## 5. Оболочка окна, навигация и мульти-оконность
+
+Кодовая база: `window.rs` (3 607 LOC), `palette.rs` (295 LOC), `main.rs`.
+
+- `✅` `HeaderBar`, usage-pill, breadcrumb субагента, адаптивные `adw::Breakpoint`, `ToastOverlay`, 10 хоткеев + `Ctrl+?`.
+- `🟡` **Command Palette (`Ctrl+K`)**: ищет команды/проекты/сессии — расширить поиском файлов (`Ctrl+P`), веток, моделей, скиллов.
+- `⬜` **Расширенный HeaderBar**: «Открыть в IDE / Терминале / Файлах», «Fork», «Export», кликабельное переименование сессии.
+- `⬜` **Мульти-оконность (`Ctrl+Shift+N`)** и **восстановление геометрии окна + последней сессии** при перезапуске.
+- `⬜` Клавиатурная навигация между панелями (`F6` / `Ctrl+1..4`) и кастомизация хоткеев.
+
+---
+
+## 6. Расширения, Кастомизация и Экосистема агента
+
+Кодовая база: `customizations.rs` (795 LOC), `preferences.rs` (1 405 LOC).
+
+- `🟡` **MCP Hub**: есть список, toggle, add/remove — нужны `env`/`headers`, редактирование, живой статус/инструменты/логи и hot-reload.
+- `🟡` **Skills & Plugins**: есть поиск, toggle, просмотр `SKILL.md` — нужно создание/редактирование и установка.
+- `⬜` **Rules & Memory Manager** (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, Memories).
+- `⬜` **Hooks & Scheduler (Cron)** UI.
+- `🟡` **Профили ACP и конструктор кастомных субагентов** (починить `split_whitespace()` для Custom-команд).
+
+---
+
+## 7. Безопасность, Пермишены и Песочница
+
+- `✅` `--sandbox` по умолчанию, чтение/запись `settings.json`, нативный прокси (`AgyPool`/`Manual`/`System`/`Direct`) с маскированием кредов.
+- `🟡` Конструктор Allowlist/Denylist правил + «Всегда разрешать» из Permission Card; проброс `additionalDirectories` через ACP `session/new`.
+- `⬜` Хранение секретов в **GNOME Keyring (`libsecret`)**.
+
+---
+
+## 8. Системная интеграция и фоновая работа (Linux / GNOME)
+
+Кодовая база: `tray.rs` (709 LOC), `data/`.
+
+- `✅` Системный трей (`StatusNotifierItem` + `DBusMenu` + Cairo-кольца квот).
+- `🟡` `gio::Notification` — добавить переход в конкретную сессию по клику и опциональные звуки.
+- `🟡` `.desktop`, `metainfo.xml`, SVG-иконка — добавить `Adw.AboutDialog`, RPM/Flatpak упаковку, проверку обновлений.
+- `⬜` «Сворачивать в трей при закрытии» (фоновая работа агентов), обработка `.desktop %F` / URI-аргументов, опционально глобальный Quick Launcher.
+
+---
+
+## 9. Наблюдаемость, Аналитика и Надёжность
+
+Кодовая база: `stats_window.rs` (1 080 LOC), `crates/agy-acp/src/quota.rs` (475 LOC), `runtime.rs` (2 076 LOC).
+
+- `✅` `StatsWindow` (5h/weekly квоты, кэш-хит, токены по сессиям).
+- `⬜` Расширенная аналитика (графики по дням, разбивка по проектам/моделям, стоимость; отвязать `quota` от хардкода `agy` для других профилей).
+- `⬜` **ACP Diagnostics Console** (живой `stderr`, фильтр `wire.jsonl`, статус воркеров, «Скопировать диагностику»).
+- `⬜` Авто-реконнект ACP (exponential backoff), подключение `tracing-subscriber` с ротацией логов, устранение `sleep(30ms)` при `session/load`.
+
+---
+
+## 10. UX-фундамент, Настройки и Архитектурное качество
+
+- `✅` 5-страничный searchable `PreferencesDialog`.
+- `🟡` Добавить выбор шрифтов/размера, плотность UI, экспорт/импорт настроек; починить live-сохранение `show_thinking`/`desktop_notifications`.
+- `⬜` **First-Run Onboarding Wizard**, локализация (`RU`/`EN`), доступность (a11y).
+- `🟡` **Архитектура и качество**: декомпозиция монолитных файлов (`chat_view.rs` 4.2k, `window.rs` 3.6k, `preview_pane.rs` 2.3k, `state.rs` 2.3k, `runtime.rs` 2.1k), базовый Git-коммит, UI/E2E автотесты поверх `mock_acp_server`.

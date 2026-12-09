@@ -1,0 +1,1071 @@
+/* Agy Desktop — Clean flat Antigravity App aesthetic in native Libadwaita 1.10 */
+
+/* Subtle neutral canvas tint so flat `--card-bg-color` surfaces pop cleanly in both Light & Dark themes */
+:root {
+    --agy-canvas-bg: color-mix(in srgb, var(--window-fg-color) 2.6%, var(--window-bg-color));
+}
+
+.main-canvas {
+    background-color: var(--agy-canvas-bg);
+}
+
+.chat-fade-top {
+    background-image: linear-gradient(
+        to bottom,
+        var(--agy-canvas-bg) 0%,
+        color-mix(in srgb, var(--agy-canvas-bg) 72%, transparent) 48%,
+        transparent 100%
+    );
+}
+
+.chat-fade-bottom {
+    background-image: linear-gradient(
+        to top,
+        var(--agy-canvas-bg) 0%,
+        color-mix(in srgb, var(--agy-canvas-bg) 82%, transparent) 45%,
+        transparent 100%
+    );
+}
+
+.clean-headerbar,
+.sidebar-headerbar {
+    background: transparent;
+    box-shadow: none;
+}
+
+/* Sidebar — Antigravity App minimal hierarchy with unified 20px left grid */
+.sidebar-pane {
+    background-color: var(--sidebar-bg-color);
+    color: var(--sidebar-fg-color);
+    border-right: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.sidebar-new-btn {
+    background-color: var(--card-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 11%, transparent);
+    border-radius: 10px;
+    padding: 7px 10px;
+    font-weight: 500;
+    box-shadow: 0 1px 2px color-mix(in srgb, black 4%, transparent);
+}
+
+.sidebar-new-btn:hover {
+    background-color: color-mix(in srgb, currentColor 4%, var(--card-bg-color));
+}
+
+.sidebar-nav-btn {
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-weight: 400;
+}
+
+.sidebar-nav-icon {
+    opacity: 0.72;
+}
+
+.sidebar-search-entry {
+    min-height: 28px;
+    border-radius: 9px;
+    font-size: 0.90em;
+}
+
+.sidebar-section-label {
+    font-size: 0.80em;
+    font-weight: 600;
+    opacity: 0.52;
+    padding: 4px 0 2px 10px;
+}
+
+.sidebar-section-toggle {
+    font-size: 0.80em;
+    font-weight: 600;
+    opacity: 0.52;
+    padding: 4px 6px 4px 10px;
+    border-radius: 8px;
+}
+
+.sidebar-section-toggle:hover {
+    opacity: 0.88;
+}
+
+.sidebar-header-icon-btn {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 2px;
+    opacity: 0.65;
+}
+
+.sidebar-header-icon-btn:hover {
+    opacity: 1.0;
+}
+
+.sidebar-hover-pill {
+    background-color: color-mix(in srgb, var(--sidebar-bg-color) 92%, transparent);
+    border-radius: 8px;
+    padding: 1px 2px;
+}
+
+.sidebar-project-btn {
+    border-radius: 8px;
+    padding: 5px 10px;
+    min-height: 30px;
+    font-weight: 500;
+}
+
+.sidebar-project-active {
+    background-color: color-mix(in srgb, currentColor 7%, transparent);
+}
+
+.sidebar-count-badge {
+    padding: 0 6px;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.55;
+}
+
+.sidebar-row-action-btn {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 2px;
+    opacity: 0.65;
+}
+
+.sidebar-row-action-btn:hover {
+    opacity: 1.0;
+}
+
+list.sidebar-project-list,
+list.sidebar-other-list {
+    padding: 0;
+    background: transparent;
+}
+
+list.sidebar-project-list > row,
+list.sidebar-other-list > row {
+    margin: 1px 0;
+    padding: 0;
+    min-height: 30px;
+    border-radius: 8px;
+}
+
+.sidebar-session-row {
+    padding: 4px 6px 4px 28px;
+}
+
+.sidebar-other-row {
+    padding: 4px 6px 4px 10px;
+}
+
+.sidebar-time-label {
+    font-size: 0.80em;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.52;
+    padding-left: 4px;
+}
+
+.sidebar-more-btn {
+    padding: 4px 10px;
+    margin-top: 2px;
+    border-radius: 8px;
+    opacity: 0.62;
+}
+
+.sidebar-project-more-btn {
+    padding-left: 28px;
+}
+
+.sidebar-more-btn:hover {
+    opacity: 1.0;
+}
+
+.sidebar-footer {
+    border-top: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+    padding: 6px 10px;
+}
+
+.sidebar-settings-btn {
+    border-radius: 8px;
+    padding: 6px 10px;
+}
+
+.session-dot-warn {
+    color: var(--warning-color);
+    font-size: 0.78em;
+}
+
+.session-dot-unread {
+    color: var(--accent-color);
+    font-size: 0.78em;
+}
+
+/* Centered Empty-State Project Picker (above composer, Antigravity App style) */
+.start-project-btn {
+    border-radius: 8px;
+    padding: 4px 8px;
+    font-weight: 500;
+    opacity: 0.88;
+}
+
+.start-project-btn:hover {
+    opacity: 1.0;
+}
+
+/* Composer — sleek flat Antigravity App input box + optional subtle footer strip */
+.composer-shell {
+    border-radius: 16px;
+    border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+    background-color: var(--card-bg-color);
+    box-shadow: 0 2px 8px color-mix(in srgb, black 4%, transparent);
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.composer-shell:focus-within {
+    border-color: color-mix(in srgb, currentColor 24%, transparent);
+    box-shadow: 0 4px 16px color-mix(in srgb, black 7%, transparent);
+}
+
+.composer-main {
+    padding: 10px 12px 8px 14px;
+}
+
+.composer-input {
+    background: transparent;
+    font-size: 1.0em;
+}
+
+.composer-input text {
+    background: transparent;
+}
+
+.composer-placeholder {
+    opacity: 0.44;
+    font-size: 1.0em;
+}
+
+.composer-footer-strip {
+    background-color: color-mix(in srgb, currentColor 3.5%, var(--card-bg-color));
+    border-top: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+    padding: 4px 12px;
+}
+
+.composer-dropdown > button {
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: none;
+    padding: 3px 8px;
+    min-height: 26px;
+    border-radius: 8px;
+    font-size: 0.88em;
+    font-weight: 500;
+    opacity: 0.76;
+}
+
+.composer-dropdown > button:hover,
+.composer-dropdown > button:checked {
+    opacity: 1.0;
+    background-color: color-mix(in srgb, currentColor 7%, transparent);
+}
+
+.composer-footer-strip .composer-dropdown > button {
+    font-size: 0.84em;
+    min-height: 22px;
+    padding: 2px 6px;
+}
+
+.composer-send-btn {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+}
+
+.composer-send-idle {
+    background-color: color-mix(in srgb, currentColor 9%, transparent);
+    color: color-mix(in srgb, currentColor 45%, transparent);
+    box-shadow: none;
+}
+
+/* Subtle Cache / Context Window Pill (only shown in active chat once telemetry arrives) */
+.usage-pill {
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 0.82em;
+    font-variant-numeric: tabular-nums;
+    background-color: color-mix(in srgb, currentColor 6%, transparent);
+    opacity: 0.85;
+}
+
+.usage-pill-good {
+    background-color: color-mix(in srgb, var(--success-bg-color) 14%, transparent);
+    color: var(--success-color);
+    opacity: 1.0;
+}
+
+/* Chat Messages — Antigravity App Screenshot #3 aesthetic */
+.user-prompt-card {
+    background-color: var(--card-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+    border-radius: 12px;
+    padding: 11px 15px;
+    box-shadow: 0 1px 2px color-mix(in srgb, black 3%, transparent);
+}
+
+.assistant-message {
+    padding: 2px 0;
+    font-size: 1.01em;
+}
+
+/* Collapsible Thought & Exploration Capsules (lightbulb, globe, search icons) */
+.quiet-disclosure-btn {
+    padding: 3px 8px;
+    min-height: 26px;
+    border-radius: 999px;
+    opacity: 0.78;
+}
+
+.quiet-disclosure-btn:hover {
+    opacity: 1.0;
+    background-color: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.thought-capsule,
+.explore-capsule {
+    background-color: color-mix(in srgb, currentColor 4%, transparent);
+    border: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+}
+
+.capsule-icon {
+    opacity: 0.76;
+}
+
+.capsule-mini-btn {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 2px;
+    opacity: 0.68;
+}
+
+.capsule-mini-btn:hover {
+    opacity: 1.0;
+}
+
+.thought-body {
+    border-left: 2px solid color-mix(in srgb, currentColor 15%, transparent);
+    margin-left: 10px;
+    margin-top: 2px;
+    padding: 3px 8px 4px 12px;
+    font-size: 0.92em;
+    opacity: 0.76;
+}
+
+.explore-group-items {
+    margin-left: 10px;
+    padding: 2px 0 4px 12px;
+    border-left: 1.5px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.explore-row {
+    padding: 2px 0;
+    opacity: 0.78;
+    font-size: 0.92em;
+}
+
+/* Auto-collapsed Diff & Command Step Capsules */
+.step-capsule {
+    background-color: var(--card-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+    border-radius: 11px;
+}
+
+.step-capsule-btn {
+    padding: 6px 10px;
+    min-height: 32px;
+    border-radius: 10px;
+}
+
+.step-capsule-btn:hover {
+    background-color: color-mix(in srgb, currentColor 4%, transparent);
+}
+
+.capsule-title {
+    font-weight: 600;
+    font-size: 0.93em;
+}
+
+.step-capsule-body {
+    padding: 0 10px 10px 10px;
+}
+
+.capsule-more-link {
+    padding: 2px 6px;
+    color: var(--accent-color);
+}
+
+/* Standalone Plan / Static Step Card */
+.step-card {
+    background-color: color-mix(in srgb, currentColor 3%, var(--window-bg-color));
+    border: 1px solid color-mix(in srgb, currentColor 9%, transparent);
+    border-radius: 12px;
+    padding: 10px 14px;
+}
+
+.tool-status-ok {
+    color: var(--success-color);
+}
+
+.tool-status-fail {
+    color: var(--error-color);
+}
+
+.tool-kind-icon {
+    opacity: 0.72;
+}
+
+/* Inline Diff rows */
+.diff-box {
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, currentColor 9%, transparent);
+    background-color: var(--card-bg-color);
+    margin-top: 4px;
+}
+
+.diff-inner {
+    padding: 4px 0 8px 0;
+}
+
+.diff-line {
+    padding: 1px 10px;
+    font-family: monospace;
+    font-size: 0.87em;
+}
+
+.diff-add {
+    background-color: color-mix(in srgb, var(--success-bg-color) 15%, transparent);
+}
+
+.diff-del {
+    background-color: color-mix(in srgb, var(--error-bg-color) 15%, transparent);
+}
+
+.diff-stat-add {
+    color: var(--success-color);
+    font-family: monospace;
+    font-size: 0.85em;
+}
+
+.diff-stat-del {
+    color: var(--error-color);
+    font-family: monospace;
+    font-size: 0.85em;
+}
+
+/* Permission & Error cards */
+.permission-card {
+    background-color: color-mix(in srgb, var(--warning-bg-color) 8%, var(--card-bg-color));
+    border: 1.5px solid color-mix(in srgb, var(--warning-bg-color) 55%, transparent);
+    border-radius: 12px;
+    padding: 12px 14px;
+}
+
+.permission-preview {
+    background-color: color-mix(in srgb, currentColor 5%, transparent);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-family: monospace;
+    font-size: 0.88em;
+}
+
+.error-card {
+    background-color: color-mix(in srgb, var(--error-bg-color) 10%, var(--card-bg-color));
+    border: 1px solid color-mix(in srgb, var(--error-bg-color) 40%, transparent);
+    border-radius: 12px;
+    padding: 10px 14px;
+}
+
+/* Native Markdown & GtkSourceView5 Code Blocks */
+.md-root {
+    padding: 2px 0;
+}
+
+.md-paragraph {
+    padding: 1px 0;
+}
+
+.md-heading {
+    font-weight: 700;
+    margin-top: 10px;
+    margin-bottom: 2px;
+}
+
+.md-h1 {
+    font-size: 1.4em;
+}
+
+.md-h2 {
+    font-size: 1.24em;
+}
+
+.md-h3 {
+    font-size: 1.12em;
+}
+
+.md-h4 {
+    font-size: 1.03em;
+    font-weight: 600;
+}
+
+.md-h5,
+.md-h6 {
+    font-size: 0.96em;
+    font-weight: 600;
+    opacity: 0.85;
+}
+
+.md-list-marker {
+    opacity: 0.58;
+    min-width: 16px;
+}
+
+.md-blockquote {
+    border-left: 2.5px solid color-mix(in srgb, currentColor 24%, transparent);
+    padding: 3px 10px 3px 12px;
+    margin: 2px 0;
+    opacity: 0.86;
+}
+
+.md-rule {
+    margin: 8px 0;
+    opacity: 0.3;
+}
+
+.md-table-wrap {
+    border: 1px solid color-mix(in srgb, currentColor 11%, transparent);
+    border-radius: 10px;
+    background-color: var(--card-bg-color);
+}
+
+.md-table {
+    background: transparent;
+}
+
+/* GitHub-Flavored Markdown Alerts ([!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]) */
+.md-alert {
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+    border-left-width: 3.5px;
+    padding: 10px 12px;
+    margin: 2px 0;
+    background-color: var(--card-bg-color);
+}
+
+.md-alert-note {
+    border-left-color: var(--accent-color);
+    background-color: color-mix(in srgb, var(--accent-bg-color) 6%, var(--card-bg-color));
+}
+
+.md-alert-note .md-alert-icon,
+.md-alert-note .md-alert-title {
+    color: var(--accent-color);
+}
+
+.md-alert-tip {
+    border-left-color: var(--success-color);
+    background-color: color-mix(in srgb, var(--success-bg-color) 7%, var(--card-bg-color));
+}
+
+.md-alert-tip .md-alert-icon,
+.md-alert-tip .md-alert-title {
+    color: var(--success-color);
+}
+
+.md-alert-important {
+    border-left-color: #9141ac;
+    background-color: color-mix(in srgb, #9141ac 7%, var(--card-bg-color));
+}
+
+.md-alert-important .md-alert-icon,
+.md-alert-important .md-alert-title {
+    color: #9141ac;
+}
+
+.md-alert-warning {
+    border-left-color: var(--warning-color);
+    background-color: color-mix(in srgb, var(--warning-bg-color) 9%, var(--card-bg-color));
+}
+
+.md-alert-warning .md-alert-icon,
+.md-alert-warning .md-alert-title {
+    color: var(--warning-color);
+}
+
+.md-alert-caution {
+    border-left-color: var(--error-color);
+    background-color: color-mix(in srgb, var(--error-bg-color) 9%, var(--card-bg-color));
+}
+
+.md-alert-caution .md-alert-icon,
+.md-alert-caution .md-alert-title {
+    color: var(--error-color);
+}
+
+.md-math-block {
+    background-color: var(--card-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 9%, transparent);
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin: 2px 0;
+}
+
+.md-math-text {
+    font-size: 0.96em;
+}
+
+.md-footnote {
+    padding-top: 4px;
+    border-top: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+    opacity: 0.82;
+    font-size: 0.92em;
+}
+
+.md-details-card {
+    background-color: color-mix(in srgb, currentColor 3%, var(--card-bg-color));
+    border: 1px solid color-mix(in srgb, currentColor 9%, transparent);
+    border-radius: 10px;
+    padding: 6px 10px;
+}
+
+.md-image-card {
+    background-color: var(--card-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+    border-radius: 12px;
+    padding: 6px 6px 2px 6px;
+}
+
+/* Right-Side Modular VS Code-style Inspector Pane */
+.preview-pane {
+    background-color: var(--sidebar-bg-color);
+    color: var(--sidebar-fg-color);
+    border-left: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.pane-resize-handle {
+    background-color: transparent;
+    transition: background-color 140ms ease;
+}
+
+.pane-resize-handle:hover,
+.pane-resize-handle:active {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 65%, transparent);
+}
+
+.preview-tab-btn {
+    padding: 3px 8px;
+    min-height: 26px;
+}
+
+.preview-icon-tab {
+    padding: 3px 6px;
+    min-width: 30px;
+    min-height: 28px;
+    border-radius: 7px;
+}
+
+.preview-icon-tab:checked {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 18%, transparent);
+    color: var(--accent-color);
+}
+
+.vscode-rail-badge {
+    font-size: 0.7em;
+    font-weight: 700;
+    padding: 0 5px;
+    min-height: 15px;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, var(--accent-bg-color) 85%, transparent);
+    color: var(--accent-fg-color);
+}
+
+.vscode-section-header {
+    padding: 2px 6px;
+    border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, currentColor 6%, transparent);
+    background-color: color-mix(in srgb, currentColor 4%, var(--sidebar-bg-color));
+}
+
+.vscode-section-toggle {
+    padding: 2px 6px;
+    min-height: 24px;
+    border-radius: 6px;
+}
+
+.vscode-section-badge {
+    padding: 0 6px;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, currentColor 11%, transparent);
+    font-size: 0.78em;
+}
+
+.vscode-paned > separator {
+    min-height: 4px;
+    background-color: color-mix(in srgb, currentColor 8%, transparent);
+    transition: background-color 120ms ease;
+}
+
+.vscode-paned > separator:hover {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 55%, transparent);
+}
+
+.preview-meta-bar {
+    padding: 8px 12px;
+    border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+    background-color: color-mix(in srgb, currentColor 2.5%, var(--sidebar-bg-color));
+}
+
+.preview-objects-list {
+    padding: 6px;
+    background: transparent;
+}
+
+.preview-output-view {
+    background-color: var(--card-bg-color);
+    font-size: 0.88em;
+}
+
+.chat-timeline-rail {
+    opacity: 0.92;
+}
+
+.md-table-cell {
+    padding: 6px 10px;
+    border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+    border-right: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.md-table-header {
+    font-weight: 600;
+    background-color: color-mix(in srgb, currentColor 4%, transparent);
+}
+
+.md-table-row-alt {
+    background-color: color-mix(in srgb, currentColor 2%, transparent);
+}
+
+.code-block-card {
+    background-color: var(--card-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+    border-radius: 12px;
+    margin: 4px 0;
+}
+
+.code-block-header {
+    padding: 4px 8px 4px 12px;
+    background-color: color-mix(in srgb, currentColor 4%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+}
+
+.code-copy-btn {
+    padding: 2px 8px;
+    min-height: 24px;
+    border-radius: 6px;
+}
+
+.code-block-view {
+    font-size: 0.93em;
+}
+
+.turn-meta-row {
+    margin-top: 2px;
+    opacity: 0.58;
+}
+
+.turn-meta-row:hover {
+    opacity: 0.95;
+}
+
+.turn-copy-btn {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 2px 6px;
+}
+
+/* Scroll-to-bottom floating pill */
+.scroll-bottom-btn {
+    background-color: var(--card-bg-color);
+    color: var(--window-fg-color);
+    border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+    box-shadow: 0 2px 10px color-mix(in srgb, black 12%, transparent);
+    min-width: 34px;
+    min-height: 34px;
+}
+
+.scroll-bottom-btn:hover {
+    background-color: color-mix(in srgb, currentColor 5%, var(--card-bg-color));
+}
+
+/* Limits & Statistics standalone window */
+.stats-kpi-card {
+    background-color: var(--card-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+    border-radius: 14px;
+    padding: 12px 14px;
+}
+
+.stats-kpi-value {
+    font-size: 1.55em;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.kpi-good {
+    color: var(--success-color);
+}
+
+.kpi-warn {
+    color: var(--warning-color);
+}
+
+.kpi-bad {
+    color: var(--error-color);
+}
+
+.stats-card {
+    background-color: var(--card-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+    border-radius: 14px;
+    padding: 14px 16px;
+}
+
+.quota-bucket-box {
+    background-color: color-mix(in srgb, currentColor 3%, transparent);
+    border: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+    border-radius: 12px;
+    padding: 10px 12px;
+}
+
+/* Git indicators in Sidebar, Composer, and Preview Pane */
+.sidebar-git-badge {
+    font-size: 0.78em;
+    opacity: 0.56;
+    padding: 1px 5px;
+    border-radius: 6px;
+    background-color: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.composer-git-btn > button,
+button.composer-git-btn {
+    padding: 2px 6px;
+    min-height: 22px;
+    border-radius: 7px;
+    opacity: 0.78;
+}
+
+.composer-git-btn > button:hover,
+button.composer-git-btn:hover {
+    opacity: 1.0;
+    background-color: color-mix(in srgb, currentColor 7%, transparent);
+}
+
+.composer-git-dirty-btn {
+    padding: 2px 7px;
+    min-height: 22px;
+    border-radius: 999px;
+    color: var(--warning-color);
+    background-color: color-mix(in srgb, var(--warning-bg-color) 12%, transparent);
+}
+
+.composer-git-dirty-btn:hover {
+    background-color: color-mix(in srgb, var(--warning-bg-color) 20%, transparent);
+}
+
+.git-status-mod {
+    color: var(--warning-color);
+    font-weight: 600;
+}
+
+/* Account profile card in StatsWindow */
+.account-avatar-circle {
+    border-radius: 999px;
+    background-color: color-mix(in srgb, var(--accent-bg-color) 16%, transparent);
+    color: var(--accent-color);
+}
+
+.account-tier-pill {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-weight: 600;
+    background-color: color-mix(in srgb, var(--accent-bg-color) 15%, transparent);
+    color: var(--accent-color);
+}
+
+.account-credits-pill {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, var(--success-bg-color) 14%, transparent);
+    color: var(--success-color);
+}
+
+/* Smart Composer: `+`, `@`, `/`, `!` Shell Mode, and Attachments */
+.composer-plus-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    opacity: 0.78;
+}
+
+.composer-plus-btn:hover {
+    opacity: 1.0;
+}
+
+.composer-shell-bash {
+    border-color: color-mix(in srgb, var(--warning-color) 55%, transparent);
+}
+
+.composer-shell-badge {
+    padding: 2px 7px;
+    border-radius: 7px;
+    background-color: color-mix(in srgb, var(--warning-bg-color) 18%, transparent);
+    color: var(--warning-color);
+}
+
+.composer-attach-chip {
+    background-color: color-mix(in srgb, currentColor 6%, var(--card-bg-color));
+    border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+    border-radius: 9px;
+    padding: 3px 6px 3px 8px;
+}
+
+.composer-thumb {
+    border-radius: 6px;
+}
+
+.composer-chip-close {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0;
+    opacity: 0.65;
+}
+
+.composer-chip-close:hover {
+    opacity: 1.0;
+}
+
+popover.composer-ac-popover > contents {
+    padding: 6px;
+    border-radius: 14px;
+    background-color: var(--popover-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+    box-shadow: 0 6px 24px color-mix(in srgb, black 28%, transparent);
+}
+
+.composer-ac-header {
+    padding: 2px 8px 2px 8px;
+    font-weight: 600;
+    opacity: 0.62;
+}
+
+list.composer-ac-list {
+    padding: 0;
+    background: transparent;
+}
+
+list.composer-ac-list > row {
+    margin: 1px 0;
+    padding: 0;
+    border-radius: 9px;
+    transition: background-color 90ms ease;
+}
+
+list.composer-ac-list > row:hover {
+    background-color: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+list.composer-ac-list > row:selected {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 18%, transparent);
+}
+
+list.composer-ac-list > row:selected:hover {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 24%, transparent);
+}
+
+/* Agent Todo checklist & Subagents */
+.todo-status-active {
+    color: var(--accent-color);
+}
+
+.todo-strip-card {
+    background-color: var(--card-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+    border-radius: 12px;
+}
+
+.todo-strip-btn {
+    padding: 6px 12px;
+    min-height: 30px;
+    border-radius: 11px;
+}
+
+.subagent-card {
+    border-left: 3px solid var(--accent-color);
+}
+
+.subagent-corner-dock {
+    background-color: color-mix(in srgb, var(--window-fg-color) 6%, var(--window-bg-color));
+    border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+    border-radius: 13px;
+    box-shadow: 0 6px 24px color-mix(in srgb, black 28%, transparent);
+}
+
+.subagent-dock-header {
+    padding: 2px 4px 2px 2px;
+    background-color: color-mix(in srgb, var(--window-fg-color) 9%, var(--window-bg-color));
+}
+
+.subagent-dock-toggle {
+    padding: 5px 8px;
+    min-height: 28px;
+    border-radius: 10px;
+}
+
+.subagent-dock-body {
+    border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+    background-color: color-mix(in srgb, var(--window-fg-color) 5%, var(--window-bg-color));
+}
+
+.subagent-corner-row {
+    padding: 6px 8px;
+    border-radius: 9px;
+    background-color: color-mix(in srgb, var(--window-fg-color) 8%, var(--window-bg-color));
+}
+
+.subagent-corner-row:hover {
+    background-color: color-mix(in srgb, var(--window-fg-color) 12%, var(--window-bg-color));
+}
+
+.subagent-type-pill {
+    padding: 1px 6px;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, var(--accent-bg-color) 14%, transparent);
+    color: var(--accent-color);
+}
+
+.subagent-open-btn {
+    padding: 3px 8px;
+    min-height: 26px;
+    border-radius: 8px;
+    background-color: color-mix(in srgb, var(--accent-bg-color) 12%, transparent);
+    color: var(--accent-color);
+}
+
+.subagent-open-btn:hover {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 20%, transparent);
+}
+
+.parent-back-btn {
+    padding: 3px 8px;
+    min-height: 28px;
+    border-radius: 8px;
+    background-color: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.parent-back-btn:hover {
+    background-color: color-mix(in srgb, currentColor 11%, transparent);
+}

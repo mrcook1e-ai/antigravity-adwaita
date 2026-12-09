@@ -1,0 +1,10 @@
+pub mod chat_view;
+pub mod code_block;
+pub mod composer;
+pub mod markdown;
+pub mod palette;
+pub mod preferences;
+pub mod preview_pane;
+pub mod sidebar;
+pub mod stats_window;
+pub mod window;

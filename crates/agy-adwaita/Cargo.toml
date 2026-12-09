@@ -1,0 +1,19 @@
+[package]
+name = "agy-adwaita"
+version.workspace = true
+edition.workspace = true
+description = "Native GTK4 / Libadwaita desktop client for Google Antigravity (agy acp)"
+
+[dependencies]
+agy-acp.workspace = true
+anyhow.workspace = true
+async-channel.workspace = true
+gtk4.workspace = true
+libadwaita.workspace = true
+pulldown-cmark.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+similar.workspace = true
+sourceview5.workspace = true
+tokio.workspace = true
+tracing.workspace = true
