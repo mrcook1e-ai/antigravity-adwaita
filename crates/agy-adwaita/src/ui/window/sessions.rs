@@ -1,0 +1,634 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gtk4 as gtk;
+use gtk::glib;
+use gtk::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
+
+use crate::state::{
+    LifetimeStats, SessionStatus, SessionSummaryItem, compact_path, folder_display_name,
+    format_tokens, normalize_dir_path,
+};
+use crate::ui::stats_window::StatsDashboardData;
+
+use super::MainWindow;
+
+impl MainWindow {
+    pub(super) fn toggle_pin_session(&self, sid: &str) {
+        let pinned = {
+            let mut st = self.state.borrow_mut();
+            let pinned = st.workspaces.toggle_pin_session(sid);
+            if let Some(item) = st.sessions.get_mut(sid) {
+                item.pinned = pinned;
+            }
+            pinned
+        };
+        self.rebucket_sidebar_sessions();
+        self.show_toast(if pinned {
+            "Чат закреплён"
+        } else {
+            "Чат откреплён"
+        });
+    }
+
+    pub(super) fn present_rename_session_dialog(&self, sid: &str) {
+        let current_title = self
+            .state
+            .borrow()
+            .sessions
+            .get(sid)
+            .map(|s| s.title.clone())
+            .unwrap_or_default();
+
+        let dialog = adw::AlertDialog::builder()
+            .heading("Переименовать чат")
+            .body("Введите новое название для отображения в списке сессий")
+            .build();
+        dialog.add_response("cancel", "Отмена");
+        dialog.add_response("save", "Сохранить");
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("save"));
+        dialog.set_close_response("cancel");
+
+        let entry = gtk::Entry::builder()
+            .text(&current_title)
+            .activates_default(true)
+            .margin_top(6)
+            .build();
+        dialog.set_extra_child(Some(&entry));
+
+        let w = self.clone();
+        let sid_owned = sid.to_string();
+        dialog.connect_response(None, move |_, resp| {
+            if resp == "save" {
+                let new_title = entry.text().trim().to_string();
+                if !new_title.is_empty() {
+                    let (updated, is_active) = {
+                        let mut st = w.state.borrow_mut();
+                        st.workspaces
+                            .set_custom_title(&sid_owned, new_title.clone());
+                        let is_active =
+                            st.active_session_id.as_deref() == Some(sid_owned.as_str());
+                        let updated = st.sessions.get_mut(&sid_owned).map(|it| {
+                            it.title = new_title.clone();
+                            it.has_custom_title = true;
+                            it.clone()
+                        });
+                        (updated, is_active)
+                    };
+                    if let Some(item) = updated {
+                        w.sidebar.update_session(&item);
+                        if is_active {
+                            w.header_title_label.set_label(&item.title);
+                        }
+                    }
+                }
+            }
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    pub(super) fn fork_session_by_id(&self, sid: &str) {
+        let (can_fork, cwd) = {
+            let st = self.state.borrow();
+            let cwd = st
+                .sessions
+                .get(sid)
+                .map(|s| s.cwd.clone())
+                .unwrap_or_else(|| st.cwd.clone());
+            (st.capabilities.supports_fork(), cwd)
+        };
+        if can_fork {
+            self.show_toast("Создание ветки чата (fork)…");
+            self.backend.fork_session(sid.to_string(), cwd);
+        } else {
+            self.show_toast("Активный ACP-агент не поддерживает session/fork");
+        }
+    }
+
+    pub(super) fn close_session_by_id(&self, sid: &str) {
+        let (was_busy, was_active, was_loaded, view) = {
+            let mut st = self.state.borrow_mut();
+            st.session_order.retain(|id| id != sid);
+            let removed = st.sessions.remove(sid);
+            st.workspaces.hide_session(sid);
+            let was_busy = removed.as_ref().is_some_and(|item| item.status.is_busy());
+            let was_loaded = removed.as_ref().is_some_and(|item| item.is_loaded);
+            let view = st.chat_views.remove(sid);
+            let was_active = st.active_session_id.as_deref() == Some(sid);
+            if was_active {
+                st.active_session_id = None;
+            }
+            (was_busy, was_active, was_loaded, view)
+        };
+
+        if was_busy {
+            self.backend.cancel_session(sid.to_string());
+        }
+        if was_loaded {
+            self.backend.close_session(sid.to_string());
+        }
+        self.sidebar.remove_session(sid);
+        if let Some(chat_view) = view {
+            self.stack.remove(chat_view.widget());
+        }
+        if was_active {
+            self.show_new_chat_screen();
+        }
+        self.sync_stats_and_tray();
+    }
+
+    pub(super) fn show_new_chat_screen(&self) {
+        let git_info = {
+            let mut st = self.state.borrow_mut();
+            st.active_session_id = None;
+            st.git_info_by_cwd.get(&st.cwd).cloned()
+        };
+        self.sidebar.select_session(None);
+        self.set_start_layout(true);
+        self.header_title_label.set_label("");
+        self.usage_pill_btn.set_visible(false);
+        self.sync_active_preview_pane();
+        self.sync_active_agent_widgets();
+        self.composer.set_streaming(false);
+        self.composer.set_git_info(git_info.as_ref());
+        self.preview_pane.set_git_info(git_info.as_ref());
+        self.sync_active_composer_controls();
+        self.prepare_draft_session_if_needed();
+        self.composer.focus_input();
+        if self.split_view.is_collapsed() {
+            self.split_view.set_show_sidebar(false);
+        }
+    }
+
+    pub(super) fn switch_to_session(&self, session_id: &str) {
+        let (item_opt, need_load, needs_view) = {
+            let mut st = self.state.borrow_mut();
+            st.active_session_id = Some(session_id.to_string());
+            let mut need_load = false;
+            let item = if let Some(item) = st.sessions.get_mut(session_id) {
+                item.unread_done = false;
+                if !item.is_loaded && !item.is_loading {
+                    item.is_loading = true;
+                    need_load = true;
+                }
+                Some(item.clone())
+            } else {
+                None
+            };
+            let needs_view = !st.chat_views.contains_key(session_id);
+            (item, need_load, needs_view)
+        };
+
+        let Some(item) = item_opt else {
+            return;
+        };
+
+        if needs_view {
+            let chat_view = self.create_chat_view(item.session_id.clone(), item.cwd.clone());
+            if need_load {
+                chat_view.set_replaying(true);
+            }
+            self.stack
+                .add_named(chat_view.widget(), Some(&item.session_id));
+            self.state
+                .borrow_mut()
+                .chat_views
+                .insert(item.session_id.clone(), chat_view);
+        }
+
+        if need_load {
+            self.backend
+                .load_session(item.session_id.clone(), item.cwd.clone());
+        }
+
+        // Sync active workspace indicator if this session belongs to a saved project
+        let git_info = {
+            let mut st = self.state.borrow_mut();
+            if st.workspaces.contains(&item.cwd) && st.cwd != item.cwd {
+                st.cwd = item.cwd.clone();
+                st.workspaces.active_workspace = Some(item.cwd.clone());
+                let _ = st.workspaces.save();
+                self.backend.detect_git_info(item.cwd.clone());
+                self.backend.scan_workspace_files(item.cwd.clone());
+                self.composer.set_cwd(item.cwd.clone());
+                self.preview_pane.set_terminal_cwd(&item.cwd);
+            }
+            st.git_info_by_cwd.get(&st.cwd).cloned()
+        };
+        self.sync_projects_ui();
+        self.sync_composer_context_lists();
+
+        self.sidebar.select_session(Some(&item.session_id));
+        self.sidebar.update_session(&item);
+        self.set_start_layout(false);
+        self.stack.set_visible_child_name(&item.session_id);
+        self.header_title_label.set_label(&item.title);
+        self.composer.set_streaming(item.status.is_busy());
+        self.composer.set_git_info(git_info.as_ref());
+        self.preview_pane.set_git_info(git_info.as_ref());
+        self.sync_active_composer_controls();
+        self.sync_active_usage_pill();
+        self.sync_active_preview_pane();
+        self.sync_active_agent_widgets();
+        self.sync_stats_and_tray();
+        let composer_for_focus = self.composer.clone();
+        glib::idle_add_local_once(move || composer_for_focus.focus_input());
+        if self.split_view.is_collapsed() {
+            self.split_view.set_show_sidebar(false);
+        }
+    }
+
+    fn set_start_layout(&self, on_start: bool) {
+        self.top_spacer.set_visible(on_start);
+        self.bottom_spacer.set_visible(on_start);
+        self.start_project_clamp.set_visible(on_start);
+        self.stack.set_visible(!on_start);
+        self.composer.set_on_start_screen(on_start);
+    }
+
+    pub(super) fn set_session_status(
+        &self,
+        session_id: &str,
+        status: SessionStatus,
+        mark_unread: bool,
+    ) {
+        let updated = {
+            let mut st = self.state.borrow_mut();
+            if let Some(item) = st.sessions.get_mut(session_id) {
+                item.status = status;
+                if mark_unread {
+                    item.unread_done = true;
+                }
+                Some(item.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(item) = updated {
+            self.sidebar.update_session(&item);
+        }
+    }
+
+    pub(super) fn sync_active_composer_streaming(&self) {
+        let busy = {
+            let st = self.state.borrow();
+            st.active_session_id
+                .as_ref()
+                .and_then(|sid| st.sessions.get(sid))
+                .is_some_and(|item| item.status.is_busy())
+        };
+        self.composer.set_streaming(busy);
+    }
+
+    pub(super) fn sync_active_composer_controls(&self) {
+        let (modes, config_options) = {
+            let st = self.state.borrow();
+            if let Some(item) = st
+                .active_session_id
+                .as_ref()
+                .and_then(|sid| st.sessions.get(sid))
+            {
+                (item.modes.clone(), item.config_options.clone())
+            } else {
+                (st.default_modes.clone(), st.default_config_options.clone())
+            }
+        };
+        self.composer
+            .set_session_controls(modes.as_ref(), &config_options);
+    }
+
+    pub(super) fn sync_active_usage_pill(&self) {
+        let display = {
+            let st = self.state.borrow();
+            st.active_session_id
+                .as_ref()
+                .and_then(|sid| st.sessions.get(sid))
+                .and_then(|item| item.usage.chip_display())
+        };
+        match display {
+            Some((text, tip, good)) => {
+                self.usage_pill_label.set_label(&text);
+                self.usage_pill_btn
+                    .set_tooltip_text(Some(&format!("{tip}\n\nНажмите, чтобы открыть статистику")));
+                if good {
+                    self.usage_pill_btn.add_css_class("usage-pill-good");
+                } else {
+                    self.usage_pill_btn.remove_css_class("usage-pill-good");
+                }
+                self.usage_pill_btn.set_visible(true);
+            }
+            None => {
+                self.usage_pill_btn.set_visible(false);
+            }
+        }
+    }
+
+    pub(super) fn sync_projects_ui(&self) {
+        let (entries, active_cwd) = {
+            let st = self.state.borrow();
+            (st.workspaces.workspaces.clone(), st.cwd.clone())
+        };
+        self.sidebar.sync_projects(&entries, &active_cwd);
+        self.start_project_label
+            .set_label(&folder_display_name(&active_cwd));
+        self.start_project_btn
+            .set_tooltip_text(Some(&compact_path(&active_cwd)));
+    }
+
+    pub(super) fn rebucket_sidebar_sessions(&self) {
+        let (ordered, active_sid) = {
+            let st = self.state.borrow();
+            let ordered: Vec<SessionSummaryItem> = st
+                .session_order
+                .iter()
+                .filter_map(|id| st.sessions.get(id).cloned())
+                .collect();
+            (ordered, st.active_session_id.clone())
+        };
+        self.sidebar
+            .rebucket_sessions(&ordered, active_sid.as_deref());
+    }
+
+    pub(super) fn rebuild_start_project_popover(&self) {
+        while let Some(child) = self.start_project_list.first_child() {
+            self.start_project_list.remove(&child);
+        }
+
+        let (entries, active_cwd) = {
+            let st = self.state.borrow();
+            (st.workspaces.workspaces.clone(), st.cwd.clone())
+        };
+
+        for entry in entries {
+            let row = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(8)
+                .valign(gtk::Align::Center)
+                .build();
+            let ic = gtk::Image::from_icon_name("folder-symbolic");
+            ic.add_css_class("dim-label");
+
+            let col = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(1)
+                .hexpand(true)
+                .build();
+            let name_lbl = gtk::Label::builder()
+                .label(folder_display_name(&entry.path))
+                .halign(gtk::Align::Start)
+                .build();
+            let path_lbl = gtk::Label::builder()
+                .label(compact_path(&entry.path))
+                .halign(gtk::Align::Start)
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .max_width_chars(32)
+                .css_classes(["dim-label", "caption"])
+                .build();
+            col.append(&name_lbl);
+            col.append(&path_lbl);
+
+            row.append(&ic);
+            row.append(&col);
+
+            if entry.path == active_cwd {
+                let check = gtk::Image::from_icon_name("object-select-symbolic");
+                row.append(&check);
+            }
+
+            let btn = gtk::Button::builder()
+                .child(&row)
+                .css_classes(["flat"])
+                .build();
+
+            let w = self.clone();
+            let p = entry.path.clone();
+            let pop = self.start_project_popover.clone();
+            btn.connect_clicked(move |_| {
+                pop.popdown();
+                w.add_or_select_workspace(p.clone(), true);
+            });
+            self.start_project_list.append(&btn);
+        }
+
+        let sep = gtk::Separator::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .margin_top(4)
+            .margin_bottom(4)
+            .build();
+        self.start_project_list.append(&sep);
+
+        let add_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .valign(gtk::Align::Center)
+            .build();
+        add_row.append(&gtk::Image::from_icon_name("folder-new-symbolic"));
+        add_row.append(
+            &gtk::Label::builder()
+                .label("Добавить папку проекта…")
+                .halign(gtk::Align::Start)
+                .build(),
+        );
+        let add_btn = gtk::Button::builder()
+            .child(&add_row)
+            .css_classes(["flat"])
+            .build();
+        let w = self.clone();
+        let pop = self.start_project_popover.clone();
+        add_btn.connect_clicked(move |_| {
+            pop.popdown();
+            w.open_folder_dialog();
+        });
+        self.start_project_list.append(&add_btn);
+    }
+
+    pub(super) fn sync_stats_and_tray(&self) {
+        let (dashboard, cache_line, account_line) = {
+            let st = self.state.borrow();
+            let active_context = st
+                .active_session_id
+                .as_ref()
+                .and_then(|sid| st.sessions.get(sid))
+                .map(|s| (s.usage.context_used, s.usage.context_size))
+                .filter(|(_, size)| *size > 0);
+
+            let sessions: Vec<SessionSummaryItem> = st
+                .session_order
+                .iter()
+                .filter_map(|id| st.sessions.get(id).cloned())
+                .filter(|s| s.is_loaded)
+                .collect();
+
+            let cache_line = if st.lifetime_stats.total_tokens > 0 {
+                let hit = st
+                    .lifetime_stats
+                    .cache_hit_percent()
+                    .map(|p| format!("Кэш: {p:.0}%"))
+                    .unwrap_or_else(|| "Кэш: —".into());
+                Some(format!(
+                    "{hit}  ·  Токены: {}",
+                    format_tokens(st.lifetime_stats.total_tokens)
+                ))
+            } else {
+                None
+            };
+
+            let account_line = {
+                let label = st.account.primary_label();
+                match &st.account.tier_name {
+                    Some(tier) if !label.contains(tier.as_str()) => Some(format!("{label} · {tier}")),
+                    _ => Some(label),
+                }
+            };
+
+            let data = StatsDashboardData {
+                account: st.account.clone(),
+                connected: st.connected,
+                auth_required: st.auth_required,
+                auth_methods: st.auth_methods.clone(),
+                connection_summary: st.connection_summary.clone(),
+                quota: st.quota.clone(),
+                quota_loading: st.quota_loading,
+                quota_error: st.quota_error.clone(),
+                run_stats: st.run_stats.clone(),
+                lifetime_stats: st.lifetime_stats.clone(),
+                active_context,
+                sessions,
+            };
+            (data, cache_line, account_line)
+        };
+
+        self.stats_window.update(dashboard.clone());
+
+        if let Some(tray) = self.tray.borrow().as_ref() {
+            tray.update(
+                dashboard.quota.as_ref(),
+                cache_line.as_deref(),
+                account_line.as_deref(),
+            );
+        }
+    }
+
+    pub(super) fn open_stats_window(&self) {
+        self.sync_stats_and_tray();
+        self.stats_window.present();
+        let needs_fetch = self
+            .state
+            .borrow()
+            .last_quota_fetch
+            .map(|t| t.elapsed() >= Duration::from_secs(30))
+            .unwrap_or(true);
+        if needs_fetch && !self.state.borrow().quota_loading {
+            self.refresh_quota();
+        }
+    }
+
+    pub(super) fn refresh_quota(&self) {
+        let (proxy, use_mock) = {
+            let st = self.state.borrow();
+            (st.config.settings.proxy.clone(), st.config.use_mock)
+        };
+        self.backend.fetch_quota(proxy, use_mock);
+    }
+
+    pub(super) fn reset_lifetime_stats(&self) {
+        {
+            let mut st = self.state.borrow_mut();
+            st.lifetime_stats = LifetimeStats::default();
+            st.run_stats = LifetimeStats::default();
+            let _ = st.lifetime_stats.save();
+        }
+        self.sync_stats_and_tray();
+        self.show_toast("Статистика токенов сброшена");
+    }
+
+    pub(super) fn add_or_select_workspace(&self, path: PathBuf, open_start_screen: bool) {
+        let (norm_cwd, was_added, cwd_changed, old_draft, supports_list) = {
+            let mut st = self.state.borrow_mut();
+            let (norm, added) = st.workspaces.add_or_select(path);
+            let changed = st.cwd != norm;
+            st.cwd = norm.clone();
+            st.config.initial_cwd = norm.clone();
+            let old_draft = if changed {
+                st.draft_session.take().map(|d| d.session_id)
+            } else {
+                None
+            };
+            (norm, added, changed, old_draft, st.capabilities.supports_list())
+        };
+
+        if let Some(stale) = old_draft {
+            self.backend.close_session(stale);
+        }
+
+        self.sync_projects_ui();
+        if was_added {
+            self.rebucket_sidebar_sessions();
+            if supports_list {
+                self.backend.list_sessions(Some(norm_cwd.clone()));
+            }
+        }
+
+        if open_start_screen {
+            self.show_new_chat_screen();
+        }
+
+        if cwd_changed {
+            let cached_git = self.state.borrow().git_info_by_cwd.get(&norm_cwd).cloned();
+            self.composer.set_cwd(norm_cwd.clone());
+            self.preview_pane.set_terminal_cwd(&norm_cwd);
+            self.composer.set_git_info(cached_git.as_ref());
+            self.preview_pane.set_git_info(cached_git.as_ref());
+            self.backend.detect_git_info(norm_cwd.clone());
+            self.backend.scan_workspace_files(norm_cwd.clone());
+            self.sync_composer_context_lists();
+            self.prepare_draft_session_if_needed();
+        }
+
+        if was_added {
+            self.show_toast(&format!(
+                "Проект добавлен: {}",
+                folder_display_name(&norm_cwd)
+            ));
+        }
+    }
+
+    pub(super) fn remove_workspace(&self, path: PathBuf) {
+        let norm = normalize_dir_path(&path);
+        let (new_active, old_draft) = {
+            let mut st = self.state.borrow_mut();
+            if st.workspaces.workspaces.len() <= 1 {
+                return;
+            }
+            let next = st.workspaces.remove(&norm);
+            let mut old_draft = None;
+            if st.cwd == norm
+                && let Some(next_path) = &next
+            {
+                st.cwd = next_path.clone();
+                st.config.initial_cwd = next_path.clone();
+                old_draft = st.draft_session.take().map(|d| d.session_id);
+            }
+            (next, old_draft)
+        };
+
+        if let Some(stale) = old_draft {
+            self.backend.close_session(stale);
+        }
+
+        self.sync_projects_ui();
+        self.rebucket_sidebar_sessions();
+
+        if let Some(next_cwd) = new_active {
+            self.backend.detect_git_info(next_cwd);
+            self.prepare_draft_session_if_needed();
+        }
+        self.show_toast(&format!(
+            "Проект убран из списка: {}",
+            folder_display_name(&norm)
+        ));
+    }
+}

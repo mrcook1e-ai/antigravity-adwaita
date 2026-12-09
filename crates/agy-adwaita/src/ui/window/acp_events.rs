@@ -1,0 +1,810 @@
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use agy_acp::SessionUpdate;
+use gtk4 as gtk;
+use gtk::glib;
+use gtk::prelude::*;
+
+use crate::runtime::BackendEvent;
+use crate::state::{
+    PreviewItem, PreviewObjectKind, SessionStatus, SessionSummaryItem, compact_path,
+    folder_display_name, normalize_dir_path,
+};
+use crate::ui::chat_view::ChatView;
+
+use super::{DraftSession, MainWindow, QUOTA_POST_TURN_DEBOUNCE_SECS};
+
+impl MainWindow {
+    pub(super) fn wire_events(&self, event_rx: async_channel::Receiver<BackendEvent>) {
+        let w = self.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(event) = event_rx.recv().await {
+                w.handle_backend_event(event);
+            }
+        });
+    }
+
+    fn handle_backend_event(&self, event: BackendEvent) {
+        match event {
+            BackendEvent::Connecting => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.connected = false;
+                    st.creating_session = false;
+                    st.preparing_draft = false;
+                    st.draft_session = None;
+                    st.connection_summary = "Подключение к ACP…".to_string();
+                }
+                self.composer.set_creating_session(false);
+                self.composer.set_connected(false);
+                self.banner.set_revealed(false);
+                self.sidebar.set_footer_status("ACP…", None, true);
+            }
+            BackendEvent::Connected {
+                agent_name,
+                agent_version,
+                capabilities,
+                auth_methods,
+                account_hint,
+                resolved_proxy,
+                is_mock,
+            } => {
+                let short_ver = if is_mock {
+                    "Mock".to_string()
+                } else if agent_version.is_empty() {
+                    "ACP".to_string()
+                } else {
+                    format!("v{agent_version}")
+                };
+
+                let proxy_info = if is_mock {
+                    "Mock-сервер".to_string()
+                } else if let Some(proxy) = &resolved_proxy {
+                    format!("Proxy: {}", proxy.redacted_url())
+                } else {
+                    "Без прокси / системный".to_string()
+                };
+
+                let summary = format!("{agent_name} {short_ver} · {proxy_info}");
+                let tooltip = format!(
+                    "{summary}\nCapabilities: image={}, context={}, fork={}, list={}",
+                    capabilities.supports_image(),
+                    capabilities.supports_embedded_context(),
+                    capabilities.supports_fork(),
+                    capabilities.supports_list(),
+                );
+                let supports_list = capabilities.supports_list();
+
+                let supports_image = capabilities.supports_image();
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.connected = true;
+                    st.auth_required = false;
+                    st.auth_methods = auth_methods;
+                    st.account.merge_from(&account_hint);
+                    st.capabilities = capabilities;
+                    st.connection_summary = summary;
+                }
+                self.composer.set_supports_image(supports_image);
+                self.composer.set_connected(true);
+                self.banner.set_revealed(false);
+                self.sidebar
+                    .set_footer_status(&short_ver, Some(&tooltip), false);
+                self.prepare_draft_session_if_needed();
+                self.sync_stats_and_tray();
+
+                // Load saved session history from ACP so past chats under every project appear!
+                if supports_list {
+                    self.backend.list_sessions(None);
+                }
+            }
+            BackendEvent::Authenticated { method_id, error } => {
+                if let Some(err) = error {
+                    self.show_toast(&format!("Ошибка входа ({method_id}): {err}"));
+                } else {
+                    {
+                        let mut st = self.state.borrow_mut();
+                        st.auth_required = false;
+                        st.account.auth_method = Some(method_id.clone());
+                    }
+                    self.show_toast(&format!("Авторизация выполнена ({method_id})"));
+                    self.refresh_quota();
+                    self.prepare_draft_session_if_needed();
+                    self.sync_stats_and_tray();
+                }
+            }
+            BackendEvent::CustomizationCliResult { message, is_error } => {
+                if is_error {
+                    self.show_toast(&format!("⚠ {message}"));
+                } else {
+                    self.show_toast(&message);
+                }
+            }
+            BackendEvent::ConnectionError(msg) => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.connected = false;
+                    st.creating_session = false;
+                    st.preparing_draft = false;
+                    st.draft_session = None;
+                    st.connection_summary = format!("Ошибка: {msg}");
+                }
+                self.composer.set_creating_session(false);
+                self.composer.set_connected(false);
+                self.banner.set_title(&format!("Ошибка подключения: {msg}"));
+                self.banner.set_revealed(true);
+                self.sidebar
+                    .set_footer_status("Ошибка", Some(&msg), false);
+            }
+            BackendEvent::GitInfoDetected { cwd, info } => {
+                let norm = normalize_dir_path(&cwd);
+                let is_current_cwd = {
+                    let mut st = self.state.borrow_mut();
+                    if let Some(repo) = &info {
+                        st.git_info_by_cwd.insert(norm.clone(), repo.clone());
+                    } else {
+                        st.git_info_by_cwd.remove(&norm);
+                    }
+                    st.cwd == norm
+                };
+                self.sidebar.set_project_git_branch(
+                    &norm,
+                    info.as_ref().map(|r| r.current_branch.as_str()),
+                    info.as_ref().map(|r| r.dirty_count()).unwrap_or(0),
+                );
+                if is_current_cwd {
+                    self.composer.set_git_info(info.as_ref());
+                    self.preview_pane.set_git_info(info.as_ref());
+                    if info.is_some() {
+                        self.preview_toggle_btn.set_visible(true);
+                    }
+                    self.sync_composer_context_lists();
+                }
+            }
+            BackendEvent::GitCheckoutFinished { branch, error } => {
+                if let Some(err) = error {
+                    self.show_toast(&format!("Не удалось переключить ветку: {err}"));
+                } else {
+                    self.show_toast(&format!("Ветка переключена на {branch}"));
+                }
+            }
+            BackendEvent::GitWorktreeCreated {
+                path,
+                branch,
+                error,
+            } => {
+                if let Some(err) = error {
+                    self.show_toast(&format!("Не удалось создать worktree: {err}"));
+                } else {
+                    self.show_toast(&format!("Создан Git worktree ({branch})"));
+                    self.add_or_select_workspace(path, true);
+                }
+            }
+            BackendEvent::GitDiffLoaded {
+                rel_path,
+                full_path,
+                diff_text,
+                error,
+            } => {
+                if let Some(err) = error {
+                    self.show_toast(&format!("Ошибка git diff: {err}"));
+                } else if let Some(diff) = diff_text {
+                    let item = PreviewItem {
+                        id: format!("gitdiff:{rel_path}"),
+                        title: folder_display_name(std::path::Path::new(&rel_path)),
+                        subtitle: Some(format!("git diff · {rel_path}")),
+                        icon_name: "document-edit-symbolic",
+                        badge: Some("diff".to_string()),
+                        kind: PreviewObjectKind::RawDiff {
+                            path: full_path,
+                            diff_text: diff,
+                        },
+                    };
+                    self.open_preview_item(item);
+                } else if full_path.is_file() {
+                    let ext = full_path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|s| s.to_ascii_lowercase());
+                    let item = PreviewItem {
+                        id: format!("file:{}", full_path.display()),
+                        title: folder_display_name(&full_path),
+                        subtitle: Some(compact_path(&full_path)),
+                        icon_name: "text-x-generic-symbolic",
+                        badge: ext,
+                        kind: PreviewObjectKind::File { path: full_path },
+                    };
+                    self.open_preview_item(item);
+                } else {
+                    self.show_toast(&format!("Изменения для {rel_path} недоступны"));
+                }
+            }
+            BackendEvent::GitFileActionFinished { message, is_error } => {
+                if is_error {
+                    self.show_toast(&format!("⚠ {message}"));
+                } else {
+                    self.show_toast(&message);
+                }
+            }
+            BackendEvent::PaneTerminalFinished {
+                cwd,
+                command,
+                output,
+                failed,
+            } => {
+                let is_curr = self.state.borrow().cwd == normalize_dir_path(&cwd);
+                if is_curr {
+                    self.preview_pane
+                        .append_terminal_output(&command, &output, failed);
+                }
+            }
+            BackendEvent::WorkspaceFilesScanned { cwd, files } => {
+                let norm = normalize_dir_path(&cwd);
+                let is_curr = {
+                    let mut st = self.state.borrow_mut();
+                    st.workspace_files.insert(norm.clone(), files);
+                    st.cwd == norm
+                };
+                if is_curr {
+                    self.sync_composer_context_lists();
+                }
+            }
+            BackendEvent::ShellCommandFinished {
+                session_id,
+                command,
+                output,
+                failed,
+                ..
+            } => {
+                let view = {
+                    let st = self.state.borrow();
+                    session_id
+                        .as_deref()
+                        .and_then(|sid| st.chat_views.get(sid).cloned())
+                        .or_else(|| {
+                            st.active_session_id
+                                .as_deref()
+                                .and_then(|sid| st.chat_views.get(sid).cloned())
+                        })
+                };
+                if let Some(chat_view) = view {
+                    let comp = self.composer.clone();
+                    let w = self.clone();
+                    chat_view.append_local_shell_output(&command, &output, failed, move |att| {
+                        comp.add_attachment(att);
+                        w.show_toast("Вывод команды прикреплён к контексту");
+                    });
+                } else {
+                    let item = PreviewItem {
+                        id: format!("shell:{}:{}", command, output.len()),
+                        title: format!("$ {}", crate::state::truncate_chars(&command, 42)),
+                        subtitle: Some(format!("{} строк вывода", output.lines().count())),
+                        icon_name: "utilities-terminal-symbolic",
+                        badge: Some(if failed { "err".into() } else { "ok".into() }),
+                        kind: PreviewObjectKind::CommandOutput {
+                            command,
+                            output,
+                            failed,
+                        },
+                    };
+                    self.open_preview_item(item);
+                }
+            }
+            BackendEvent::DraftSessionReady {
+                session_id,
+                cwd,
+                modes,
+                config_options,
+                account_hint,
+            } => {
+                let (stale_to_close, should_sync_controls) = {
+                    let mut st = self.state.borrow_mut();
+                    st.preparing_draft = false;
+                    st.account.merge_from(&account_hint);
+                    if st.cwd != cwd {
+                        (Some(session_id), false)
+                    } else {
+                        let old_draft = st.draft_session.take().map(|d| d.session_id);
+                        if modes.is_some() {
+                            st.default_modes = modes.clone();
+                        }
+                        if !config_options.is_empty() {
+                            st.default_config_options = config_options.clone();
+                        }
+                        st.draft_session = Some(DraftSession {
+                            session_id,
+                            cwd,
+                            modes,
+                            config_options,
+                        });
+                        (old_draft, st.active_session_id.is_none())
+                    }
+                };
+                if let Some(stale) = stale_to_close {
+                    self.backend.close_session(stale);
+                }
+                if should_sync_controls {
+                    self.sync_active_composer_controls();
+                }
+                self.sync_stats_and_tray();
+            }
+            BackendEvent::QuotaLoading => {
+                self.state.borrow_mut().quota_loading = true;
+                self.sync_stats_and_tray();
+            }
+            BackendEvent::QuotaUpdated(snapshot) => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.quota_loading = false;
+                    st.quota_error = None;
+                    st.account.merge_from(&snapshot.account);
+                    st.quota = Some(snapshot);
+                    st.last_quota_fetch = Some(Instant::now());
+                }
+                self.sync_stats_and_tray();
+            }
+            BackendEvent::QuotaError(err) => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.quota_loading = false;
+                    st.quota_error = Some(err);
+                }
+                self.sync_stats_and_tray();
+            }
+            BackendEvent::SessionsListed { sessions } => {
+                let mut any_pinned = false;
+                let mut added_items = Vec::new();
+                {
+                    let mut st = self.state.borrow_mut();
+                    let draft_id = st.draft_session.as_ref().map(|d| d.session_id.clone());
+                    for summary in sessions {
+                        if draft_id.as_deref() == Some(summary.session_id.as_str()) {
+                            continue;
+                        }
+                        if st.workspaces.is_session_hidden(&summary.session_id) {
+                            continue;
+                        }
+                        if st.sessions.contains_key(&summary.session_id) {
+                            continue;
+                        }
+                        let cwd = summary
+                            .cwd
+                            .as_deref()
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| st.cwd.clone());
+                        let mut item = SessionSummaryItem::from_history(
+                            summary.session_id.clone(),
+                            cwd,
+                            summary.title,
+                            summary.updated_at,
+                        );
+                        item.pinned = st.workspaces.is_session_pinned(&item.session_id);
+                        if item.pinned {
+                            any_pinned = true;
+                        }
+                        if let Some(custom) = st.workspaces.custom_title(&item.session_id) {
+                            item.title = custom.to_string();
+                            item.has_custom_title = true;
+                        }
+                        st.session_order.push(summary.session_id.clone());
+                        st.sessions.insert(summary.session_id, item.clone());
+                        added_items.push(item);
+                    }
+                }
+                if any_pinned {
+                    self.rebucket_sidebar_sessions();
+                } else {
+                    for item in &added_items {
+                        self.sidebar.add_session(item, false);
+                    }
+                }
+            }
+            BackendEvent::SessionLoaded {
+                session_id,
+                modes,
+                config_options,
+                account_hint,
+            } => {
+                let (is_active, view) = {
+                    let mut st = self.state.borrow_mut();
+                    st.account.merge_from(&account_hint);
+                    if let Some(item) = st.sessions.get_mut(&session_id) {
+                        item.is_loaded = true;
+                        item.is_loading = false;
+                        if modes.is_some() {
+                            item.modes = modes.clone();
+                        }
+                        if !config_options.is_empty() {
+                            item.config_options = config_options.clone();
+                        }
+                    }
+                    (
+                        st.active_session_id.as_deref() == Some(session_id.as_str()),
+                        st.chat_views.get(&session_id).cloned(),
+                    )
+                };
+                if let Some(chat_view) = view {
+                    chat_view.set_replaying(false);
+                }
+                if is_active {
+                    self.sync_active_composer_controls();
+                    self.sync_active_usage_pill();
+                }
+                self.sync_stats_and_tray();
+            }
+            BackendEvent::SessionLoadError {
+                session_id,
+                message,
+            } => {
+                let view = {
+                    let mut st = self.state.borrow_mut();
+                    if let Some(item) = st.sessions.get_mut(&session_id) {
+                        item.is_loading = false;
+                    }
+                    st.chat_views.get(&session_id).cloned()
+                };
+                if let Some(chat_view) = view {
+                    chat_view.set_replaying(false);
+                    chat_view.append_error(&message);
+                }
+                self.show_toast(&message);
+            }
+            BackendEvent::SessionCreated {
+                session_id,
+                cwd,
+                modes,
+                config_options,
+                account_hint,
+                initial_prompt,
+                initial_attachments,
+            } => {
+                let mut item = SessionSummaryItem::new(
+                    session_id.clone(),
+                    cwd,
+                    modes.clone(),
+                    config_options.clone(),
+                );
+                if let Some(prompt) = &initial_prompt {
+                    item.maybe_set_title_from_prompt(prompt);
+                }
+
+                let chat_view = self.create_chat_view(session_id.clone(), item.cwd.clone());
+                if initial_prompt.is_some() || !initial_attachments.is_empty() {
+                    chat_view.append_user_message_with_attachments(
+                        initial_prompt.as_deref().unwrap_or(""),
+                        &initial_attachments,
+                    );
+                }
+
+                self.stack.add_named(chat_view.widget(), Some(&session_id));
+                self.sidebar.add_session(&item, true);
+
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.creating_session = false;
+                    st.account.merge_from(&account_hint);
+                    if modes.is_some() {
+                        st.default_modes = modes;
+                    }
+                    if !config_options.is_empty() {
+                        st.default_config_options = config_options;
+                    }
+                    st.session_order.insert(0, session_id.clone());
+                    st.sessions.insert(session_id.clone(), item);
+                    st.chat_views.insert(session_id.clone(), chat_view);
+                }
+                self.composer.set_creating_session(false);
+                self.switch_to_session(&session_id);
+                self.sync_stats_and_tray();
+            }
+            BackendEvent::ConfigOptionsUpdated {
+                session_id,
+                config_options,
+            } => {
+                let should_sync = {
+                    let mut st = self.state.borrow_mut();
+                    if let Some(item) = st.sessions.get_mut(&session_id) {
+                        item.config_options = config_options.clone();
+                    }
+                    if let Some(draft) = st.draft_session.as_mut()
+                        && draft.session_id == session_id
+                    {
+                        draft.config_options = config_options.clone();
+                    }
+                    st.default_config_options = config_options;
+                    st.active_session_id.as_deref() == Some(session_id.as_str())
+                        || (st.active_session_id.is_none()
+                            && st
+                                .draft_session
+                                .as_ref()
+                                .is_some_and(|d| d.session_id == session_id))
+                };
+                if should_sync {
+                    self.sync_active_composer_controls();
+                }
+            }
+            BackendEvent::SessionError(msg) => {
+                self.state.borrow_mut().creating_session = false;
+                self.composer.set_creating_session(false);
+                self.show_toast(&msg);
+            }
+            BackendEvent::PromptStarted { session_id } => {
+                self.set_session_status(&session_id, SessionStatus::Thinking, false);
+                self.sync_active_composer_streaming();
+            }
+            BackendEvent::SessionUpdate(notif) => {
+                let sid = notif.session_id.clone();
+                let is_replaying = self
+                    .state
+                    .borrow()
+                    .sessions
+                    .get(&sid)
+                    .is_some_and(|s| s.is_loading);
+
+                match &notif.update {
+                    SessionUpdate::SessionInfoUpdate {
+                        title: Some(ai_title),
+                        ..
+                    } => {
+                        let trimmed = ai_title.trim();
+                        if !trimmed.is_empty() {
+                            let (updated_item, is_active) = {
+                                let mut st = self.state.borrow_mut();
+                                let is_active =
+                                    st.active_session_id.as_deref() == Some(sid.as_str());
+                                let item = st.sessions.get_mut(&sid).map(|it| {
+                                    it.title = trimmed.to_string();
+                                    it.has_custom_title = true;
+                                    it.clone()
+                                });
+                                (item, is_active)
+                            };
+                            if let Some(item) = updated_item {
+                                self.sidebar.update_session(&item);
+                                if is_active {
+                                    self.header_title_label.set_label(&item.title);
+                                }
+                            }
+                        }
+                    }
+                    SessionUpdate::UsageUpdate { used, size, .. } => {
+                        let is_active = {
+                            let mut st = self.state.borrow_mut();
+                            if let Some(item) = st.sessions.get_mut(&sid) {
+                                item.usage.record_context(*used, *size);
+                            }
+                            st.active_session_id.as_deref() == Some(sid.as_str())
+                        };
+                        if is_active {
+                            self.sync_active_usage_pill();
+                        }
+                        self.sync_stats_and_tray();
+                    }
+                    SessionUpdate::CurrentModeUpdate { current_mode_id } => {
+                        let is_active = {
+                            let mut st = self.state.borrow_mut();
+                            if let Some(item) = st.sessions.get_mut(&sid)
+                                && let Some(m) = item.modes.as_mut()
+                            {
+                                m.current_mode_id = current_mode_id.clone();
+                            }
+                            st.active_session_id.as_deref() == Some(sid.as_str())
+                        };
+                        if is_active {
+                            self.sync_active_composer_controls();
+                        }
+                    }
+                    SessionUpdate::ConfigOptionUpdate { config_options } => {
+                        let is_active = {
+                            let mut st = self.state.borrow_mut();
+                            if let Some(item) = st.sessions.get_mut(&sid) {
+                                item.config_options = config_options.clone();
+                            }
+                            st.active_session_id.as_deref() == Some(sid.as_str())
+                        };
+                        if is_active {
+                            self.sync_active_composer_controls();
+                        }
+                    }
+                    SessionUpdate::AvailableCommandsUpdate { available_commands } => {
+                        self.state.borrow_mut().available_commands = available_commands.clone();
+                        self.sync_composer_context_lists();
+                    }
+                    _ => {}
+                }
+
+                if !is_replaying {
+                    let next_status = match &notif.update {
+                        SessionUpdate::AgentThoughtChunk { .. } => Some(SessionStatus::Thinking),
+                        SessionUpdate::AgentMessageChunk { .. }
+                        | SessionUpdate::ToolCall(_)
+                        | SessionUpdate::ToolCallUpdate(_) => Some(SessionStatus::Streaming),
+                        _ => None,
+                    };
+                    if let Some(status) = next_status {
+                        self.set_session_status(&sid, status, false);
+                    }
+                }
+
+                let view = self.state.borrow().chat_views.get(&sid).cloned();
+                if let Some(chat_view) = view {
+                    chat_view.handle_session_update(notif.update);
+                }
+            }
+            BackendEvent::PermissionRequested(req) => {
+                let sid = req.params.session_id.clone();
+                self.set_session_status(&sid, SessionStatus::AwaitingPermission, false);
+
+                let view = self.state.borrow().chat_views.get(&sid).cloned();
+                if let Some(chat_view) = view {
+                    let w = self.clone();
+                    let sid_done = sid.clone();
+                    chat_view.append_permission_request(req, move || {
+                        w.set_session_status(&sid_done, SessionStatus::Streaming, false);
+                    });
+                } else {
+                    let _ = req.cancel();
+                }
+
+                if self.state.borrow().active_session_id.as_deref() != Some(&sid) {
+                    self.show_toast("Сессия в фоне ждёт подтверждения действия");
+                }
+                let title = self
+                    .state
+                    .borrow()
+                    .sessions
+                    .get(&sid)
+                    .map(|s| s.title.clone())
+                    .unwrap_or_else(|| "Agy Desktop".to_string());
+                self.maybe_send_desktop_notification(
+                    "agy-permission",
+                    "Требуется подтверждение",
+                    &format!("Чат «{title}» ждёт разрешения на выполнение действия."),
+                );
+            }
+            BackendEvent::PromptFinished {
+                session_id,
+                stop_reason,
+                usage,
+            } => {
+                let (is_active, cwd, should_refresh_quota) = {
+                    let mut st = self.state.borrow_mut();
+                    let cwd = st.sessions.get(&session_id).map(|s| s.cwd.clone());
+                    if let Some(item) = st.sessions.get_mut(&session_id) {
+                        item.touch_updated_now();
+                        if let Some(u) = &usage {
+                            item.usage.record_turn_usage(u.clone());
+                        }
+                    }
+                    if let Some(u) = &usage {
+                        st.run_stats.record(u);
+                        st.lifetime_stats.record(u);
+                        let _ = st.lifetime_stats.save();
+                    }
+                    let should_refresh = st
+                        .last_quota_fetch
+                        .map(|t| t.elapsed() >= Duration::from_secs(QUOTA_POST_TURN_DEBOUNCE_SECS))
+                        .unwrap_or(true);
+                    (
+                        st.active_session_id.as_deref() == Some(&session_id),
+                        cwd,
+                        should_refresh,
+                    )
+                };
+                self.set_session_status(&session_id, SessionStatus::Idle, !is_active);
+
+                let view = self.state.borrow().chat_views.get(&session_id).cloned();
+                if let Some(chat_view) = view {
+                    chat_view.finish_turn(&stop_reason, usage.as_ref());
+                }
+                self.sync_active_composer_streaming();
+                if is_active {
+                    self.sync_active_usage_pill();
+                }
+                self.sync_stats_and_tray();
+                if should_refresh_quota {
+                    self.refresh_quota();
+                }
+                if let Some(dir) = cwd {
+                    self.backend.detect_git_info(dir);
+                }
+                if !matches!(stop_reason, agy_acp::StopReason::Cancelled) {
+                    let title = self
+                        .state
+                        .borrow()
+                        .sessions
+                        .get(&session_id)
+                        .map(|s| s.title.clone())
+                        .unwrap_or_else(|| "Чат".to_string());
+                    self.maybe_send_desktop_notification(
+                        "agy-done",
+                        "Ответ готов",
+                        &format!("Агент завершил работу в чате «{title}»."),
+                    );
+                }
+            }
+            BackendEvent::PromptError {
+                session_id,
+                message,
+                auth_required,
+            } => {
+                self.set_session_status(&session_id, SessionStatus::Error, false);
+                let (view, auth_methods) = {
+                    let mut st = self.state.borrow_mut();
+                    if auth_required {
+                        st.auth_required = true;
+                    }
+                    (
+                        st.chat_views.get(&session_id).cloned(),
+                        if auth_required {
+                            st.auth_methods.clone()
+                        } else {
+                            Vec::new()
+                        },
+                    )
+                };
+                if auth_required {
+                    self.sync_stats_and_tray();
+                }
+                let display = if auth_required {
+                    format!("Требуется авторизация ACP (`agy acp --login`): {message}")
+                } else {
+                    format!("Ошибка ответа агента: {message}")
+                };
+                if let Some(chat_view) = view {
+                    if auth_required && !auth_methods.is_empty() {
+                        let w_auth = self.clone();
+                        chat_view.append_auth_error(&display, &auth_methods, move |method_id| {
+                            w_auth.show_toast("Запуск авторизации ACP…");
+                            w_auth.backend.authenticate(method_id);
+                        });
+                    } else {
+                        chat_view.append_error(&display);
+                    }
+                }
+                self.sync_active_composer_streaming();
+            }
+            BackendEvent::Disconnected {
+                reason,
+                stderr_tail,
+            } => {
+                let (reset_items, views) = {
+                    let mut st = self.state.borrow_mut();
+                    st.connected = false;
+                    st.creating_session = false;
+                    st.preparing_draft = false;
+                    st.draft_session = None;
+                    st.connection_summary = format!("Отключено: {reason}");
+                    let mut updated = Vec::new();
+                    for item in st.sessions.values_mut() {
+                        if item.status.is_busy() {
+                            item.status = SessionStatus::Idle;
+                            updated.push(item.clone());
+                        }
+                    }
+                    let views: Vec<ChatView> = st.chat_views.values().cloned().collect();
+                    (updated, views)
+                };
+                for item in &reset_items {
+                    self.sidebar.update_session(item);
+                }
+                for view in views {
+                    view.mark_disconnected();
+                }
+                self.composer.set_creating_session(false);
+                self.composer.set_connected(false);
+                self.composer.set_streaming(false);
+                self.banner.set_title(&reason);
+                self.banner.set_revealed(true);
+                let tip = if stderr_tail.is_empty() {
+                    reason.clone()
+                } else {
+                    format!("{reason}\n\n{stderr_tail}")
+                };
+                self.sidebar
+                    .set_footer_status("Откл.", Some(&tip), false);
+            }
+        }
+    }
+}
