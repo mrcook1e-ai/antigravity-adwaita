@@ -14,7 +14,7 @@ use crate::state::{
     folder_display_name,
 };
 use crate::ui::chat_view::ChatView;
-use crate::ui::sidebar::ProjectAction;
+use crate::ui::sidebar::{ConnectionState, ProjectAction};
 use crate::ui::palette::{
     PaletteAction, PaletteItem, present_command_palette, present_file_palette,
     present_shortcuts_dialog,
@@ -260,6 +260,13 @@ impl MainWindow {
         let w = self.clone();
         self.sidebar
             .connect_project_action(move |path, action| w.handle_project_action(path, action));
+
+        let w = self.clone();
+        self.sidebar.connect_status_clicked(move |state| match state {
+            ConnectionState::Error | ConnectionState::Disconnected => w.reconnect_backend(),
+            ConnectionState::Connected => w.open_preferences(),
+            ConnectionState::Connecting => {}
+        });
 
         let w = self.clone();
         self.sidebar

@@ -12,6 +12,7 @@ use crate::state::{
     compact_path, folder_display_name, normalize_dir_path,
 };
 use crate::ui::chat_view::ChatView;
+use crate::ui::sidebar::ConnectionState;
 
 use super::{DraftSession, MainWindow, QUOTA_POST_TURN_DEBOUNCE_SECS};
 
@@ -39,7 +40,7 @@ impl MainWindow {
                 self.composer.set_creating_session(false);
                 self.composer.set_connected(false);
                 self.banner.set_revealed(false);
-                self.sidebar.set_footer_status("ACP…", None, true);
+                self.sidebar.set_connection_state(ConnectionState::Connecting, None);
             }
             BackendEvent::Connected {
                 agent_name,
@@ -92,8 +93,10 @@ impl MainWindow {
                 self.composer.set_connected(true);
                 self.banner.set_button_label(Some("Переподключить"));
                 self.banner.set_revealed(false);
-                self.sidebar
-                    .set_footer_status(&short_ver, Some(&tooltip), false);
+                self.sidebar.set_connection_state(
+                    ConnectionState::Connected,
+                    Some(&format!("{short_ver}\n{tooltip}")),
+                );
                 self.prepare_draft_session_if_needed();
                 self.sync_stats_and_tray();
 
@@ -139,7 +142,7 @@ impl MainWindow {
                 self.banner.set_title(&err_title);
                 self.banner.set_revealed(true);
                 self.sidebar
-                    .set_footer_status("Ошибка", Some(&msg), false);
+                    .set_connection_state(ConnectionState::Error, Some(&msg));
                 self.schedule_auto_reconnect(&err_title);
             }
             BackendEvent::GitInfoDetected { cwd, info } => {
@@ -859,7 +862,7 @@ impl MainWindow {
                     format!("{reason}\n\n{stderr_tail}")
                 };
                 self.sidebar
-                    .set_footer_status("Откл.", Some(&tip), false);
+                    .set_connection_state(ConnectionState::Disconnected, Some(&tip));
                 self.schedule_auto_reconnect(&reason);
             }
         }

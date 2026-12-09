@@ -208,9 +208,46 @@ list.sidebar-other-list > row {
     padding: 6px 10px;
 }
 
-.sidebar-settings-btn {
+.sidebar-footer-icon-btn {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 4px;
     border-radius: 8px;
-    padding: 6px 10px;
+}
+
+.sidebar-footer-icon-btn image {
+    opacity: 0.72;
+}
+
+.sidebar-footer-icon-btn:hover image {
+    opacity: 1.0;
+}
+
+.sidebar-status-btn {
+    padding: 3px 8px;
+    border-radius: 8px;
+    min-height: 26px;
+}
+
+.acp-status-dot {
+    font-size: 0.7em;
+}
+
+.acp-status-ok {
+    color: var(--success-color);
+}
+
+.acp-status-error {
+    color: var(--error-color);
+}
+
+.acp-status-off {
+    color: var(--warning-color);
+}
+
+.sidebar-headerbar .sidebar-search-entry {
+    min-height: 26px;
+    margin: 0 2px;
 }
 
 .session-dot-warn {

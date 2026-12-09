@@ -54,6 +54,43 @@ struct ProjectSectionWidgets {
     has_branch: Rc<Cell<bool>>,
 }
 
+/// ACP connection state shown in the sidebar footer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionState {
+    Connecting,
+    Connected,
+    Error,
+    Disconnected,
+}
+
+impl ConnectionState {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Connecting => "Подключение…",
+            Self::Connected => "ACP",
+            Self::Error => "Ошибка ACP",
+            Self::Disconnected => "Отключено",
+        }
+    }
+
+    fn css_class(self) -> Option<&'static str> {
+        match self {
+            Self::Connecting => None,
+            Self::Connected => Some("acp-status-ok"),
+            Self::Error => Some("acp-status-error"),
+            Self::Disconnected => Some("acp-status-off"),
+        }
+    }
+
+    fn click_hint(self) -> Option<&'static str> {
+        match self {
+            Self::Connecting => None,
+            Self::Connected => Some("Нажмите, чтобы открыть настройки агента"),
+            Self::Error | Self::Disconnected => Some("Нажмите, чтобы переподключиться"),
+        }
+    }
+}
+
 /// Secondary project actions dispatched from the project context menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectAction {
@@ -82,7 +119,11 @@ pub struct Sidebar {
     other_toggle_btn: gtk::Button,
     other_expanded_all: Rc<Cell<bool>>,
     footer_spinner: adw::Spinner,
+    footer_dot: gtk::Label,
     footer_status: gtk::Label,
+    footer_status_btn: gtk::Button,
+    connection_state: Rc<Cell<ConnectionState>>,
+    on_status_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionState)>>>>,
     inbox_section: gtk::Box,
     inbox_count_label: gtk::Label,
     inbox_list: gtk::ListBox,
@@ -142,80 +183,15 @@ impl Sidebar {
         hide_sb_btn.connect_clicked(move |_| on_toggle_sidebar());
         sb_header.pack_start(&hide_sb_btn);
 
-        // Primary "+ Новый чат" card button
-        let new_inner = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
-            .valign(gtk::Align::Center)
-            .build();
-        let plus_icon = gtk::Image::from_icon_name("list-add-symbolic");
-        let new_lbl = gtk::Label::builder()
-            .label("Новый чат")
-            .halign(gtk::Align::Start)
-            .hexpand(true)
-            .build();
-        new_inner.append(&plus_icon);
-        new_inner.append(&new_lbl);
-
+        // Compact header: [hide sidebar] [search …] [new chat]
         let new_btn = gtk::Button::builder()
-            .child(&new_inner)
+            .icon_name("list-add-symbolic")
             .tooltip_text("Новый чат (Ctrl+N)")
             .focus_on_click(false)
-            .margin_top(2)
-            .margin_bottom(4)
-            .css_classes(["flat", "sidebar-new-btn"])
+            .css_classes(["flat"])
             .build();
         new_btn.connect_clicked(move |_| on_new_chat());
-
-        // "Лимиты и статистика" nav row
-        let stats_inner = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
-            .valign(gtk::Align::Center)
-            .build();
-        let stats_icon = gtk::Image::from_icon_name("power-profile-performance-symbolic");
-        stats_icon.add_css_class("sidebar-nav-icon");
-        let stats_lbl = gtk::Label::builder()
-            .label("Лимиты и статистика")
-            .halign(gtk::Align::Start)
-            .hexpand(true)
-            .build();
-        stats_inner.append(&stats_icon);
-        stats_inner.append(&stats_lbl);
-
-        let stats_btn = gtk::Button::builder()
-            .child(&stats_inner)
-            .tooltip_text("Лимиты аккаунта, токены и кэш (Ctrl+Shift+U)")
-            .focus_on_click(false)
-            .margin_bottom(2)
-            .css_classes(["flat", "sidebar-nav-btn"])
-            .build();
-        stats_btn.connect_clicked(move |_| on_open_stats());
-
-        // "MCP и навыки" nav row (Antigravity App parity)
-        let ext_inner = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
-            .valign(gtk::Align::Center)
-            .build();
-        let ext_icon = gtk::Image::from_icon_name("agy-mcp-symbolic");
-        ext_icon.add_css_class("sidebar-nav-icon");
-        let ext_lbl = gtk::Label::builder()
-            .label("MCP и навыки")
-            .halign(gtk::Align::Start)
-            .hexpand(true)
-            .build();
-        ext_inner.append(&ext_icon);
-        ext_inner.append(&ext_lbl);
-
-        let ext_btn = gtk::Button::builder()
-            .child(&ext_inner)
-            .tooltip_text("Управление MCP-серверами, навыками (Skills) и плагинами")
-            .focus_on_click(false)
-            .margin_bottom(6)
-            .css_classes(["flat", "sidebar-nav-btn"])
-            .build();
-        ext_btn.connect_clicked(move |_| on_open_extensions());
+        sb_header.pack_end(&new_btn);
 
         // "Входящие" (Inbox / Mission Control): background sessions needing attention
         let inbox_section = gtk::Box::builder()
@@ -306,11 +282,13 @@ impl Sidebar {
 
         // Compact search entry for filtering sessions across projects
         let search_entry = gtk::SearchEntry::builder()
-            .placeholder_text("Поиск по чатам…")
-            .margin_top(2)
-            .margin_bottom(4)
+            .placeholder_text("Поиск по чатам")
+            .tooltip_text("Поиск по чатам (Ctrl+Shift+F)")
+            .hexpand(true)
+            .valign(gtk::Align::Center)
             .css_classes(["sidebar-search-entry"])
             .build();
+        sb_header.set_title_widget(Some(&search_entry));
         let search_query = Rc::new(RefCell::new(String::new()));
 
         // "Проекты" section header + Add project button
@@ -425,11 +403,8 @@ impl Sidebar {
             .margin_end(12)
             .margin_bottom(10)
             .build();
-        list_container.append(&new_btn);
-        list_container.append(&stats_btn);
-        list_container.append(&ext_btn);
+        list_container.set_margin_top(4);
         list_container.append(&inbox_section);
-        list_container.append(&search_entry);
         list_container.append(&section_row);
         list_container.append(&projects_box);
         list_container.append(&other_section);
@@ -441,50 +416,65 @@ impl Sidebar {
             .child(&list_container)
             .build();
 
-        // Quiet bottom footer: Settings + ACP version status
+        // Footer: icon shortcuts (Settings · Limits · MCP) + clickable ACP connection status
         let footer = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(6)
+            .spacing(2)
             .valign(gtk::Align::Center)
             .css_classes(["sidebar-footer"])
             .build();
 
-        let settings_inner = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(7)
-            .valign(gtk::Align::Center)
-            .build();
-        let gear_icon = gtk::Image::from_icon_name("emblem-system-symbolic");
-        gear_icon.add_css_class("sidebar-nav-icon");
-        let settings_lbl = gtk::Label::builder()
-            .label("Настройки")
-            .css_classes(["caption"])
-            .build();
-        settings_inner.append(&gear_icon);
-        settings_inner.append(&settings_lbl);
-
-        let settings_btn = gtk::Button::builder()
-            .child(&settings_inner)
-            .tooltip_text("Настройки прокси, песочницы и темы (Ctrl+,)")
-            .focus_on_click(false)
-            .css_classes(["flat", "sidebar-settings-btn"])
-            .build();
+        let make_footer_icon = |icon: &str, tooltip: &str| -> gtk::Button {
+            gtk::Button::builder()
+                .icon_name(icon)
+                .tooltip_text(tooltip)
+                .focus_on_click(false)
+                .css_classes(["flat", "sidebar-footer-icon-btn"])
+                .build()
+        };
+        let settings_btn = make_footer_icon("emblem-system-symbolic", "Настройки (Ctrl+,)");
         settings_btn.connect_clicked(move |_| on_open_preferences());
+        let stats_btn = make_footer_icon(
+            "power-profile-performance-symbolic",
+            "Лимиты аккаунта и статистика (Ctrl+Shift+U)",
+        );
+        stats_btn.connect_clicked(move |_| on_open_stats());
+        let ext_btn = make_footer_icon("agy-mcp-symbolic", "MCP-серверы, навыки и плагины");
+        ext_btn.connect_clicked(move |_| on_open_extensions());
 
         let footer_spacer = gtk::Box::builder().hexpand(true).build();
+
+        let status_inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .valign(gtk::Align::Center)
+            .build();
         let footer_spinner = adw::Spinner::new();
+        let footer_dot = gtk::Label::builder()
+            .label("●")
+            .visible(false)
+            .css_classes(["caption", "acp-status-dot"])
+            .build();
         let footer_status = gtk::Label::builder()
             .label("ACP…")
-            .halign(gtk::Align::End)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .max_width_chars(14)
             .css_classes(["dim-label", "caption"])
             .build();
+        status_inner.append(&footer_spinner);
+        status_inner.append(&footer_dot);
+        status_inner.append(&footer_status);
+        let footer_status_btn = gtk::Button::builder()
+            .child(&status_inner)
+            .focus_on_click(false)
+            .css_classes(["flat", "sidebar-status-btn"])
+            .build();
 
         footer.append(&settings_btn);
+        footer.append(&stats_btn);
+        footer.append(&ext_btn);
         footer.append(&footer_spacer);
-        footer.append(&footer_spinner);
-        footer.append(&footer_status);
+        footer.append(&footer_status_btn);
 
         let root = adw::ToolbarView::new();
         root.add_css_class("sidebar-pane");
@@ -507,7 +497,11 @@ impl Sidebar {
             other_toggle_btn: other_toggle_btn.clone(),
             other_expanded_all,
             footer_spinner,
+            footer_dot,
             footer_status,
+            footer_status_btn: footer_status_btn.clone(),
+            connection_state: Rc::new(Cell::new(ConnectionState::Connecting)),
+            on_status_clicked: Rc::new(RefCell::new(None)),
             inbox_section,
             inbox_count_label,
             inbox_list: inbox_list.clone(),
@@ -574,6 +568,15 @@ impl Sidebar {
             inbox_clear_btn.connect_clicked(move |_| {
                 if let Some(cb) = sb.on_dismiss_all_inbox.borrow().as_ref() {
                     cb();
+                }
+            });
+        }
+
+        {
+            let sb = sidebar.clone();
+            footer_status_btn.connect_clicked(move |_| {
+                if let Some(cb) = sb.on_status_clicked.borrow().as_ref() {
+                    cb(sb.connection_state.get());
                 }
             });
         }
@@ -735,10 +738,31 @@ impl Sidebar {
         *self.on_project_action.borrow_mut() = Some(Box::new(cb));
     }
 
-    pub fn set_footer_status(&self, text: &str, tooltip: Option<&str>, busy: bool) {
+    pub fn connect_status_clicked<F: Fn(ConnectionState) + 'static>(&self, cb: F) {
+        *self.on_status_clicked.borrow_mut() = Some(Box::new(cb));
+    }
+
+    /// Updates the footer ACP connection indicator (colored dot + short label + tooltip details).
+    pub fn set_connection_state(&self, state: ConnectionState, tooltip: Option<&str>) {
+        self.connection_state.set(state);
+        let busy = state == ConnectionState::Connecting;
         self.footer_spinner.set_visible(busy);
-        self.footer_status.set_label(text);
-        self.footer_status.set_tooltip_text(tooltip);
+        self.footer_dot.set_visible(!busy);
+        for cls in ["acp-status-ok", "acp-status-error", "acp-status-off"] {
+            self.footer_dot.remove_css_class(cls);
+        }
+        if let Some(cls) = state.css_class() {
+            self.footer_dot.add_css_class(cls);
+        }
+        self.footer_status.set_label(state.label());
+        let hint = state.click_hint();
+        let full_tip = match (tooltip, hint) {
+            (Some(t), Some(h)) => Some(format!("{t}\n\n{h}")),
+            (Some(t), None) => Some(t.to_string()),
+            (None, Some(h)) => Some(h.to_string()),
+            (None, None) => None,
+        };
+        self.footer_status_btn.set_tooltip_text(full_tip.as_deref());
     }
 
     pub fn set_project_git_branch(
