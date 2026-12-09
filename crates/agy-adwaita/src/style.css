@@ -720,6 +720,28 @@ list.sidebar-other-list > row {
     background-color: color-mix(in srgb, currentColor 2.5%, var(--sidebar-bg-color));
 }
 
+.preview-tab-bar {
+    border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+    background-color: color-mix(in srgb, currentColor 2%, var(--sidebar-bg-color));
+}
+
+.preview-tab-bar tab {
+    min-height: 28px;
+    padding: 2px 6px;
+}
+
+.preview-tab-menu-btn {
+    min-width: 26px;
+    min-height: 26px;
+    margin: 2px 4px;
+}
+
+.preview-tab-action-row {
+    padding: 4px 8px;
+    min-height: 28px;
+    border-radius: 6px;
+}
+
 .preview-objects-list {
     padding: 6px;
     background: transparent;

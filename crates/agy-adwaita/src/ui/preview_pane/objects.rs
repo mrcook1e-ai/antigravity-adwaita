@@ -53,7 +53,7 @@ pub(super) fn wire_objects_panel(widgets: &ObjectsPanelWidgets, pane: &PreviewPa
         if idx >= 0 {
             let maybe_item = pane_for_sel.items.borrow().get(idx as usize).cloned();
             if let Some(item) = maybe_item {
-                pane_for_sel.render_item(&item);
+                pane_for_sel.open_or_focus_tab(item);
                 pane_for_sel.activate_module(RightModuleId::Preview);
             }
         }
@@ -61,24 +61,13 @@ pub(super) fn wire_objects_panel(widgets: &ObjectsPanelWidgets, pane: &PreviewPa
 }
 
 impl PreviewPane {
-    /// Syncs the Objects list for the active chat session.
+    /// Syncs the Objects list for the active chat session and updates any already-open clean tabs.
     pub fn set_session_items(&self, session_items: &[PreviewItem]) {
         *self.items.borrow_mut() = session_items.to_vec();
         self.rebuild_objects_list();
 
-        let curr_still_present = self
-            .current_id
-            .borrow()
-            .as_deref()
-            .and_then(|id| session_items.iter().find(|it| it.id == id))
-            .cloned();
-
-        if let Some(item) = curr_still_present {
-            self.render_item(&item);
-        } else if let Some(first) = session_items.first() {
-            self.render_item(first);
-        } else {
-            self.render_empty_preview();
+        for item in session_items {
+            self.sync_open_tab_item(item);
         }
     }
 

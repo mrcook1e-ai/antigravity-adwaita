@@ -266,6 +266,15 @@ impl MainWindow {
         });
         self.window.add_action(&toggle_prev);
 
+        let close_prev_tab = gio::SimpleAction::new("close-preview-tab", None);
+        let w = self.clone();
+        close_prev_tab.connect_activate(move |_, _| {
+            if w.right_split.shows_sidebar() && w.preview_pane.can_close_active_tab() {
+                w.preview_pane.close_active_tab();
+            }
+        });
+        self.window.add_action(&close_prev_tab);
+
         let cmd_palette = gio::SimpleAction::new("command-palette", None);
         let w = self.clone();
         cmd_palette.connect_activate(move |_, _| w.open_command_palette());
@@ -288,6 +297,7 @@ impl MainWindow {
         app.set_accels_for_action("win.command-palette", &["<Primary>k"]);
         app.set_accels_for_action("win.toggle-sidebar", &["<Primary>b"]);
         app.set_accels_for_action("win.toggle-preview", &["<Primary><Shift>i"]);
+        app.set_accels_for_action("win.close-preview-tab", &["<Primary>w"]);
         app.set_accels_for_action("win.focus-search", &["<Primary><Shift>f"]);
         app.set_accels_for_action("win.focus-input", &["<Primary>l"]);
         app.set_accels_for_action("win.preferences", &["<Primary>comma"]);
@@ -678,12 +688,16 @@ impl MainWindow {
     pub(super) fn persist_window_state(&self) {
         let maximized = self.window.is_maximized();
         let (width, height) = (self.window.width(), self.window.height());
+        let right_layout = self.preview_pane.current_layout();
         let mut st = self.state.borrow_mut();
         st.config.settings.window_maximized = maximized;
         if !maximized && width >= 380 && height >= 380 {
             st.config.settings.window_width = Some(width);
             st.config.settings.window_height = Some(height);
         }
+        let preserved_width = st.config.settings.right_pane.width_fraction_x1000;
+        st.config.settings.right_pane = right_layout;
+        st.config.settings.right_pane.width_fraction_x1000 = preserved_width;
         st.config.settings.last_active_session_id = st.active_session_id.clone();
         let _ = st.config.settings.save();
     }

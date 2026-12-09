@@ -2,20 +2,23 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gtk4 as gtk;
-use gtk::gdk;
+use gtk::{gdk, gio};
 use gtk::prelude::*;
+use libadwaita as adw;
 use similar::TextDiff;
 
 use crate::state::{PreviewItem, PreviewObjectKind, RightModuleId, compact_path};
 use crate::ui::code_block::build_source_view;
 use crate::ui::markdown::{MarkdownCallbacks, MarkdownView};
 
-use super::{PreviewPane, build_empty_placeholder};
+use super::tabs::{OpenTabOutcome, format_tab_title};
+use super::{PreviewPane, TabPageSlot, build_empty_placeholder};
 
 const MAX_PREVIEW_FILE_BYTES: u64 = 512 * 1024;
 
 impl PreviewPane {
-    /// Shows `item` immediately in the Preview tab (also registers/updates it in the Objects list).
+    /// Opens `item` in a tab inside `Просмотр` (focusing existing tab if already open)
+    /// and registers/updates it in the `Объекты` list.
     pub fn show_item(&self, item: PreviewItem) {
         {
             let mut list = self.items.borrow_mut();
@@ -26,38 +29,164 @@ impl PreviewPane {
             }
         }
         self.rebuild_objects_list();
-        self.render_item(&item);
+        self.open_or_focus_tab(item);
         self.activate_module(RightModuleId::Preview);
     }
 
-    pub fn clear(&self) {
-        self.items.borrow_mut().clear();
-        *self.current_id.borrow_mut() = None;
-        self.rebuild_objects_list();
-        self.render_empty_preview();
-        self.set_agent_state(&[], &[]);
-    }
+    /// Opens a new tab for `item`, or focuses (and optionally refreshes) an existing tab.
+    pub(super) fn open_or_focus_tab(&self, item: PreviewItem) {
+        let outcome = self.tab_state.borrow_mut().open_or_focus(item.clone());
+        match outcome {
+            OpenTabOutcome::Opened { .. } => {
+                let container = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Vertical)
+                    .spacing(0)
+                    .vexpand(true)
+                    .hexpand(true)
+                    .build();
+                self.populate_tab_container(&container, &item);
 
-    pub(super) fn render_empty_preview(&self) {
-        self.clear_preview_container();
-        *self.current_id.borrow_mut() = None;
-        let empty = build_empty_placeholder(
-            "view-reveal-symbolic",
-            "Предпросмотр объекта",
-            "Нажмите на капсулу diff, блок кода, изображение или ссылку на файл в чате, чтобы открыть полный просмотр.",
-        );
-        self.preview_container.append(&empty);
-    }
+                let page = self.tab_view.append(&container);
+                apply_page_metadata(&page, &item, false);
 
-    fn clear_preview_container(&self) {
-        while let Some(child) = self.preview_container.first_child() {
-            self.preview_container.remove(&child);
+                self.tab_pages.borrow_mut().insert(
+                    item.id.clone(),
+                    TabPageSlot {
+                        page: page.clone(),
+                        container,
+                    },
+                );
+                self.tab_view.set_selected_page(&page);
+                self.sync_tab_chrome();
+            }
+            OpenTabOutcome::FocusedAndUpdated { .. } => {
+                let slot = self.tab_pages.borrow().get(&item.id).cloned();
+                if let Some(slot) = slot {
+                    self.populate_tab_container(&slot.container, &item);
+                    let dirty = self
+                        .tab_state
+                        .borrow()
+                        .get(&item.id)
+                        .is_some_and(|e| e.dirty);
+                    apply_page_metadata(&slot.page, &item, dirty);
+                    self.tab_view.set_selected_page(&slot.page);
+                }
+            }
+            OpenTabOutcome::FocusedUnchanged { .. } => {
+                let (slot, should_reload) = {
+                    let dirty = self
+                        .tab_state
+                        .borrow()
+                        .get(&item.id)
+                        .is_some_and(|e| e.dirty);
+                    let slot = self.tab_pages.borrow().get(&item.id).cloned();
+                    (slot, !dirty && is_disk_backed(&item.kind))
+                };
+                if let Some(slot) = slot {
+                    if should_reload {
+                        self.populate_tab_container(&slot.container, &item);
+                    }
+                    self.tab_view.set_selected_page(&slot.page);
+                }
+            }
         }
     }
 
-    pub(super) fn render_item(&self, item: &PreviewItem) {
-        self.clear_preview_container();
-        *self.current_id.borrow_mut() = Some(item.id.clone());
+    /// Refreshes an already-open clean tab if background session objects updated its content.
+    pub(super) fn sync_open_tab_item(&self, item: &PreviewItem) {
+        if self.tab_state.borrow_mut().sync_existing_item(item).is_some() {
+            let slot = self.tab_pages.borrow().get(&item.id).cloned();
+            if let Some(slot) = slot {
+                self.populate_tab_container(&slot.container, item);
+                apply_page_metadata(&slot.page, item, false);
+            }
+        }
+    }
+
+    pub fn has_open_tabs(&self) -> bool {
+        !self.tab_state.borrow().is_empty()
+    }
+
+    /// Returns `true` when `Просмотр` is currently visible in the layout and has an open tab.
+    pub fn can_close_active_tab(&self) -> bool {
+        if !self.has_open_tabs() {
+            return false;
+        }
+        let lay = self.layout.borrow();
+        if lay.stacked_mode {
+            !lay.hidden_modules.contains(&RightModuleId::Preview)
+                && !lay.collapsed_modules.contains(&RightModuleId::Preview)
+        } else {
+            self.active_module.get() == RightModuleId::Preview
+        }
+    }
+
+    pub fn close_active_tab(&self) -> bool {
+        if let Some(page) = self.tab_view.selected_page() {
+            self.tab_view.close_page(&page);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn close_tab_by_id(&self, id: &str) {
+        let page = self.tab_pages.borrow().get(id).map(|s| s.page.clone());
+        if let Some(page) = page {
+            self.tab_view.close_page(&page);
+        }
+    }
+
+    pub(super) fn close_other_tabs(&self, keep_id: &str) {
+        let pages: Vec<adw::TabPage> = {
+            let ids = self.tab_state.borrow().other_tab_ids(keep_id);
+            let map = self.tab_pages.borrow();
+            ids.into_iter()
+                .filter_map(|id| map.get(&id).map(|slot| slot.page.clone()))
+                .collect()
+        };
+        for page in pages {
+            self.tab_view.close_page(&page);
+        }
+    }
+
+    pub(super) fn close_all_tabs(&self) {
+        let pages: Vec<adw::TabPage> = {
+            let ids = self.tab_state.borrow().all_tab_ids();
+            let map = self.tab_pages.borrow();
+            ids.into_iter()
+                .filter_map(|id| map.get(&id).map(|slot| slot.page.clone()))
+                .collect()
+        };
+        for page in pages {
+            self.tab_view.close_page(&page);
+        }
+    }
+
+    pub(super) fn sync_tab_chrome(&self) {
+        let count = self.tab_state.borrow().len();
+        self.preview_stack
+            .set_visible_child_name(if count > 0 { "tabs" } else { "empty" });
+        self.set_module_badge(RightModuleId::Preview, (count > 0).then_some(count));
+        self.tab_menu_close_others_btn.set_sensitive(count > 1);
+        self.ctx_close_others_action.set_enabled(count > 1);
+    }
+
+    /// Clears session-scoped panels (`Объекты`, `Агент`) while keeping open `Просмотр` tabs.
+    pub fn clear_session_data(&self) {
+        self.items.borrow_mut().clear();
+        self.rebuild_objects_list();
+        self.set_agent_state(&[], &[]);
+    }
+
+    fn clear_container(container: &gtk::Box) {
+        while let Some(child) = container.first_child() {
+            container.remove(&child);
+        }
+    }
+
+    pub(super) fn populate_tab_container(&self, container: &gtk::Box, item: &PreviewItem) {
+        Self::clear_container(container);
 
         // Object meta bar (icon + title + path + Copy / Open external)
         let meta_bar = gtk::Box::builder()
@@ -128,7 +257,7 @@ impl PreviewPane {
             meta_bar.append(&open_btn);
         }
 
-        self.preview_container.append(&meta_bar);
+        container.append(&meta_bar);
 
         // Main scrollable content
         match &item.kind {
@@ -140,7 +269,7 @@ impl PreviewPane {
                 ..
             } => {
                 let body = build_full_diff_view(old_text, new_text, *added, *removed);
-                self.preview_container.append(&body);
+                container.append(&body);
             }
             PreviewObjectKind::RawDiff { diff_text, .. } => {
                 let (view, _buf) = build_source_view("diff", diff_text, true);
@@ -151,7 +280,7 @@ impl PreviewPane {
                     .hexpand(true)
                     .child(&view)
                     .build();
-                self.preview_container.append(&scroller);
+                container.append(&scroller);
             }
             PreviewObjectKind::Code { lang, code } => {
                 let (view, _buf) = build_source_view(lang, code, true);
@@ -162,7 +291,7 @@ impl PreviewPane {
                     .hexpand(true)
                     .child(&view)
                     .build();
-                self.preview_container.append(&scroller);
+                container.append(&scroller);
             }
             PreviewObjectKind::CommandOutput {
                 command,
@@ -217,28 +346,28 @@ impl PreviewPane {
                     .child(&tv)
                     .build();
                 col.append(&scroller);
-                self.preview_container.append(&col);
+                container.append(&col);
             }
             PreviewObjectKind::Image { path } => {
-                self.append_image_view(path);
+                self.append_image_view(container, path);
             }
             PreviewObjectKind::File { path } => {
-                self.append_file_view(path);
+                self.append_file_view(container, path);
             }
             PreviewObjectKind::MarkdownText { markdown } => {
-                self.append_markdown_view(markdown, None);
+                self.append_markdown_view(container, markdown, None);
             }
         }
     }
 
-    fn append_image_view(&self, path: &Path) {
+    fn append_image_view(&self, container: &gtk::Box, path: &Path) {
         if !path.is_file() {
             let empty = build_empty_placeholder(
                 "image-missing-symbolic",
                 "Файл не найден",
                 &compact_path(path),
             );
-            self.preview_container.append(&empty);
+            container.append(&empty);
             return;
         }
         let pic = gtk::Picture::for_filename(path);
@@ -257,17 +386,17 @@ impl PreviewPane {
             .hexpand(true)
             .build();
         wrap.append(&pic);
-        self.preview_container.append(&wrap);
+        container.append(&wrap);
     }
 
-    fn append_file_view(&self, path: &Path) {
+    fn append_file_view(&self, container: &gtk::Box, path: &Path) {
         if !path.is_file() {
             let empty = build_empty_placeholder(
                 "dialog-warning-symbolic",
                 "Файл недоступен",
                 &format!("Не найден на диске: {}", compact_path(path)),
             );
-            self.preview_container.append(&empty);
+            container.append(&empty);
             return;
         }
 
@@ -281,7 +410,7 @@ impl PreviewPane {
             ext.as_str(),
             "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp"
         ) {
-            self.append_image_view(path);
+            self.append_image_view(container, path);
             return;
         }
 
@@ -295,7 +424,7 @@ impl PreviewPane {
                     meta_size as f64 / 1024.0
                 ),
             );
-            self.preview_container.append(&empty);
+            container.append(&empty);
             return;
         }
 
@@ -305,7 +434,7 @@ impl PreviewPane {
                 "Ошибка чтения файла",
                 &compact_path(path),
             );
-            self.preview_container.append(&empty);
+            container.append(&empty);
             return;
         };
 
@@ -315,13 +444,13 @@ impl PreviewPane {
                 "Бинарный файл",
                 "Используйте кнопку «Открыть» в шапке панели для запуска в системном приложении.",
             );
-            self.preview_container.append(&empty);
+            container.append(&empty);
             return;
         }
 
         let content = String::from_utf8_lossy(&bytes).into_owned();
         if ext == "md" || ext == "markdown" {
-            self.append_markdown_view(&content, path.parent().map(Path::to_path_buf));
+            self.append_markdown_view(container, &content, path.parent().map(Path::to_path_buf));
         } else {
             let lang_hint = if ext.is_empty() {
                 path.file_name()
@@ -338,11 +467,11 @@ impl PreviewPane {
                 .hexpand(true)
                 .child(&view)
                 .build();
-            self.preview_container.append(&scroller);
+            container.append(&scroller);
         }
     }
 
-    fn append_markdown_view(&self, markdown: &str, cwd: Option<PathBuf>) {
+    fn append_markdown_view(&self, container: &gtk::Box, markdown: &str, cwd: Option<PathBuf>) {
         let callbacks = MarkdownCallbacks {
             on_toast: Rc::clone(&self.on_toast),
             on_open_uri: Rc::clone(&self.on_open_uri),
@@ -370,8 +499,22 @@ impl PreviewPane {
             .hexpand(true)
             .child(&pad)
             .build();
-        self.preview_container.append(&scroller);
+        container.append(&scroller);
     }
+}
+
+fn apply_page_metadata(page: &adw::TabPage, item: &PreviewItem, dirty: bool) {
+    page.set_title(&format_tab_title(&item.title, dirty));
+    page.set_tooltip(item.subtitle.as_deref().unwrap_or(&item.title));
+    let icon = gio::ThemedIcon::new(item.icon_name);
+    page.set_icon(Some(&icon));
+}
+
+fn is_disk_backed(kind: &PreviewObjectKind) -> bool {
+    matches!(
+        kind,
+        PreviewObjectKind::File { .. } | PreviewObjectKind::Image { .. }
+    )
 }
 
 fn build_full_diff_view(

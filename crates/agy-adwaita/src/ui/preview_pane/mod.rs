@@ -1,6 +1,7 @@
 mod agent_panel;
 mod git_panel;
 mod objects;
+mod tabs;
 mod terminal;
 mod viewer;
 
@@ -8,16 +9,24 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk4 as gtk;
-use gtk::gdk;
-use gtk::glib;
+use gtk::{gdk, gio, glib};
 use gtk::prelude::*;
 use libadwaita as adw;
 
 use crate::state::{
     GitFileChange, PreviewItem, RightModuleId, RightPaneLayout, SubagentItem,
 };
+
+use self::tabs::PreviewTabState;
+
+#[derive(Clone)]
+pub(super) struct TabPageSlot {
+    pub page: adw::TabPage,
+    pub container: gtk::Box,
+}
 
 #[derive(Clone)]
 struct ModulePanel {
@@ -47,10 +56,17 @@ pub struct PreviewPane {
     mode_btn: gtk::Button,
     modules_menu_box: gtk::Box,
     modules: Rc<RefCell<HashMap<RightModuleId, ModulePanel>>>,
-    layout: Rc<RefCell<RightPaneLayout>>,
-    active_module: Rc<Cell<RightModuleId>>,
+    pub(super) layout: Rc<RefCell<RightPaneLayout>>,
+    pub(super) active_module: Rc<Cell<RightModuleId>>,
     suppress_layout_events: Rc<Cell<bool>>,
-    pub(super) preview_container: gtk::Box,
+    paned_save_timer: Rc<RefCell<Option<glib::SourceId>>>,
+    pub(super) preview_stack: gtk::Stack,
+    pub(super) tab_view: adw::TabView,
+    pub(super) tab_state: Rc<RefCell<PreviewTabState>>,
+    pub(super) tab_pages: Rc<RefCell<HashMap<String, TabPageSlot>>>,
+    context_menu_tab_id: Rc<RefCell<Option<String>>>,
+    pub(super) tab_menu_close_others_btn: gtk::Button,
+    pub(super) ctx_close_others_action: gio::SimpleAction,
     pub(super) objects_list: gtk::ListBox,
     pub(super) objects_empty: gtk::Box,
     pub(super) git_branch_label: gtk::Label,
@@ -73,7 +89,6 @@ pub struct PreviewPane {
     pub(super) term_last_output: Rc<RefCell<Option<(String, String)>>>,
     pub(super) term_attach_btn: gtk::Button,
     pub(super) items: Rc<RefCell<Vec<PreviewItem>>>,
-    pub(super) current_id: Rc<RefCell<Option<String>>>,
     pub(super) code_line_numbers: Rc<Cell<bool>>,
     pub(super) on_toast: Rc<dyn Fn(&str)>,
     pub(super) on_open_file: Rc<dyn Fn(PathBuf)>,
@@ -197,12 +212,7 @@ impl PreviewPane {
         header.pack_end(&mode_btn);
 
         // Module bodies
-        let preview_container = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(0)
-            .vexpand(true)
-            .hexpand(true)
-            .build();
+        let preview_widgets = build_preview_tabs_panel();
         let objects_widgets = objects::build_objects_panel();
         let git_widgets = git_panel::build_git_panel();
         let agent_widgets = agent_panel::build_agent_panel();
@@ -214,7 +224,7 @@ impl PreviewPane {
             RightModuleId::Preview,
             build_module_panel(
                 RightModuleId::Preview,
-                preview_container.clone().upcast(),
+                preview_widgets.stack.clone().upcast(),
                 tab_preview_btn,
                 badge_preview,
             ),
@@ -323,7 +333,14 @@ impl PreviewPane {
             layout: Rc::new(RefCell::new(RightPaneLayout::default())),
             active_module: Rc::new(Cell::new(RightModuleId::Preview)),
             suppress_layout_events: Rc::new(Cell::new(false)),
-            preview_container,
+            paned_save_timer: Rc::new(RefCell::new(None)),
+            preview_stack: preview_widgets.stack.clone(),
+            tab_view: preview_widgets.tab_view.clone(),
+            tab_state: Rc::new(RefCell::new(PreviewTabState::new())),
+            tab_pages: Rc::new(RefCell::new(HashMap::new())),
+            context_menu_tab_id: Rc::new(RefCell::new(None)),
+            tab_menu_close_others_btn: preview_widgets.menu_close_others_btn.clone(),
+            ctx_close_others_action: preview_widgets.ctx_close_others_action.clone(),
             objects_list: objects_widgets.list.clone(),
             objects_empty: objects_widgets.empty.clone(),
             git_branch_label: git_widgets.branch_label.clone(),
@@ -346,7 +363,6 @@ impl PreviewPane {
             term_last_output: Rc::clone(&term_last_output),
             term_attach_btn: term_widgets.attach_btn.clone(),
             items: Rc::new(RefCell::new(Vec::new())),
-            current_id: Rc::new(RefCell::new(None)),
             code_line_numbers,
             on_toast: Rc::clone(&on_toast_rc),
             on_open_file: Rc::new(on_open_file),
@@ -365,6 +381,7 @@ impl PreviewPane {
 
         wire_resize_handle(&resize_handle, &on_resize_drag);
         pane.wire_shell_controls(&mode_btn);
+        pane.wire_preview_tabs(&preview_widgets);
 
         terminal::wire_terminal_panel(
             &term_widgets,
@@ -388,9 +405,124 @@ impl PreviewPane {
         );
         objects::wire_objects_panel(&objects_widgets, &pane);
 
-        pane.render_empty_preview();
+        pane.sync_tab_chrome();
         pane.rebuild_layout(false);
         pane
+    }
+
+    fn wire_preview_tabs(&self, widgets: &PreviewTabsWidgets) {
+        // Sync active tab selection into pure state
+        {
+            let p = self.clone();
+            self.tab_view.connect_selected_page_notify(move |tv| {
+                if let Some(page) = tv.selected_page()
+                    && let Some(id) = find_tab_id_for_page(&p.tab_pages, &page)
+                {
+                    p.tab_state.borrow_mut().select_id(&id);
+                }
+            });
+        }
+
+        // Sync drag-and-drop tab reordering into pure state
+        {
+            let p = self.clone();
+            self.tab_view.connect_page_reordered(move |_tv, page, pos| {
+                if let Some(id) = find_tab_id_for_page(&p.tab_pages, page) {
+                    p.tab_state.borrow_mut().reorder(&id, pos as usize);
+                }
+            });
+        }
+
+        // Track which tab was right-clicked for the context menu
+        {
+            let p = self.clone();
+            self.tab_view.connect_setup_menu(move |_tv, maybe_page| {
+                if let Some(page) = maybe_page
+                    && let Some(id) = find_tab_id_for_page(&p.tab_pages, page)
+                {
+                    *p.context_menu_tab_id.borrow_mut() = Some(id);
+                    let count = p.tab_state.borrow().len();
+                    p.ctx_close_others_action.set_enabled(count > 1);
+                }
+            });
+        }
+
+        // Handle tab close requests (middle-click, tab × button, Ctrl+W, Close Others/All)
+        {
+            let p = self.clone();
+            self.tab_view.connect_close_page(move |tv, page| {
+                if let Some(id) = find_tab_id_for_page(&p.tab_pages, page) {
+                    p.tab_pages.borrow_mut().remove(&id);
+                    p.tab_state.borrow_mut().close_id(&id);
+                }
+                tv.close_page_finish(page, true);
+                p.sync_tab_chrome();
+                glib::Propagation::Stop
+            });
+        }
+
+        // Context menu actions (on right-clicked tab)
+        {
+            let p = self.clone();
+            widgets.ctx_close_action.connect_activate(move |_, _| {
+                let target_id = p
+                    .context_menu_tab_id
+                    .borrow()
+                    .clone()
+                    .or_else(|| p.tab_state.borrow().active_id().map(str::to_string));
+                if let Some(id) = target_id {
+                    p.close_tab_by_id(&id);
+                }
+            });
+        }
+        {
+            let p = self.clone();
+            widgets.ctx_close_others_action.connect_activate(move |_, _| {
+                let target_id = p
+                    .context_menu_tab_id
+                    .borrow()
+                    .clone()
+                    .or_else(|| p.tab_state.borrow().active_id().map(str::to_string));
+                if let Some(id) = target_id {
+                    p.close_other_tabs(&id);
+                }
+            });
+        }
+        {
+            let p = self.clone();
+            widgets.ctx_close_all_action.connect_activate(move |_, _| {
+                p.close_all_tabs();
+            });
+        }
+
+        // End-action tab menu popover buttons (acting on active tab)
+        {
+            let p = self.clone();
+            let pop = widgets.menu_popover.clone();
+            widgets.menu_close_active_btn.connect_clicked(move |_| {
+                pop.popdown();
+                p.close_active_tab();
+            });
+        }
+        {
+            let p = self.clone();
+            let pop = widgets.menu_popover.clone();
+            widgets.menu_close_others_btn.connect_clicked(move |_| {
+                pop.popdown();
+                let active_id = p.tab_state.borrow().active_id().map(str::to_string);
+                if let Some(id) = active_id {
+                    p.close_other_tabs(&id);
+                }
+            });
+        }
+        {
+            let p = self.clone();
+            let pop = widgets.menu_popover.clone();
+            widgets.menu_close_all_btn.connect_clicked(move |_| {
+                pop.popdown();
+                p.close_all_tabs();
+            });
+        }
     }
 
     fn wire_shell_controls(&self, mode_btn: &gtk::Button) {
@@ -463,6 +595,29 @@ impl PreviewPane {
     pub fn set_layout(&self, layout: RightPaneLayout) {
         *self.layout.borrow_mut() = layout.normalized();
         self.rebuild_layout(false);
+    }
+
+    pub fn current_layout(&self) -> RightPaneLayout {
+        self.layout.borrow().normalized()
+    }
+
+    fn record_paned_position(&self, id: RightModuleId, pos: i32) {
+        let changed = self.layout.borrow_mut().set_paned_position(id, pos);
+        if !changed {
+            return;
+        }
+        if let Some(src) = self.paned_save_timer.borrow_mut().take() {
+            src.remove();
+        }
+        let p = self.clone();
+        let src = glib::timeout_add_local_once(Duration::from_millis(280), move || {
+            *p.paned_save_timer.borrow_mut() = None;
+            let lay = p.layout.borrow().normalized();
+            if let Some(cb) = p.on_layout_changed.borrow().as_ref() {
+                cb(lay);
+            }
+        });
+        *self.paned_save_timer.borrow_mut() = Some(src);
     }
 
     pub fn connect_layout_changed<F: Fn(RightPaneLayout) + 'static>(&self, cb: F) {
@@ -683,7 +838,7 @@ impl PreviewPane {
 
         if lay.stacked_mode {
             let mods = self.modules.borrow();
-            let mut entries: Vec<(gtk::Widget, bool)> = Vec::new();
+            let mut entries: Vec<(RightModuleId, gtk::Widget, bool)> = Vec::new();
             let vis_len = visible_ids.len();
             for (idx, id) in visible_ids.iter().enumerate() {
                 let Some(panel) = mods.get(id) else {
@@ -701,11 +856,11 @@ impl PreviewPane {
                 panel.up_btn.set_sensitive(idx > 0);
                 panel.down_btn.set_sensitive(idx + 1 < vis_len);
                 panel.focus_btn.set_visible(true);
-                entries.push((panel.frame.clone().upcast(), collapsed));
+                entries.push((*id, panel.frame.clone().upcast(), collapsed));
             }
             drop(mods);
 
-            if let Some(root_widget) = build_paned_stack(entries) {
+            if let Some(root_widget) = self.build_paned_stack(&lay, entries) {
                 self.modules_host.append(&root_widget);
             }
         } else {
@@ -720,10 +875,13 @@ impl PreviewPane {
 
         self.rebuild_modules_menu();
 
-        if emit_change
-            && let Some(cb) = self.on_layout_changed.borrow().as_ref()
-        {
-            cb(lay);
+        if emit_change {
+            if let Some(src) = self.paned_save_timer.borrow_mut().take() {
+                src.remove();
+            }
+            if let Some(cb) = self.on_layout_changed.borrow().as_ref() {
+                cb(lay);
+            }
         }
     }
 
@@ -1000,25 +1158,238 @@ pub(super) fn build_empty_placeholder(icon_name: &str, title: &str, description:
     box_el
 }
 
-fn build_paned_stack(entries: Vec<(gtk::Widget, bool)>) -> Option<gtk::Widget> {
-    let mut iter = entries.into_iter().rev();
-    let (mut acc_widget, mut acc_collapsed) = iter.next()?;
-    for (top_widget, top_collapsed) in iter {
-        let both_collapsed = top_collapsed && acc_collapsed;
-        let paned = gtk::Paned::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .wide_handle(true)
-            .start_child(&top_widget)
-            .end_child(&acc_widget)
-            .resize_start_child(!top_collapsed)
-            .resize_end_child(!acc_collapsed)
-            .shrink_start_child(false)
-            .shrink_end_child(false)
-            .vexpand(!both_collapsed)
-            .build();
-        paned.add_css_class("vscode-paned");
-        acc_widget = paned.upcast();
-        acc_collapsed = both_collapsed;
+impl PreviewPane {
+    fn build_paned_stack(
+        &self,
+        lay: &RightPaneLayout,
+        entries: Vec<(RightModuleId, gtk::Widget, bool)>,
+    ) -> Option<gtk::Widget> {
+        if entries.is_empty() {
+            return None;
+        }
+        let meta: Vec<(RightModuleId, bool)> = entries
+            .iter()
+            .map(|(id, _, collapsed)| (*id, *collapsed))
+            .collect();
+        let active_keys = RightPaneLayout::active_paned_splitter_keys(&meta);
+
+        let mut iter = entries.into_iter().rev();
+        let (_last_id, mut acc_widget, mut acc_collapsed) = iter.next()?;
+        for (idx_from_bottom, (_top_id, top_widget, top_collapsed)) in iter.enumerate() {
+            let splitter_idx = active_keys.len() - 1 - idx_from_bottom;
+            let both_collapsed = top_collapsed && acc_collapsed;
+            let paned = gtk::Paned::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .wide_handle(true)
+                .start_child(&top_widget)
+                .end_child(&acc_widget)
+                .resize_start_child(!top_collapsed)
+                .resize_end_child(!acc_collapsed)
+                .shrink_start_child(false)
+                .shrink_end_child(false)
+                .vexpand(!both_collapsed)
+                .build();
+            paned.add_css_class("vscode-paned");
+
+            if let Some(key_id) = active_keys[splitter_idx] {
+                if let Some(saved_pos) = lay.paned_position(key_id) {
+                    paned.set_position(saved_pos);
+                }
+
+                let settled = Rc::new(Cell::new(false));
+                {
+                    let p_map = self.clone();
+                    let settled_map = Rc::clone(&settled);
+                    paned.connect_map(move |w| {
+                        settled_map.set(false);
+                        if let Some(saved) = p_map.layout.borrow().paned_position(key_id) {
+                            w.set_position(saved);
+                        }
+                        let weak = w.downgrade();
+                        let settled_tick = Rc::clone(&settled_map);
+                        glib::timeout_add_local_once(Duration::from_millis(160), move || {
+                            if let Some(w_alive) = weak.upgrade()
+                                && w_alive.is_mapped()
+                            {
+                                settled_tick.set(true);
+                            }
+                        });
+                    });
+                }
+                {
+                    let settled_unmap = Rc::clone(&settled);
+                    paned.connect_unmap(move |_| {
+                        settled_unmap.set(false);
+                    });
+                }
+                {
+                    let p_pos = self.clone();
+                    let settled_pos = Rc::clone(&settled);
+                    paned.connect_position_notify(move |w| {
+                        if !settled_pos.get()
+                            || p_pos.suppress_layout_events.get()
+                            || !w.is_mapped()
+                            || w.height() < 120
+                        {
+                            return;
+                        }
+                        let pos = w.position();
+                        if pos >= 40 {
+                            p_pos.record_paned_position(key_id, pos);
+                        }
+                    });
+                }
+            }
+
+            acc_widget = paned.upcast();
+            acc_collapsed = both_collapsed;
+        }
+        Some(acc_widget)
     }
-    Some(acc_widget)
+}
+
+struct PreviewTabsWidgets {
+    stack: gtk::Stack,
+    tab_view: adw::TabView,
+    menu_popover: gtk::Popover,
+    menu_close_active_btn: gtk::Button,
+    menu_close_others_btn: gtk::Button,
+    menu_close_all_btn: gtk::Button,
+    ctx_close_action: gio::SimpleAction,
+    ctx_close_others_action: gio::SimpleAction,
+    ctx_close_all_action: gio::SimpleAction,
+}
+
+fn build_preview_tabs_panel() -> PreviewTabsWidgets {
+    let empty = build_empty_placeholder(
+        "view-reveal-symbolic",
+        "Предпросмотр объекта",
+        "Нажмите на капсулу diff, блок кода, изображение или ссылку на файл в чате, чтобы открыть во вкладке.",
+    );
+
+    let tab_view = adw::TabView::new();
+    tab_view.set_vexpand(true);
+    tab_view.set_hexpand(true);
+
+    // Right-click context menu on tabs
+    let ctx_menu = gio::Menu::new();
+    ctx_menu.append(Some("Закрыть вкладку"), Some("preview-tab.ctx-close"));
+    ctx_menu.append(Some("Закрыть другие"), Some("preview-tab.ctx-close-others"));
+    ctx_menu.append(Some("Закрыть все"), Some("preview-tab.ctx-close-all"));
+    tab_view.set_menu_model(Some(&ctx_menu));
+
+    let ctx_group = gio::SimpleActionGroup::new();
+    let ctx_close_action = gio::SimpleAction::new("ctx-close", None);
+    let ctx_close_others_action = gio::SimpleAction::new("ctx-close-others", None);
+    let ctx_close_all_action = gio::SimpleAction::new("ctx-close-all", None);
+    ctx_close_others_action.set_enabled(false);
+    ctx_group.add_action(&ctx_close_action);
+    ctx_group.add_action(&ctx_close_others_action);
+    ctx_group.add_action(&ctx_close_all_action);
+
+    // End-action popover menu on the TabBar
+    let menu_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .margin_top(4)
+        .margin_bottom(4)
+        .margin_start(4)
+        .margin_end(4)
+        .build();
+
+    let make_menu_btn = |icon: &str, label: &str| -> gtk::Button {
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .valign(gtk::Align::Center)
+            .build();
+        let ic = gtk::Image::from_icon_name(icon);
+        ic.add_css_class("sidebar-nav-icon");
+        let lbl = gtk::Label::builder()
+            .label(label)
+            .halign(gtk::Align::Start)
+            .hexpand(true)
+            .css_classes(["caption"])
+            .build();
+        row.append(&ic);
+        row.append(&lbl);
+        gtk::Button::builder()
+            .child(&row)
+            .focus_on_click(false)
+            .css_classes(["flat", "preview-tab-action-row"])
+            .build()
+    };
+
+    let menu_close_active_btn = make_menu_btn("window-close-symbolic", "Закрыть вкладку (Ctrl+W)");
+    let menu_close_others_btn = make_menu_btn("edit-clear-symbolic", "Закрыть другие");
+    let menu_close_all_btn = make_menu_btn("edit-clear-all-symbolic", "Закрыть все");
+    menu_close_others_btn.set_sensitive(false);
+
+    menu_box.append(&menu_close_active_btn);
+    menu_box.append(&menu_close_others_btn);
+    menu_box.append(&menu_close_all_btn);
+
+    let menu_popover = gtk::Popover::builder()
+        .has_arrow(false)
+        .position(gtk::PositionType::Bottom)
+        .css_classes(["composer-ac-popover"])
+        .child(&menu_box)
+        .build();
+
+    let menu_btn = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .popover(&menu_popover)
+        .tooltip_text("Действия со вкладками")
+        .focus_on_click(false)
+        .css_classes(["flat", "circular", "preview-tab-menu-btn"])
+        .build();
+
+    let tab_bar = adw::TabBar::builder()
+        .view(&tab_view)
+        .autohide(false)
+        .expand_tabs(false)
+        .css_classes(["inline", "preview-tab-bar"])
+        .build();
+    tab_bar.set_end_action_widget(Some(&menu_btn));
+
+    let tabs_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(0)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+    tabs_box.insert_action_group("preview-tab", Some(&ctx_group));
+    tabs_box.append(&tab_bar);
+    tabs_box.append(&tab_view);
+
+    let stack = gtk::Stack::builder()
+        .transition_type(gtk::StackTransitionType::None)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+    stack.add_named(&empty, Some("empty"));
+    stack.add_named(&tabs_box, Some("tabs"));
+    stack.set_visible_child_name("empty");
+
+    PreviewTabsWidgets {
+        stack,
+        tab_view,
+        menu_popover,
+        menu_close_active_btn,
+        menu_close_others_btn,
+        menu_close_all_btn,
+        ctx_close_action,
+        ctx_close_others_action,
+        ctx_close_all_action,
+    }
+}
+
+fn find_tab_id_for_page(
+    tab_pages: &Rc<RefCell<HashMap<String, TabPageSlot>>>,
+    target: &adw::TabPage,
+) -> Option<String> {
+    tab_pages
+        .borrow()
+        .iter()
+        .find_map(|(id, slot)| (slot.page == *target).then(|| id.clone()))
 }

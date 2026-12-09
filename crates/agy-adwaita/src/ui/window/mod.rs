@@ -1109,11 +1109,12 @@ impl MainWindow {
                     let st = self.state.borrow();
                     st.git_info_by_cwd.contains_key(&st.cwd)
                 };
-                self.preview_toggle_btn.set_visible(has_git);
-                if !has_git {
+                let keep_visible = has_git || self.preview_pane.has_open_tabs();
+                self.preview_toggle_btn.set_visible(keep_visible);
+                if !keep_visible {
                     self.right_split.set_show_sidebar(false);
                 }
-                self.preview_pane.clear();
+                self.preview_pane.clear_session_data();
             }
         }
     }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use agy_acp::{ProxyConfig, SessionConfigOption, SessionModesState, TokenUsage};
@@ -206,7 +206,7 @@ impl AcpProfileKind {
 }
 
 /// Modular sections available inside the VS Code-style right auxiliary sidebar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RightModuleId {
     Preview,
@@ -259,6 +259,9 @@ pub struct RightPaneLayout {
     pub collapsed_modules: Vec<RightModuleId>,
     #[serde(default = "default_width_fraction")]
     pub width_fraction_x1000: u16,
+    /// Saved vertical `gtk::Paned` positions (pixels) keyed by the top module above each splitter.
+    #[serde(default)]
+    pub paned_positions: BTreeMap<RightModuleId, i32>,
 }
 
 fn default_module_order() -> Vec<RightModuleId> {
@@ -281,12 +284,16 @@ impl Default for RightPaneLayout {
             hidden_modules: Vec::new(),
             collapsed_modules: default_collapsed_modules(),
             width_fraction_x1000: default_width_fraction(),
+            paned_positions: BTreeMap::new(),
         }
     }
 }
 
 impl RightPaneLayout {
-    /// Ensures `module_order` contains every module exactly once.
+    pub const PANED_MIN_POSITION: i32 = 80;
+    pub const PANED_MAX_POSITION: i32 = 2400;
+
+    /// Ensures `module_order` contains every module exactly once and clamps persisted geometry.
     pub fn normalized(&self) -> Self {
         let mut order = Vec::with_capacity(RightModuleId::ALL.len());
         for m in &self.module_order {
@@ -299,13 +306,69 @@ impl RightPaneLayout {
                 order.push(m);
             }
         }
+        let paned_positions = self
+            .paned_positions
+            .iter()
+            .filter_map(|(&id, &pos)| {
+                (pos > 0).then_some((
+                    id,
+                    pos.clamp(Self::PANED_MIN_POSITION, Self::PANED_MAX_POSITION),
+                ))
+            })
+            .collect();
         Self {
             stacked_mode: self.stacked_mode,
             module_order: order,
             hidden_modules: self.hidden_modules.clone(),
             collapsed_modules: self.collapsed_modules.clone(),
             width_fraction_x1000: self.width_fraction_x1000.clamp(200, 720),
+            paned_positions,
         }
+    }
+
+    pub fn paned_position(&self, id: RightModuleId) -> Option<i32> {
+        self.paned_positions
+            .get(&id)
+            .copied()
+            .filter(|&pos| pos > 0)
+            .map(|pos| pos.clamp(Self::PANED_MIN_POSITION, Self::PANED_MAX_POSITION))
+    }
+
+    /// Updates a splitter position in pixels; returns `true` if the clamped value changed.
+    pub fn set_paned_position(&mut self, id: RightModuleId, pos: i32) -> bool {
+        if pos <= 0 {
+            return false;
+        }
+        let clamped = pos.clamp(Self::PANED_MIN_POSITION, Self::PANED_MAX_POSITION);
+        match self.paned_positions.get(&id).copied() {
+            Some(prev) if prev == clamped => false,
+            _ => {
+                self.paned_positions.insert(id, clamped);
+                true
+            }
+        }
+    }
+
+    /// For each splitter between `entries[i]` and `entries[i+1..]` (in top-to-bottom order),
+    /// returns `Some(entries[i].0)` iff the splitter separates two expanded regions (top is
+    /// expanded AND at least one module below is expanded), otherwise `None`.
+    pub fn active_paned_splitter_keys(
+        entries: &[(RightModuleId, bool)],
+    ) -> Vec<Option<RightModuleId>> {
+        if entries.len() < 2 {
+            return Vec::new();
+        }
+        let mut keys = Vec::with_capacity(entries.len() - 1);
+        for i in 0..entries.len() - 1 {
+            let (top_id, top_collapsed) = entries[i];
+            let has_expanded_below = entries[i + 1..].iter().any(|&(_, collapsed)| !collapsed);
+            if !top_collapsed && has_expanded_below {
+                keys.push(Some(top_id));
+            } else {
+                keys.push(None);
+            }
+        }
+        keys
     }
 }
 
@@ -2090,7 +2153,7 @@ impl GitRepoInfo {
 }
 
 /// Typed inspectable object opened in the right-hand Preview Pane or listed under «Объекты».
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreviewObjectKind {
     Diff {
         path: String,
@@ -2124,7 +2187,7 @@ pub enum PreviewObjectKind {
 }
 
 /// Entry registered in a session's object list and displayed inside `PreviewPane`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreviewItem {
     pub id: String,
     pub title: String,
@@ -2405,7 +2468,14 @@ mod tests {
 
     #[test]
     fn right_pane_layout_normalizes_and_deserializes() {
+        use std::collections::BTreeMap;
         use super::{RightModuleId, RightPaneLayout};
+
+        let mut raw_paned = BTreeMap::new();
+        raw_paned.insert(RightModuleId::Preview, 340);
+        raw_paned.insert(RightModuleId::Git, 20);
+        raw_paned.insert(RightModuleId::Agent, 9999);
+        raw_paned.insert(RightModuleId::Terminal, -5);
 
         let raw = RightPaneLayout {
             stacked_mode: false,
@@ -2413,6 +2483,7 @@ mod tests {
             hidden_modules: vec![RightModuleId::Objects],
             collapsed_modules: vec![RightModuleId::Terminal],
             width_fraction_x1000: 999,
+            paned_positions: raw_paned,
         };
         let norm = raw.normalized();
         // Deduplicated and filled with remaining modules
@@ -2422,6 +2493,55 @@ mod tests {
         assert_eq!(norm.hidden_modules, vec![RightModuleId::Objects]);
         assert_eq!(norm.collapsed_modules, vec![RightModuleId::Terminal]);
         assert_eq!(norm.width_fraction_x1000, 720);
+        assert_eq!(norm.paned_position(RightModuleId::Preview), Some(340));
+        assert_eq!(
+            norm.paned_position(RightModuleId::Git),
+            Some(RightPaneLayout::PANED_MIN_POSITION)
+        );
+        assert_eq!(
+            norm.paned_position(RightModuleId::Agent),
+            Some(RightPaneLayout::PANED_MAX_POSITION)
+        );
+        assert_eq!(norm.paned_position(RightModuleId::Terminal), None);
+
+        // Legacy config JSON without `paned_positions` deserializes cleanly
+        let legacy: RightPaneLayout =
+            serde_json::from_str(r#"{"stacked_mode":true,"width_fraction_x1000":420}"#).unwrap();
+        assert!(legacy.paned_positions.is_empty());
+        assert_eq!(legacy.width_fraction_x1000, 420);
+
+        // Round-trip preserves persisted paned positions
+        let mut updated = legacy.normalized();
+        assert!(updated.set_paned_position(RightModuleId::Preview, 310));
+        assert!(!updated.set_paned_position(RightModuleId::Preview, 310));
+        assert!(!updated.set_paned_position(RightModuleId::Git, 0));
+        let json = serde_json::to_string(&updated).unwrap();
+        let back: RightPaneLayout = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.paned_position(RightModuleId::Preview), Some(310));
+    }
+
+    #[test]
+    fn right_pane_active_paned_splitter_keys_skip_collapsed_boundaries() {
+        use super::{RightModuleId, RightPaneLayout};
+
+        // Preview (open), Git (collapsed), Agent (open), Objects (collapsed), Terminal (collapsed)
+        let entries = [
+            (RightModuleId::Preview, false),
+            (RightModuleId::Git, true),
+            (RightModuleId::Agent, false),
+            (RightModuleId::Objects, true),
+            (RightModuleId::Terminal, true),
+        ];
+        let keys = RightPaneLayout::active_paned_splitter_keys(&entries);
+        assert_eq!(
+            keys,
+            vec![
+                Some(RightModuleId::Preview), // Preview open + Agent open below
+                None,                         // Git itself is collapsed
+                None,                         // Agent open, but Objects & Terminal below are collapsed
+                None,                         // Objects collapsed
+            ]
+        );
     }
 
     #[test]
