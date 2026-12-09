@@ -15,7 +15,11 @@ use crate::state::{
 };
 use crate::ui::chat_view::ChatView;
 use crate::ui::palette::{
-    PaletteAction, PaletteItem, present_command_palette, present_shortcuts_dialog,
+    PaletteAction, PaletteItem, present_command_palette, present_file_palette,
+    present_shortcuts_dialog,
+};
+use crate::ui::preview_pane::file_tree::{
+    GitStatusIndex, icon_name_for_path, resolve_workspace_roots,
 };
 use crate::ui::preferences::{
     PreferencesCallbacks, PreferencesPageTarget, present_preferences_dialog,
@@ -119,6 +123,40 @@ impl MainWindow {
                     output: out,
                 });
                 w.show_toast("Вывод терминала прикреплён к сообщению");
+            });
+
+        let w = self.clone();
+        self.preview_pane
+            .connect_open_workspace_file(move |path| {
+                w.open_local_file_preview(path);
+            });
+
+        let w = self.clone();
+        self.preview_pane.connect_mention_path(move |path| {
+            if path.is_dir() {
+                w.composer.insert_dir_mention(&path);
+                w.show_toast(&format!(
+                    "Папка добавлена в запрос: {}",
+                    folder_display_name(&path)
+                ));
+            } else if path.is_file() {
+                w.composer.attach_path(&path);
+                w.composer.focus_input();
+                w.show_toast(&format!(
+                    "Файл добавлен в контекст: {}",
+                    folder_display_name(&path)
+                ));
+            }
+        });
+
+        let w = self.clone();
+        self.preview_pane
+            .connect_workspace_fs_changed(move |structural| {
+                let cwd = w.state.borrow().cwd.clone();
+                w.backend.detect_git_info(cwd.clone());
+                if structural {
+                    w.backend.scan_workspace_files(cwd);
+                }
             });
 
         let w = self.clone();
@@ -293,6 +331,20 @@ impl MainWindow {
         cmd_palette.connect_activate(move |_, _| w.open_command_palette());
         self.window.add_action(&cmd_palette);
 
+        let quick_open = gio::SimpleAction::new("quick-open-file", None);
+        let w = self.clone();
+        quick_open.connect_activate(move |_, _| w.open_quick_file_palette());
+        self.window.add_action(&quick_open);
+
+        let open_files = gio::SimpleAction::new("open-files-panel", None);
+        let w = self.clone();
+        open_files.connect_activate(move |_, _| {
+            w.preview_toggle_btn.set_visible(true);
+            w.right_split.set_show_sidebar(true);
+            w.preview_pane.focus_files_filter();
+        });
+        self.window.add_action(&open_files);
+
         let focus_search = gio::SimpleAction::new("focus-search", None);
         let w = self.clone();
         focus_search.connect_activate(move |_, _| {
@@ -308,8 +360,10 @@ impl MainWindow {
 
         app.set_accels_for_action("win.new-chat", &["<Primary>n"]);
         app.set_accels_for_action("win.command-palette", &["<Primary>k"]);
+        app.set_accels_for_action("win.quick-open-file", &["<Primary>p"]);
         app.set_accels_for_action("win.toggle-sidebar", &["<Primary>b"]);
         app.set_accels_for_action("win.toggle-preview", &["<Primary><Shift>i"]);
+        app.set_accels_for_action("win.open-files-panel", &["<Primary><Shift>e"]);
         app.set_accels_for_action("win.toggle-terminal", &["<Primary>grave"]);
         app.set_accels_for_action("win.close-preview-tab", &["<Primary>w"]);
         app.set_accels_for_action("win.focus-search", &["<Primary><Shift>f"]);
@@ -371,24 +425,31 @@ impl MainWindow {
                 action: PaletteAction::TogglePreview,
             },
             PaletteItem {
+                title: "Открыть файлы проекта".into(),
+                subtitle: "Дерево директорий в правой панели".into(),
+                icon_name: "agy-files-symbolic",
+                shortcut: Some("Ctrl+Shift+E"),
+                action: PaletteAction::OpenFilesTab,
+            },
+            PaletteItem {
                 title: "Открыть изменения Git".into(),
                 subtitle: "Показать статус репозитория и diff файлов".into(),
-                icon_name: "document-edit-symbolic",
+                icon_name: "agy-git-branch-symbolic",
                 shortcut: None,
                 action: PaletteAction::OpenGit,
             },
             PaletteItem {
                 title: "Открыть план задач и субагентов".into(),
                 subtitle: "Вкладка «Агент» в правой панели".into(),
-                icon_name: "system-users-symbolic",
+                icon_name: "agy-subagent-symbolic",
                 shortcut: None,
                 action: PaletteAction::OpenAgentTab,
             },
             PaletteItem {
                 title: "Открыть терминал проекта".into(),
-                subtitle: "Вкладка «Терминал» в правой панели".into(),
-                icon_name: "utilities-terminal-symbolic",
-                shortcut: None,
+                subtitle: "Нижняя панель терминала".into(),
+                icon_name: "agy-terminal-symbolic",
+                shortcut: Some("Ctrl+`"),
                 action: PaletteAction::OpenTerminalTab,
             },
             PaletteItem {
@@ -445,50 +506,139 @@ impl MainWindow {
             }
         }
 
+        items.extend(self.build_workspace_file_palette_items());
+
         let w = self.clone();
-        present_command_palette(&self.window, items, move |action| match action {
-            PaletteAction::NewChat => w.show_new_chat_screen(),
+        present_command_palette(&self.window, items, move |action| {
+            w.dispatch_palette_action(action);
+        });
+    }
+
+    fn open_quick_file_palette(&self) {
+        let items = self.build_workspace_file_palette_items();
+        if items.is_empty() {
+            let cwd = self.state.borrow().cwd.clone();
+            self.backend.scan_workspace_files(cwd);
+            self.show_toast("Индексирование файлов проекта…");
+            return;
+        }
+        let w = self.clone();
+        present_file_palette(&self.window, items, move |action| {
+            w.dispatch_palette_action(action);
+        });
+    }
+
+    fn build_workspace_file_palette_items(&self) -> Vec<PaletteItem> {
+        let (cwd, files, git_info, additional_dirs) = {
+            let st = self.state.borrow();
+            (
+                st.cwd.clone(),
+                st.workspace_files.get(&st.cwd).cloned().unwrap_or_default(),
+                st.git_info_by_cwd.get(&st.cwd).cloned(),
+                st.config.settings.additional_dirs.clone(),
+            )
+        };
+        let git_idx = GitStatusIndex::from_git_info(git_info.as_ref());
+        let mut out = Vec::with_capacity(files.len());
+
+        for rel in &files {
+            let full = cwd.join(rel);
+            let name = folder_display_name(&full);
+            let parent = std::path::Path::new(rel)
+                .parent()
+                .and_then(|p| p.to_str())
+                .filter(|s| !s.is_empty())
+                .map(|p| format!("Файл · {p}"))
+                .unwrap_or_else(|| format!("Файл · {}", folder_display_name(&cwd)));
+            let badge = git_idx.badge_for(&full, false).map(|b| b.letter());
+            out.push(PaletteItem {
+                title: name,
+                subtitle: parent,
+                icon_name: icon_name_for_path(&full, false, false, false),
+                shortcut: badge,
+                action: PaletteAction::OpenFile(full),
+            });
+        }
+
+        // Also include top-level / shallow files from configured `additionalDirectories`
+        let roots = resolve_workspace_roots(&cwd, &additional_dirs);
+        for extra in roots.into_iter().filter(|r| r.is_additional) {
+            let extra_files = crate::ui::preview_pane::file_tree::read_directory_entries(
+                &extra.path,
+                &git_idx,
+                false,
+            );
+            for entry in extra_files.into_iter().filter(|e| !e.is_dir) {
+                out.push(PaletteItem {
+                    title: entry.name,
+                    subtitle: format!("Доп. папка · {}", extra.label),
+                    icon_name: icon_name_for_path(&entry.path, false, false, false),
+                    shortcut: entry.git_badge.map(|b| b.letter()),
+                    action: PaletteAction::OpenFile(entry.path),
+                });
+            }
+        }
+        out
+    }
+
+    fn dispatch_palette_action(&self, action: PaletteAction) {
+        match action {
+            PaletteAction::NewChat => self.show_new_chat_screen(),
             PaletteAction::ForkActive => {
-                if let Some(sid) = w.state.borrow().active_session_id.clone() {
-                    w.fork_session_by_id(&sid);
+                if let Some(sid) = self.state.borrow().active_session_id.clone() {
+                    self.fork_session_by_id(&sid);
                 } else {
-                    w.show_toast("Нет активного чата для /fork");
+                    self.show_toast("Нет активного чата для /fork");
                 }
             }
             PaletteAction::ToggleSidebar => {
-                w.split_view.set_show_sidebar(!w.split_view.shows_sidebar());
+                self.split_view
+                    .set_show_sidebar(!self.split_view.shows_sidebar());
             }
             PaletteAction::TogglePreview => {
-                w.right_split
-                    .set_show_sidebar(!w.right_split.shows_sidebar());
+                self.right_split
+                    .set_show_sidebar(!self.right_split.shows_sidebar());
+            }
+            PaletteAction::OpenFilesTab => {
+                self.preview_pane.show_files_tab();
+                self.preview_toggle_btn.set_visible(true);
+                self.right_split.set_show_sidebar(true);
+                self.preview_pane.focus_files_filter();
+            }
+            PaletteAction::OpenFile(path) => {
+                if path.is_file() {
+                    self.open_local_file_preview(path);
+                } else {
+                    self.show_toast("Файл не найден на диске");
+                }
             }
             PaletteAction::OpenGit => {
-                w.preview_pane.show_git_tab();
-                w.preview_toggle_btn.set_visible(true);
-                w.right_split.set_show_sidebar(true);
-                let cwd = w.state.borrow().cwd.clone();
-                w.backend.detect_git_info(cwd);
+                self.preview_pane.show_git_tab();
+                self.preview_toggle_btn.set_visible(true);
+                self.right_split.set_show_sidebar(true);
+                let cwd = self.state.borrow().cwd.clone();
+                self.backend.detect_git_info(cwd);
             }
             PaletteAction::OpenAgentTab => {
-                w.preview_pane.show_agent_tab();
-                w.preview_toggle_btn.set_visible(true);
-                w.right_split.set_show_sidebar(true);
+                self.preview_pane.show_agent_tab();
+                self.preview_toggle_btn.set_visible(true);
+                self.right_split.set_show_sidebar(true);
             }
             PaletteAction::OpenTerminalTab => {
-                w.preview_pane.show_terminal_tab();
-                w.preview_toggle_btn.set_visible(true);
-                w.right_split.set_show_sidebar(true);
+                self.preview_pane.show_terminal_tab();
+                self.preview_toggle_btn.set_visible(true);
+                self.right_split.set_show_sidebar(true);
             }
-            PaletteAction::OpenPreferences => w.open_preferences(),
-            PaletteAction::OpenStats => w.open_stats_window(),
-            PaletteAction::ReconnectAcp => w.reconnect_backend(),
+            PaletteAction::OpenPreferences => self.open_preferences(),
+            PaletteAction::OpenStats => self.open_stats_window(),
+            PaletteAction::ReconnectAcp => self.reconnect_backend(),
             PaletteAction::FocusSidebarSearch => {
-                w.split_view.set_show_sidebar(true);
-                w.sidebar.focus_search();
+                self.split_view.set_show_sidebar(true);
+                self.sidebar.focus_search();
             }
-            PaletteAction::SwitchSession(sid) => w.switch_to_session(&sid),
-            PaletteAction::SelectProject(path) => w.add_or_select_workspace(path, true),
-        });
+            PaletteAction::SwitchSession(sid) => self.switch_to_session(&sid),
+            PaletteAction::SelectProject(path) => self.add_or_select_workspace(path, true),
+        }
     }
 
     fn confirm_revert_git_file(&self, rel_path: String, untracked: bool) {
@@ -636,6 +786,8 @@ impl MainWindow {
         self.composer.set_max_width(max_px);
         self.composer.set_send_key(new_settings.send_key);
         self.code_line_numbers.set(new_settings.code_line_numbers);
+        self.preview_pane
+            .set_files_additional_dirs(&new_settings.additional_dirs);
 
         for view in views {
             view.apply_ui_prefs(

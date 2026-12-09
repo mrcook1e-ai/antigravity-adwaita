@@ -248,10 +248,11 @@ impl MainWindow {
                 let norm = normalize_dir_path(&cwd);
                 let is_curr = {
                     let mut st = self.state.borrow_mut();
-                    st.workspace_files.insert(norm.clone(), files);
+                    st.workspace_files.insert(norm.clone(), files.clone());
                     st.cwd == norm
                 };
                 if is_curr {
+                    self.preview_pane.set_workspace_files(&files);
                     self.sync_composer_context_lists();
                 }
             }

@@ -1,4 +1,6 @@
 mod agent_panel;
+pub(crate) mod file_tree;
+mod files_panel;
 mod git_panel;
 mod objects;
 mod tabs;
@@ -7,7 +9,7 @@ mod viewer;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -47,8 +49,8 @@ struct ModulePanel {
 }
 
 /// Right-hand Modular IDE Workspace Sidebar:
-/// - **Workspace mode (default)**: clean primary module switcher (`Просмотр`, `Git`, `Агент`,
-///   `Объекты`) showing one focused full-height card on top + an independent toggleable
+/// - **Workspace mode (default)**: clean primary module switcher (`Просмотр`, `Файлы`, `Git`,
+///   `Агент`, `Объекты`) showing one focused full-height card on top + an independent toggleable
 ///   **Терминал** bottom drawer (`Ctrl+\``) separated by a persistent `gtk::Paned` splitter.
 /// - **Stacked mode (optional)**: collapsible vertical cards with draggable `gtk::Paned` splitters.
 /// - Draggable left-edge resize handle for adjusting sidebar width smoothly.
@@ -70,6 +72,7 @@ pub struct PreviewPane {
     context_menu_tab_id: Rc<RefCell<Option<String>>>,
     pub(super) tab_menu_close_others_btn: gtk::Button,
     pub(super) ctx_close_others_action: gio::SimpleAction,
+    files_panel: files_panel::FilesPanel,
     pub(super) objects_list: gtk::ListBox,
     pub(super) objects_scroll: gtk::ScrolledWindow,
     pub(super) objects_empty: gtk::Box,
@@ -240,17 +243,23 @@ impl PreviewPane {
         header.pack_end(&header_sep);
         header.pack_end(&tab_term_btn);
 
+        let on_toast_rc: Rc<dyn Fn(&str)> = Rc::new(on_toast);
+        let on_open_file_rc: Rc<dyn Fn(PathBuf)> = Rc::new(on_open_file);
+
         // Module bodies
         let preview_widgets = build_preview_tabs_panel();
+        let files_panel =
+            files_panel::FilesPanel::new(Rc::clone(&on_toast_rc), Rc::clone(&on_open_file_rc));
         let objects_widgets = objects::build_objects_panel();
         let git_widgets = git_panel::build_git_panel();
         let agent_widgets = agent_panel::build_agent_panel();
         let term_widgets = terminal::build_terminal_panel();
 
-        // Build framed module cards around each of the 5 module bodies
+        // Build framed module cards around each of the 6 module bodies
         let mut mod_map = HashMap::new();
-        let primary_bodies: [(RightModuleId, gtk::Widget); 4] = [
+        let primary_bodies: [(RightModuleId, gtk::Widget); 5] = [
             (RightModuleId::Preview, preview_widgets.stack.clone().upcast()),
+            (RightModuleId::Files, files_panel.root.clone().upcast()),
             (RightModuleId::Objects, objects_widgets.root.clone().upcast()),
             (RightModuleId::Git, git_widgets.root.clone().upcast()),
             (RightModuleId::Agent, agent_widgets.scroll.clone().upcast()),
@@ -327,8 +336,6 @@ impl PreviewPane {
         let agent_subagents: Rc<RefCell<Vec<SubagentItem>>> = Rc::new(RefCell::new(Vec::new()));
         let term_last_output: Rc<RefCell<Option<(String, String)>>> = Rc::new(RefCell::new(None));
 
-        let on_toast_rc: Rc<dyn Fn(&str)> = Rc::new(on_toast);
-
         let pane = Self {
             root,
             modules_host,
@@ -346,6 +353,7 @@ impl PreviewPane {
             context_menu_tab_id: Rc::new(RefCell::new(None)),
             tab_menu_close_others_btn: preview_widgets.menu_close_others_btn.clone(),
             ctx_close_others_action: preview_widgets.ctx_close_others_action.clone(),
+            files_panel,
             objects_list: objects_widgets.list.clone(),
             objects_scroll: objects_widgets.scroll.clone(),
             objects_empty: objects_widgets.empty.clone(),
@@ -377,7 +385,7 @@ impl PreviewPane {
             items: Rc::new(RefCell::new(Vec::new())),
             code_line_numbers,
             on_toast: Rc::clone(&on_toast_rc),
-            on_open_file: Rc::new(on_open_file),
+            on_open_file: on_open_file_rc,
             on_open_uri: Rc::new(on_open_uri),
             on_refresh_git: Rc::clone(&on_refresh_git),
             on_open_git_change: Rc::clone(&on_open_git_change),
@@ -710,6 +718,40 @@ impl PreviewPane {
 
     pub fn connect_attach_terminal_output<F: Fn(String, String) + 'static>(&self, cb: F) {
         *self.on_attach_terminal_output.borrow_mut() = Some(Box::new(cb));
+    }
+
+    pub fn connect_open_workspace_file<F: Fn(PathBuf) + 'static>(&self, cb: F) {
+        self.files_panel.connect_open_workspace_file(cb);
+    }
+
+    pub fn connect_mention_path<F: Fn(PathBuf) + 'static>(&self, cb: F) {
+        self.files_panel.connect_mention_path(cb);
+    }
+
+    pub fn connect_workspace_fs_changed<F: Fn(bool) + 'static>(&self, cb: F) {
+        self.files_panel.connect_fs_changed(cb);
+    }
+
+    pub fn set_workspace(&self, cwd: &Path, additional_dirs: &[String]) {
+        self.set_terminal_cwd(cwd);
+        self.files_panel.set_workspace(cwd, additional_dirs);
+    }
+
+    pub fn set_files_additional_dirs(&self, additional_dirs: &[String]) {
+        self.files_panel.set_additional_dirs(additional_dirs);
+    }
+
+    pub fn set_workspace_files(&self, files: &[String]) {
+        self.files_panel.set_workspace_files(files);
+    }
+
+    pub fn show_files_tab(&self) {
+        self.activate_module(RightModuleId::Files);
+    }
+
+    pub fn focus_files_filter(&self) {
+        self.activate_module(RightModuleId::Files);
+        self.files_panel.focus_filter();
     }
 
     pub fn show_git_tab(&self) {

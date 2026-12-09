@@ -673,8 +673,8 @@ list.sidebar-other-list > row {
 }
 
 .preview-icon-tab {
-    padding: 3px 7px;
-    min-width: 28px;
+    padding: 3px 6px;
+    min-width: 26px;
     min-height: 26px;
     border-radius: 7px;
     transition: background-color 120ms ease, color 120ms ease;
@@ -810,6 +810,75 @@ list.sidebar-other-list > row {
 .preview-objects-list {
     padding: 6px;
     background: transparent;
+}
+
+/* Project File Explorer (`Файлы`) */
+.files-filter-bar {
+    padding: 5px 8px;
+    border-bottom: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+    background-color: color-mix(in srgb, currentColor 1.8%, var(--view-bg-color));
+}
+
+.files-filter-entry {
+    min-height: 26px;
+    font-size: 0.9em;
+}
+
+.files-tree-list {
+    padding: 4px;
+    background: transparent;
+}
+
+.files-tree-list > row {
+    padding: 1px 4px;
+    border-radius: 6px;
+}
+
+.file-tree-row {
+    min-height: 25px;
+    padding: 1px 4px;
+}
+
+.file-tree-name {
+    font-weight: 500;
+}
+
+.file-tree-sub {
+    font-size: 0.8em;
+    opacity: 0.72;
+}
+
+.file-tree-mention-btn {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0 5px;
+    font-size: 0.78em;
+    font-weight: 700;
+    opacity: 0.0;
+    transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
+}
+
+.files-tree-list > row:hover .file-tree-mention-btn,
+.files-tree-list > row:selected .file-tree-mention-btn,
+.file-tree-mention-btn:focus {
+    opacity: 0.85;
+}
+
+.file-tree-mention-btn:hover {
+    opacity: 1.0;
+    background-color: color-mix(in srgb, var(--accent-bg-color) 18%, transparent);
+    color: var(--accent-color);
+}
+
+.file-tree-git-badge {
+    font-weight: 700;
+    font-size: 0.78em;
+    min-width: 14px;
+}
+
+.composer-drop-active {
+    border-color: var(--accent-bg-color);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-bg-color) 28%, transparent);
 }
 
 .preview-output-view {

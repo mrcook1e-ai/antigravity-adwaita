@@ -89,6 +89,23 @@ pub async fn resolve_git_info(cwd: &Path) -> Option<GitRepoInfo> {
         .map(|o| parse_git_porcelain_status(&String::from_utf8_lossy(&o.stdout)))
         .unwrap_or_default();
 
+    let ignored_paths = run_git(
+        &repo_root,
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ],
+        3,
+    )
+    .await
+    .filter(|o| o.status.success())
+    .map(|o| parse_git_nul_paths(&o.stdout))
+    .unwrap_or_default();
+
     let worktrees = run_git(&repo_root, &["worktree", "list", "--porcelain"], 2)
         .await
         .filter(|o| o.status.success())
@@ -123,9 +140,23 @@ pub async fn resolve_git_info(cwd: &Path) -> Option<GitRepoInfo> {
         branches,
         worktrees,
         changes,
+        ignored_paths,
         ahead,
         behind,
     })
+}
+
+pub fn parse_git_nul_paths(raw: &[u8]) -> Vec<String> {
+    raw.split(|&b| b == 0)
+        .filter(|chunk| !chunk.is_empty())
+        .map(|chunk| {
+            String::from_utf8_lossy(chunk)
+                .trim_end_matches('/')
+                .to_string()
+        })
+        .filter(|s| !s.is_empty())
+        .take(5000)
+        .collect()
 }
 
 pub fn parse_git_porcelain_status(raw: &str) -> Vec<GitFileChange> {
@@ -419,14 +450,26 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
+        std::fs::write(dir.join(".gitignore"), "target/\n*.log\n").unwrap();
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        std::fs::write(dir.join("target/build.bin"), "x").unwrap();
+        std::fs::write(dir.join("debug.log"), "log\n").unwrap();
         std::fs::write(dir.join("hello.txt"), "hello\n").unwrap();
 
         let info = resolve_git_info(&dir).await.expect("must detect unborn git repo");
         assert_eq!(info.current_branch, "main");
         assert!(info.is_unborn);
-        assert_eq!(info.changes.len(), 1);
-        assert_eq!(info.changes[0].path, "hello.txt");
+        assert!(info.changes.iter().any(|c| c.path == "hello.txt"));
+        assert!(info.ignored_paths.iter().any(|p| p == "target"));
+        assert!(info.ignored_paths.iter().any(|p| p == "debug.log"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_nul_separated_ignored_paths() {
+        let raw = b"target/\0node_modules/\0logs/app 1.log\0";
+        let paths = super::parse_git_nul_paths(raw);
+        assert_eq!(paths, vec!["target", "node_modules", "logs/app 1.log"]);
     }
 }

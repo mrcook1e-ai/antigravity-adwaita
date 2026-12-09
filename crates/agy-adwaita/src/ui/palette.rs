@@ -17,6 +17,8 @@ pub enum PaletteAction {
     ForkActive,
     ToggleSidebar,
     TogglePreview,
+    OpenFilesTab,
+    OpenFile(PathBuf),
     OpenGit,
     OpenAgentTab,
     OpenTerminalTab,
@@ -38,7 +40,7 @@ pub struct PaletteItem {
 }
 
 /// Presents a native `adw::Dialog` fuzzy Command Palette (`Ctrl+K`) for instant navigation
-/// across actions, projects, and chat sessions.
+/// across actions, projects, chat sessions, and project files.
 pub fn present_command_palette<F>(
     parent: &adw::ApplicationWindow,
     items: Vec<PaletteItem>,
@@ -46,8 +48,43 @@ pub fn present_command_palette<F>(
 ) where
     F: Fn(PaletteAction) + 'static,
 {
+    present_palette_dialog(
+        parent,
+        "Палитра команд",
+        "Поиск команд, файлов, проектов и чатов…",
+        items,
+        on_activate,
+    );
+}
+
+/// Presents a native `adw::Dialog` fuzzy Quick Open File dialog (`Ctrl+P`).
+pub fn present_file_palette<F>(
+    parent: &adw::ApplicationWindow,
+    items: Vec<PaletteItem>,
+    on_activate: F,
+) where
+    F: Fn(PaletteAction) + 'static,
+{
+    present_palette_dialog(
+        parent,
+        "Открыть файл",
+        "Имя или путь файла в проекте…",
+        items,
+        on_activate,
+    );
+}
+
+fn present_palette_dialog<F>(
+    parent: &adw::ApplicationWindow,
+    title: &str,
+    placeholder: &str,
+    items: Vec<PaletteItem>,
+    on_activate: F,
+) where
+    F: Fn(PaletteAction) + 'static,
+{
     let dialog = adw::Dialog::builder()
-        .title("Палитра команд")
+        .title(title)
         .content_width(540)
         .content_height(430)
         .build();
@@ -62,7 +99,7 @@ pub fn present_command_palette<F>(
         .build();
 
     let search = gtk::SearchEntry::builder()
-        .placeholder_text("Поиск команд, проектов и чатов…")
+        .placeholder_text(placeholder)
         .hexpand(true)
         .build();
 
@@ -274,9 +311,11 @@ pub fn present_shortcuts_dialog(parent: &adw::ApplicationWindow) {
     };
 
     add_row(&nav_group, "Палитра команд", "<Primary>k");
+    add_row(&nav_group, "Быстрый поиск файла", "<Primary>p");
     add_row(&nav_group, "Новый чат", "<Primary>n");
     add_row(&nav_group, "Показать / скрыть сайдбар", "<Primary>b");
-    add_row(&nav_group, "Панель предпросмотра / Git / Терминал", "<Primary><Shift>i");
+    add_row(&nav_group, "Правая панель (Просмотр / Файлы / Git)", "<Primary><Shift>i");
+    add_row(&nav_group, "Дерево файлов проекта", "<Primary><Shift>e");
     add_row(&nav_group, "Показать / скрыть нижний терминал", "<Primary>grave");
     add_row(&nav_group, "Закрыть активную вкладку предпросмотра", "<Primary>w");
     add_row(&nav_group, "Поиск по чатам в сайдбаре", "<Primary><Shift>f");

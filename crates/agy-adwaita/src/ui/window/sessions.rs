@@ -254,10 +254,17 @@ impl MainWindow {
                 st.cwd = item.cwd.clone();
                 st.workspaces.active_workspace = Some(item.cwd.clone());
                 let _ = st.workspaces.save();
+                let additional_dirs = st.config.settings.additional_dirs.clone();
+                let cached_files = st
+                    .workspace_files
+                    .get(&item.cwd)
+                    .cloned()
+                    .unwrap_or_default();
                 self.backend.detect_git_info(item.cwd.clone());
                 self.backend.scan_workspace_files(item.cwd.clone());
                 self.composer.set_cwd(item.cwd.clone());
-                self.preview_pane.set_terminal_cwd(&item.cwd);
+                self.preview_pane.set_workspace(&item.cwd, &additional_dirs);
+                self.preview_pane.set_workspace_files(&cached_files);
             }
             st.git_info_by_cwd.get(&st.cwd).cloned()
         };
@@ -636,9 +643,20 @@ impl MainWindow {
         }
 
         if cwd_changed {
-            let cached_git = self.state.borrow().git_info_by_cwd.get(&norm_cwd).cloned();
+            let (cached_git, cached_files, additional_dirs) = {
+                let st = self.state.borrow();
+                (
+                    st.git_info_by_cwd.get(&norm_cwd).cloned(),
+                    st.workspace_files
+                        .get(&norm_cwd)
+                        .cloned()
+                        .unwrap_or_default(),
+                    st.config.settings.additional_dirs.clone(),
+                )
+            };
             self.composer.set_cwd(norm_cwd.clone());
-            self.preview_pane.set_terminal_cwd(&norm_cwd);
+            self.preview_pane.set_workspace(&norm_cwd, &additional_dirs);
+            self.preview_pane.set_workspace_files(&cached_files);
             self.composer.set_git_info(cached_git.as_ref());
             self.preview_pane.set_git_info(cached_git.as_ref());
             self.backend.detect_git_info(norm_cwd.clone());
@@ -686,7 +704,25 @@ impl MainWindow {
             if self.state.borrow().active_session_id.is_none() {
                 self.switch_composer_draft(composer_draft_key(None, &next_cwd));
             }
-            self.backend.detect_git_info(next_cwd);
+            let (cached_git, cached_files, additional_dirs) = {
+                let st = self.state.borrow();
+                (
+                    st.git_info_by_cwd.get(&next_cwd).cloned(),
+                    st.workspace_files
+                        .get(&next_cwd)
+                        .cloned()
+                        .unwrap_or_default(),
+                    st.config.settings.additional_dirs.clone(),
+                )
+            };
+            self.composer.set_cwd(next_cwd.clone());
+            self.preview_pane.set_workspace(&next_cwd, &additional_dirs);
+            self.preview_pane.set_workspace_files(&cached_files);
+            self.composer.set_git_info(cached_git.as_ref());
+            self.preview_pane.set_git_info(cached_git.as_ref());
+            self.backend.detect_git_info(next_cwd.clone());
+            self.backend.scan_workspace_files(next_cwd);
+            self.sync_composer_context_lists();
             self.prepare_draft_session_if_needed();
         }
         self.show_toast(&format!(

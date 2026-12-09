@@ -240,10 +240,10 @@ impl MainWindow {
 
         let preview_toggle_btn = gtk::Button::builder()
             .icon_name("sidebar-show-right-symbolic")
-            .tooltip_text("Панель предпросмотра и объектов (Ctrl+Shift+I)")
+            .tooltip_text("Рабочая панель: Просмотр, Файлы, Git, Терминал (Ctrl+Shift+I)")
             .focus_on_click(false)
             .css_classes(["flat"])
-            .visible(false)
+            .visible(true)
             .build();
         header.pack_end(&preview_toggle_btn);
 
@@ -753,9 +753,12 @@ impl MainWindow {
         for ws_path in all_ws_paths {
             this.backend.detect_git_info(ws_path);
         }
-        let active_ws = this.state.borrow().cwd.clone();
+        let (active_ws, additional_dirs) = {
+            let st = this.state.borrow();
+            (st.cwd.clone(), st.config.settings.additional_dirs.clone())
+        };
         this.composer.set_cwd(active_ws.clone());
-        this.preview_pane.set_terminal_cwd(&active_ws);
+        this.preview_pane.set_workspace(&active_ws, &additional_dirs);
         this.backend.scan_workspace_files(active_ws);
         this.sync_composer_context_lists();
         this.refresh_quota();
@@ -1043,7 +1046,7 @@ impl MainWindow {
         self.todo_strip_clamp.set_visible(true);
     }
 
-    fn open_local_file_preview(&self, path: PathBuf) {
+    pub(super) fn open_local_file_preview(&self, path: PathBuf) {
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
@@ -1105,15 +1108,10 @@ impl MainWindow {
                 self.preview_pane.set_session_items(&items);
             }
             None => {
-                let has_git = {
-                    let st = self.state.borrow();
-                    st.git_info_by_cwd.contains_key(&st.cwd)
-                };
-                let keep_visible = has_git || self.preview_pane.has_open_tabs();
-                self.preview_toggle_btn.set_visible(keep_visible);
-                if !keep_visible {
-                    self.right_split.set_show_sidebar(false);
-                }
+                self.preview_toggle_btn.set_tooltip_text(Some(
+                    "Рабочая панель: Просмотр, Файлы, Git, Терминал (Ctrl+Shift+I)",
+                ));
+                self.preview_toggle_btn.set_visible(true);
                 self.preview_pane.clear_session_data();
             }
         }

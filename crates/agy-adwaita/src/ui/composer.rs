@@ -677,6 +677,13 @@ impl Composer {
                 Err(err) => self.emit_toast(&format!("Не удалось прочитать изображение: {err}")),
             }
         } else {
+            let already_attached = self.attachments.borrow().iter().any(|att| {
+                matches!(att, ComposerAttachment::File { path: p, .. } if p == path)
+            });
+            if already_attached {
+                self.emit_toast("Файл уже добавлен в контекст");
+                return;
+            }
             let cwd = self.cwd.borrow();
             let display_label = path
                 .strip_prefix(&*cwd)
@@ -688,6 +695,36 @@ impl Composer {
                 display_label,
             });
         }
+    }
+
+    /// Inserts a directory `@rel/dir/ ` mention into the composer input buffer and focuses it.
+    pub fn insert_dir_mention(&self, path: &Path) {
+        let cwd = self.cwd.borrow();
+        let display = path
+            .strip_prefix(&*cwd)
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| path.display().to_string());
+        drop(cwd);
+
+        let token = format!("@{}/ ", display.trim_end_matches('/'));
+        let buf = self.text_view.buffer();
+        let existing = buf
+            .text(&buf.start_iter(), &buf.end_iter(), false)
+            .to_string();
+        let prefix = if existing.is_empty() || existing.ends_with(char::is_whitespace) {
+            ""
+        } else {
+            " "
+        };
+        let mut end = buf.end_iter();
+        buf.insert(&mut end, &format!("{prefix}{token}"));
+        let end_after = buf.end_iter();
+        buf.place_cursor(&end_after);
+        self.placeholder.set_visible(buf.char_count() == 0);
+        self.refresh_button_state();
+        self.focus_input();
     }
 
     fn rebuild_attachments_strip(&self) {
@@ -753,15 +790,36 @@ impl Composer {
 
     fn wire_drop_target(&self) {
         let drop_target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        {
+            let shell = self.shell.clone();
+            drop_target.connect_enter(move |_, _, _| {
+                shell.add_css_class("composer-drop-active");
+                gdk::DragAction::COPY
+            });
+        }
+        {
+            let shell = self.shell.clone();
+            drop_target.connect_leave(move |_| {
+                shell.remove_css_class("composer-drop-active");
+            });
+        }
         let this = self.clone();
         drop_target.connect_drop(move |_target, value, _x, _y| {
+            this.shell.remove_css_class("composer-drop-active");
             if let Ok(file_list) = value.get::<gdk::FileList>() {
+                let mut handled = false;
                 for file in file_list.files() {
                     if let Some(path) = file.path() {
-                        this.attach_path(&path);
+                        if path.is_dir() {
+                            this.insert_dir_mention(&path);
+                            handled = true;
+                        } else if path.is_file() {
+                            this.attach_path(&path);
+                            handled = true;
+                        }
                     }
                 }
-                return true;
+                return handled;
             }
             false
         });

@@ -213,6 +213,7 @@ impl AcpProfileKind {
 pub enum RightModuleId {
     #[default]
     Preview,
+    Files,
     Objects,
     Git,
     Agent,
@@ -220,8 +221,9 @@ pub enum RightModuleId {
 }
 
 impl RightModuleId {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Preview,
+        Self::Files,
         Self::Git,
         Self::Agent,
         Self::Objects,
@@ -229,7 +231,13 @@ impl RightModuleId {
     ];
 
     /// Primary workspace tabs shown in the top switcher bar (Terminal lives in its own drawer).
-    pub const PRIMARY: [Self; 4] = [Self::Preview, Self::Git, Self::Agent, Self::Objects];
+    pub const PRIMARY: [Self; 5] = [
+        Self::Preview,
+        Self::Files,
+        Self::Git,
+        Self::Agent,
+        Self::Objects,
+    ];
 
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Terminal)
@@ -238,6 +246,7 @@ impl RightModuleId {
     pub fn title(self) -> &'static str {
         match self {
             Self::Preview => "Просмотр",
+            Self::Files => "Файлы",
             Self::Objects => "Объекты",
             Self::Git => "Git",
             Self::Agent => "Агент",
@@ -248,6 +257,7 @@ impl RightModuleId {
     pub fn icon_name(self) -> &'static str {
         match self {
             Self::Preview => "agy-preview-symbolic",
+            Self::Files => "agy-files-symbolic",
             Self::Objects => "agy-objects-symbolic",
             Self::Git => "agy-git-branch-symbolic",
             Self::Agent => "agy-subagent-symbolic",
@@ -298,6 +308,7 @@ fn default_module_order() -> Vec<RightModuleId> {
 
 fn default_collapsed_modules() -> Vec<RightModuleId> {
     vec![
+        RightModuleId::Files,
         RightModuleId::Git,
         RightModuleId::Objects,
         RightModuleId::Terminal,
@@ -2243,6 +2254,7 @@ pub struct GitRepoInfo {
     pub branches: Vec<String>,
     pub worktrees: Vec<GitWorktreeEntry>,
     pub changes: Vec<GitFileChange>,
+    pub ignored_paths: Vec<String>,
     pub ahead: usize,
     pub behind: usize,
 }
@@ -2574,7 +2586,7 @@ mod tests {
         assert_eq!(settings.right_pane.mode, super::RightPaneMode::Workspace);
         assert_eq!(settings.right_pane.active_module, super::RightModuleId::Preview);
         assert!(!settings.right_pane.terminal_drawer_open);
-        assert_eq!(settings.right_pane.module_order.len(), 5);
+        assert_eq!(settings.right_pane.module_order.len(), super::RightModuleId::ALL.len());
     }
 
     #[test]
@@ -2608,7 +2620,8 @@ mod tests {
             norm.terminal_drawer_position,
             Some(RightPaneLayout::PANED_MIN_POSITION)
         );
-        assert_eq!(norm.module_order.len(), 5);
+        assert_eq!(norm.module_order.len(), RightModuleId::ALL.len());
+        assert!(norm.module_order.contains(&RightModuleId::Files));
         assert_eq!(norm.module_order[0], RightModuleId::Git);
         assert_eq!(norm.module_order[1], RightModuleId::Terminal);
         assert_eq!(norm.hidden_modules, vec![RightModuleId::Objects]);

@@ -170,6 +170,13 @@ impl MainWindow {
                 self.open_preferences_page(PreferencesPageTarget::Extensions);
                 true
             }
+            "/files" | "/explorer" => {
+                self.preview_pane.show_files_tab();
+                self.preview_toggle_btn.set_visible(true);
+                self.right_split.set_show_sidebar(true);
+                self.preview_pane.focus_files_filter();
+                true
+            }
             "/git" => {
                 self.preview_pane.show_git_tab();
                 self.preview_toggle_btn.set_visible(true);
@@ -296,6 +303,7 @@ impl MainWindow {
         let local_cmds = [
             ("new", "Начать новый чат"),
             ("fork", "Ответвить текущий чат (session/fork)"),
+            ("files", "Открыть дерево файлов проекта"),
             ("git", "Открыть вкладку изменений Git"),
             ("term", "Открыть встроенный терминал проекта"),
             ("todo", "Открыть план задач (Todo) и субагентов"),
