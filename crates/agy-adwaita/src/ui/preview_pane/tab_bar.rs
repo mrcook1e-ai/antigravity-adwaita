@@ -7,7 +7,13 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 use libadwaita as adw;
 
-use super::{PreviewPane, TabPageSlot, build_empty_placeholder};
+use super::{PreviewPane, build_empty_placeholder};
+
+#[derive(Clone)]
+pub(in crate::ui::preview_pane) struct TabPageSlot {
+    pub page: adw::TabPage,
+    pub container: gtk::Box,
+}
 
 pub(super) struct PreviewTabsWidgets {
     pub(super) stack: gtk::Stack,

@@ -24,6 +24,7 @@ use libadwaita as adw;
 use crate::state::{GitFileChange, PreviewItem, RightModuleId, RightPaneLayout, SubagentItem};
 
 use self::shell::{ModulePanel, build_module_panel, build_shell_chrome, wire_resize_handle};
+pub(in crate::ui::preview_pane) use self::tab_bar::TabPageSlot;
 use self::tab_bar::build_preview_tabs_panel;
 use self::tabs::PreviewTabState;
 
@@ -83,12 +84,6 @@ pub(in crate::ui::preview_pane) fn emit_preview_event(
     }
 }
 
-#[derive(Clone)]
-pub(super) struct TabPageSlot {
-    pub page: adw::TabPage,
-    pub container: gtk::Box,
-}
-
 /// Right-hand Modular IDE Workspace Sidebar:
 /// - **Workspace mode (default)**: clean primary module switcher (`Просмотр`, `Файлы`, `Git`,
 ///   `Агент`, `Объекты`) showing one focused full-height card on top + an independent toggleable
@@ -109,7 +104,7 @@ pub struct PreviewPane {
     pub(super) preview_stack: gtk::Stack,
     pub(super) tab_view: adw::TabView,
     pub(super) tab_state: Rc<RefCell<PreviewTabState>>,
-    pub(super) tab_pages: Rc<RefCell<HashMap<String, TabPageSlot>>>,
+    tab_pages: Rc<RefCell<HashMap<String, TabPageSlot>>>,
     pub(super) context_menu_tab_id: Rc<RefCell<Option<String>>>,
     pub(super) tab_menu_close_others_btn: gtk::Button,
     pub(super) ctx_close_others_action: gio::SimpleAction,
