@@ -92,6 +92,7 @@ pub enum PreviewEvent {
         errors: String,
     },
     OpenWebPreviewUrl(String),
+    OpenPreviewItem(PreviewItem),
     OpenSubagent {
         child_session_id: String,
         role: String,

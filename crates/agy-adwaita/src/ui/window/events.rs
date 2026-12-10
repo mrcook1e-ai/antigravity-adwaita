@@ -160,6 +160,9 @@ impl MainWindow {
                 self.preview_toggle_btn.set_visible(true);
                 self.right_split.set_show_sidebar(true);
             }
+            PreviewEvent::OpenPreviewItem(item) => {
+                self.open_preview_item(item);
+            }
             PreviewEvent::AttachGitDiff => {
                 let cwd = self.state.borrow().cwd.clone();
                 let label = format!("git-diff ({})", folder_display_name(&cwd));

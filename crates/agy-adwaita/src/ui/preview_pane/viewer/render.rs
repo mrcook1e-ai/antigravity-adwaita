@@ -162,6 +162,8 @@ pub(super) fn render_markdown_into_pad(
     }
     let eh_toast = Rc::clone(event_handler);
     let eh_uri = Rc::clone(event_handler);
+    let eh_prev = Rc::clone(event_handler);
+    let eh_diag = Rc::clone(event_handler);
     let callbacks = MarkdownCallbacks {
         on_toast: Rc::new(move |msg| {
             emit_preview_event(&eh_toast, PreviewEvent::Toast(msg.to_string()));
@@ -169,7 +171,12 @@ pub(super) fn render_markdown_into_pad(
         on_open_uri: Rc::new(move |uri| {
             emit_preview_event(&eh_uri, PreviewEvent::OpenUri(uri.to_string()));
         }),
-        on_preview: None,
+        on_preview: Some(Rc::new(move |item| {
+            emit_preview_event(&eh_prev, PreviewEvent::OpenPreviewItem(item));
+        })),
+        render_inline_diagram: Some(Rc::new(move |kind, src| {
+            super::diagrams::build_inline_diagram_card(kind, src, &eh_diag)
+        })),
         session_cwd: cwd,
         code_line_numbers: Rc::clone(code_line_numbers),
     };

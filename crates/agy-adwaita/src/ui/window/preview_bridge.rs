@@ -338,6 +338,7 @@ impl MainWindow {
             on_toast,
             on_open_uri,
             on_preview: Some(on_preview),
+            render_inline_diagram: None,
             session_cwd: Some(session_cwd),
             code_line_numbers: Rc::clone(&self.code_line_numbers),
         }

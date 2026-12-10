@@ -33,6 +33,9 @@ pub struct MarkdownCallbacks {
     pub on_toast: Rc<dyn Fn(&str)>,
     pub on_open_uri: Rc<dyn Fn(&str)>,
     pub on_preview: Option<Rc<dyn Fn(PreviewItem)>>,
+    /// Optional inline visual diagram/formula renderer used only inside the right-hand
+    /// `Просмотр` Markdown viewer (kept `None` in the chat feed so chat stays 100% WebView-free).
+    pub render_inline_diagram: Option<Rc<dyn Fn(&str, &str) -> Option<gtk::Widget>>>,
     pub session_cwd: Option<PathBuf>,
     pub code_line_numbers: Rc<Cell<bool>>,
 }

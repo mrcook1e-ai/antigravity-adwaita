@@ -959,6 +959,18 @@ list.sidebar-other-list > row {
     border-right: 1px solid color-mix(in srgb, currentColor 8%, transparent);
 }
 
+.md-table-last-col {
+    border-right: none;
+}
+
+.md-table-last-row {
+    border-bottom: none;
+}
+
+.md-diagram-card {
+    margin: 4px 0;
+}
+
 .md-table-header {
     font-weight: 600;
     background-color: color-mix(in srgb, currentColor 4%, transparent);

@@ -5,7 +5,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd};
 
-use crate::ui::code_block::CodeBlockWidget;
+use crate::ui::code_block::{CodeBlockWidget, normalize_language_id};
 
 use super::cards::{
     build_alert_card, build_details_card, build_image_preview_card, build_math_block,
@@ -100,7 +100,15 @@ fn render_event_slice(
                 // Check for standalone DisplayMath block (`$$ ... $$`)
                 if para_events.len() == 1 {
                     if let Event::DisplayMath(tex) = &para_events[0] {
-                        widgets.push(build_math_block(tex, callbacks).upcast());
+                        if let Some(inline_widget) = callbacks
+                            .render_inline_diagram
+                            .as_ref()
+                            .and_then(|f| f("latex", tex.trim()))
+                        {
+                            widgets.push(inline_widget);
+                        } else {
+                            widgets.push(build_math_block(tex, callbacks).upcast());
+                        }
                         continue;
                     }
                 }
@@ -161,6 +169,24 @@ fn render_event_slice(
                         }
                         _ => *idx += 1,
                     }
+                }
+                let (disp_lang, _) = normalize_language_id(&info);
+                let lower_lang = disp_lang.to_ascii_lowercase();
+                if matches!(lower_lang.as_str(), "mermaid" | "latex" | "tex" | "math")
+                    && let Some(inline_widget) = callbacks
+                        .render_inline_diagram
+                        .as_ref()
+                        .and_then(|f| {
+                            let kind = if lower_lang == "mermaid" {
+                                "mermaid"
+                            } else {
+                                "latex"
+                            };
+                            f(kind, &code)
+                        })
+                {
+                    widgets.push(inline_widget);
+                    continue;
                 }
                 let cw = CodeBlockWidget::new(
                     &info,
@@ -235,7 +261,15 @@ fn render_event_slice(
             }
             Event::DisplayMath(tex) => {
                 flush_loose(&mut loose_inline, &mut widgets);
-                widgets.push(build_math_block(tex, callbacks).upcast());
+                if let Some(inline_widget) = callbacks
+                    .render_inline_diagram
+                    .as_ref()
+                    .and_then(|f| f("latex", tex.trim()))
+                {
+                    widgets.push(inline_widget);
+                } else {
+                    widgets.push(build_math_block(tex, callbacks).upcast());
+                }
                 *idx += 1;
             }
             Event::Html(html) if is_details_open(html) => {
@@ -293,7 +327,7 @@ fn render_event_slice(
                 let aligns = alignments.clone();
                 *idx += 1;
                 let table_widget = render_table(events, idx, &aligns, callbacks);
-                widgets.push(table_widget.upcast());
+                widgets.push(table_widget);
             }
             Event::Rule => {
                 flush_loose(&mut loose_inline, &mut widgets);

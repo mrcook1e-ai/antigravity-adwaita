@@ -269,6 +269,21 @@ body {{
         }} catch (_e) {{}}
     }};
 
+    const postSize = () => {{
+        try {{
+            const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agyDiagramSize;
+            if (!h) return;
+            const svg = root.querySelector("svg");
+            const rect = (svg || root).getBoundingClientRect();
+            const px = Math.ceil((rect && rect.height ? rect.height : root.scrollHeight || 160) + 42);
+            h.postMessage(String(px));
+        }} catch (_e) {{}}
+    }};
+
+    if (typeof ResizeObserver !== "undefined") {{
+        new ResizeObserver(() => postSize()).observe(root);
+    }}
+
     const serializeFirstSvg = () => {{
         const svg = root.querySelector("svg");
         if (!svg) return "";
@@ -292,6 +307,7 @@ body {{
         root.innerHTML = svgHtml;
         badge.textContent = reasonLabel || "Mermaid · офлайн SVG";
         postSvg(serializeFirstSvg());
+        requestAnimationFrame(() => postSize());
     }};
 
     function stripQuotes(s) {{
@@ -384,41 +400,39 @@ body {{
             if (!raw || raw.startsWith("%%")) continue;
             if (/^(?:subgraph|end|classDef|class|style|linkStyle|click|direction)\b/i.test(raw)) continue;
 
-            // Split chained edges greedily if single edge parsing matches
-            let remaining = raw;
+            // Split arbitrarily long chained edges: e.g. `P0 --> P1 --> P2 --> P3 --> P4 --> P5`
+            let remaining = raw.replace(/;$/, "");
             let parsedAny = false;
-            const seg = parseEdgeSegment(remaining);
-            if (seg) {{
+            let chainGuard = 0;
+            let prevParts = null;
+            while (chainGuard++ < 32) {{
+                const seg = parseEdgeSegment(remaining);
+                if (!seg) {{
+                    if (prevParts) {{
+                        const tailParts = remaining.split("&").map(s => parseNodeToken(s)).filter(Boolean);
+                        for (const pp of prevParts) {{
+                            const pid = upsertNode(pp.node);
+                            for (const tp of tailParts) {{
+                                const tid = upsertNode(tp);
+                                edges.push({{ from: pid, to: tid, label: pp.label, op: pp.op }});
+                            }}
+                        }}
+                    }}
+                    break;
+                }}
                 parsedAny = true;
                 const leftParts = seg.left.split("&").map(s => parseNodeToken(s)).filter(Boolean);
-                const rightSeg = parseEdgeSegment(seg.right);
-                if (rightSeg) {{
-                    const midParts = rightSeg.left.split("&").map(s => parseNodeToken(s)).filter(Boolean);
-                    const endParts = rightSeg.right.split("&").map(s => parseNodeToken(s)).filter(Boolean);
-                    for (const lp of leftParts) {{
-                        const lid = upsertNode(lp);
-                        for (const mp of midParts) {{
-                            const mid = upsertNode(mp);
-                            edges.push({{ from: lid, to: mid, label: seg.label, op: seg.op }});
-                        }}
-                    }}
-                    for (const mp of midParts) {{
-                        const mid = upsertNode(mp);
-                        for (const ep of endParts) {{
-                            const eid = upsertNode(ep);
-                            edges.push({{ from: mid, to: eid, label: rightSeg.label, op: rightSeg.op }});
-                        }}
-                    }}
-                }} else {{
-                    const rightParts = seg.right.split("&").map(s => parseNodeToken(s)).filter(Boolean);
-                    for (const lp of leftParts) {{
-                        const lid = upsertNode(lp);
-                        for (const rp of rightParts) {{
-                            const rid = upsertNode(rp);
-                            edges.push({{ from: lid, to: rid, label: seg.label, op: seg.op }});
+                if (prevParts) {{
+                    for (const pp of prevParts) {{
+                        const pid = upsertNode(pp.node);
+                        for (const lp of leftParts) {{
+                            const lid = upsertNode(lp);
+                            edges.push({{ from: pid, to: lid, label: pp.label, op: pp.op }});
                         }}
                     }}
                 }}
+                prevParts = leftParts.map(node => ({{ node, label: seg.label, op: seg.op }}));
+                remaining = seg.right.trim();
             }}
             if (!parsedAny) {{
                 const single = parseNodeToken(raw.replace(/;$/, ""));
@@ -716,6 +730,7 @@ body {{
             root.innerHTML = res.svg;
             badge.textContent = "Mermaid v11";
             postSvg(serializeFirstSvg());
+            requestAnimationFrame(() => postSize());
         }} catch (_err) {{
             renderOfflineFallback("Mermaid · офлайн SVG");
         }}
@@ -1273,6 +1288,16 @@ body {{
         return parseSeq(null);
     }}
 
+    const postLatexSize = () => {{
+        try {{
+            const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agyDiagramSize;
+            if (!h) return;
+            const rect = root.getBoundingClientRect();
+            const px = Math.ceil((rect && rect.height ? rect.height : root.scrollHeight || 110) + 42);
+            h.postMessage(String(px));
+        }} catch (_e) {{}}
+    }};
+
     const renderOffline = (label) => {{
         if (settled) return;
         settled = true;
@@ -1284,6 +1309,7 @@ body {{
         }}
         badge.textContent = label || "LaTeX · офлайн";
         emitSvgWrapper();
+        requestAnimationFrame(() => postLatexSize());
     }};
 
     const runKatex = () => {{
@@ -1297,6 +1323,7 @@ body {{
             settled = true;
             badge.textContent = "KaTeX 0.16";
             emitSvgWrapper();
+            requestAnimationFrame(() => postLatexSize());
         }} catch (_err) {{
             renderOffline("LaTeX · офлайн");
         }}
@@ -1330,6 +1357,284 @@ body {{
         vendor_tags = vendor_tags,
         source_js = source_js,
     )
+}
+
+/// Builds an inline visual Mermaid / LaTeX card for rendered Markdown files inside the
+/// right-hand `Просмотр` pane (never used in the chat feed). Automatically sizes itself to the
+/// rendered diagram height and provides a **Диаграмма ↔ Код** toggle plus **«Во вкладке»**.
+pub(in crate::ui::preview_pane) fn build_inline_diagram_card(
+    kind_str: &str,
+    source: &str,
+    event_handler: &PreviewEventHandler,
+) -> Option<gtk::Widget> {
+    #[cfg(feature = "preview-webkit")]
+    {
+        let kind = if kind_str.eq_ignore_ascii_case("mermaid") {
+            DiagramKind::Mermaid
+        } else {
+            DiagramKind::Latex
+        };
+
+        let trimmed = source.trim().to_string();
+        if trimmed.is_empty() {
+            return None;
+        }
+
+        let card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .hexpand(true)
+            .overflow(gtk::Overflow::Hidden)
+            .css_classes(["code-block-card", "md-diagram-card"])
+            .build();
+
+        let header = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .valign(gtk::Align::Center)
+            .css_classes(["code-block-header", "md-diagram-header"])
+            .build();
+
+        let badge_lbl = gtk::Label::builder()
+            .label(match kind {
+                DiagramKind::Mermaid => "mermaid · диаграмма",
+                DiagramKind::Latex => "LaTeX · формула",
+            })
+            .halign(gtk::Align::Start)
+            .hexpand(true)
+            .css_classes(["caption", "monospace", "dim-label"])
+            .build();
+        header.append(&badge_lbl);
+
+        // Segmented toggle: Диаграмма / Формула ↔ Код
+        let mode_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(0)
+            .valign(gtk::Align::Center)
+            .css_classes(["linked", "preview-mode-switch"])
+            .build();
+        let render_toggle = gtk::ToggleButton::builder()
+            .label(match kind {
+                DiagramKind::Mermaid => "Диаграмма",
+                DiagramKind::Latex => "Формула",
+            })
+            .active(true)
+            .focus_on_click(false)
+            .css_classes(["caption", "preview-mode-btn"])
+            .build();
+        let code_toggle = gtk::ToggleButton::builder()
+            .label("Код")
+            .group(&render_toggle)
+            .focus_on_click(false)
+            .css_classes(["caption", "preview-mode-btn"])
+            .build();
+        mode_box.append(&render_toggle);
+        mode_box.append(&code_toggle);
+        header.append(&mode_box);
+
+        // Open in dedicated tab (for Export SVG/PNG & Screenshot to chat)
+        let open_tab_btn = gtk::Button::builder()
+            .icon_name("view-reveal-symbolic")
+            .tooltip_text("Открыть в отдельной вкладке (экспорт SVG/PNG)")
+            .focus_on_click(false)
+            .css_classes(["flat", "code-copy-btn"])
+            .build();
+        {
+            let eh = Rc::clone(event_handler);
+            let src = trimmed.clone();
+            open_tab_btn.connect_clicked(move |_| {
+                let line_cnt = src.lines().count().max(1);
+                let item = match kind {
+                    DiagramKind::Mermaid => PreviewItem {
+                        id: format!("mermaid:{}:{}", src.len(), line_cnt),
+                        title: "Диаграмма Mermaid".to_string(),
+                        subtitle: Some(format!("{line_cnt} строк")),
+                        icon_name: "view-reveal-symbolic",
+                        badge: Some("mermaid".to_string()),
+                        kind: crate::state::PreviewObjectKind::Mermaid {
+                            source: src.clone(),
+                            file_path: None,
+                        },
+                    },
+                    DiagramKind::Latex => PreviewItem {
+                        id: format!("latex:{}:{}", src.len(), line_cnt),
+                        title: "Формула LaTeX".to_string(),
+                        subtitle: Some(format!("{line_cnt} строк")),
+                        icon_name: "accessories-calculator-symbolic",
+                        badge: Some("LaTeX".to_string()),
+                        kind: crate::state::PreviewObjectKind::Latex {
+                            source: src.clone(),
+                        },
+                    },
+                };
+                emit_preview_event(&eh, PreviewEvent::OpenPreviewItem(item));
+            });
+        }
+        header.append(&open_tab_btn);
+
+        let copy_btn = gtk::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .tooltip_text("Скопировать исходный код")
+            .focus_on_click(false)
+            .css_classes(["flat", "code-copy-btn"])
+            .build();
+        {
+            let eh = Rc::clone(event_handler);
+            let src = trimmed.clone();
+            copy_btn.connect_clicked(move |_| {
+                if let Some(display) = gtk::gdk::Display::default() {
+                    display.clipboard().set_text(&src);
+                }
+                emit_preview_event(&eh, PreviewEvent::Toast("Код диаграммы скопирован".to_string()));
+            });
+        }
+        header.append(&copy_btn);
+        card.append(&header);
+
+        // Isolated ephemeral WebKit6 view with auto-height sizing
+        let session = webkit6::NetworkSession::new_ephemeral();
+        let ucm = webkit6::UserContentManager::new();
+        ucm.register_script_message_handler("agyDiagramSize", None);
+
+        let settings = webkit6::Settings::new();
+        settings.set_allow_universal_access_from_file_urls(false);
+        settings.set_allow_file_access_from_file_urls(false);
+        settings.set_enable_javascript(true);
+
+        let initial_h = match kind {
+            DiagramKind::Mermaid => 240,
+            DiagramKind::Latex => 110,
+        };
+        let web_view = webkit6::WebView::builder()
+            .network_session(&session)
+            .user_content_manager(&ucm)
+            .settings(&settings)
+            .hexpand(true)
+            .vexpand(false)
+            .height_request(initial_h)
+            .build();
+
+        {
+            let wv_weak = web_view.downgrade();
+            ucm.connect_script_message_received(Some("agyDiagramSize"), move |_, val| {
+                let raw = val.to_str();
+                if let Ok(parsed) = raw.trim().parse::<i32>()
+                    && let Some(wv) = wv_weak.upgrade()
+                {
+                    let clamped = parsed.clamp(96, 680);
+                    if (wv.height_request() - clamped).abs() > 4 {
+                        wv.set_height_request(clamped);
+                    }
+                }
+            });
+        }
+
+        // Sandbox navigation inside inline diagram cards
+        {
+            let eh = Rc::clone(event_handler);
+            web_view.connect_decide_policy(move |_wv, decision, dtype| {
+                if !matches!(
+                    dtype,
+                    webkit6::PolicyDecisionType::NavigationAction
+                        | webkit6::PolicyDecisionType::NewWindowAction
+                ) {
+                    return false;
+                }
+                let Some(nav) = decision.downcast_ref::<webkit6::NavigationPolicyDecision>() else {
+                    return false;
+                };
+                let Some(action) = nav.navigation_action() else {
+                    return false;
+                };
+                let Some(uri_gs) = action.request().and_then(|r| r.uri()) else {
+                    return false;
+                };
+                let lower = uri_gs.as_str().trim().to_ascii_lowercase();
+                if lower == "about:blank"
+                    || lower == "about:srcdoc"
+                    || lower.starts_with("data:")
+                    || lower.starts_with("blob:")
+                {
+                    decision.use_();
+                    return true;
+                }
+                decision.ignore();
+                if lower.starts_with("http://") || lower.starts_with("https://") {
+                    emit_preview_event(&eh, PreviewEvent::OpenUri(uri_gs.to_string()));
+                }
+                true
+            });
+        }
+
+        let load_for_theme = {
+            let wv = web_view.clone();
+            let src = trimmed.clone();
+            Rc::new(move |is_dark: bool| {
+                let html = match kind {
+                    DiagramKind::Mermaid => build_mermaid_html(&src, is_dark),
+                    DiagramKind::Latex => build_latex_html(&src, is_dark),
+                };
+                wv.load_html(&html, None);
+            })
+        };
+        load_for_theme(adw::StyleManager::default().is_dark());
+
+        // Keep inline diagram theme synced with Adwaita Light/Dark for the widget's lifetime
+        {
+            let style_mgr = adw::StyleManager::default();
+            let load_cb = Rc::clone(&load_for_theme);
+            let handler_id = style_mgr.connect_dark_notify(move |mgr| {
+                load_cb(mgr.is_dark());
+            });
+            let slot = Rc::new(RefCell::new(Some(handler_id)));
+            web_view.connect_destroy(move |_| {
+                if let Some(id) = slot.borrow_mut().take() {
+                    adw::StyleManager::default().disconnect(id);
+                }
+            });
+        }
+
+        // Source view for Код mode
+        let lang_hint = match kind {
+            DiagramKind::Mermaid => "mermaid",
+            DiagramKind::Latex => "latex",
+        };
+        let (sv_view, _) = build_source_view(lang_hint, &trimmed, true);
+        let code_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(false)
+            .propagate_natural_height(true)
+            .max_content_height(320)
+            .child(&sv_view)
+            .build();
+
+        let stack = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::Crossfade)
+            .transition_duration(100)
+            .vhomogeneous(false)
+            .hexpand(true)
+            .build();
+        stack.add_named(&web_view, Some("render"));
+        stack.add_named(&code_scroll, Some("code"));
+        stack.set_visible_child_name("render");
+
+        {
+            let st = stack.clone();
+            code_toggle.connect_toggled(move |btn| {
+                st.set_visible_child_name(if btn.is_active() { "code" } else { "render" });
+            });
+        }
+
+        card.append(&stack);
+        Some(card.upcast())
+    }
+
+    #[cfg(not(feature = "preview-webkit"))]
+    {
+        let _ = (kind_str, source, event_handler);
+        None
+    }
 }
 
 /// Builds a **Диаграмма ↔ Код** preview for read-only Mermaid diagrams (`PreviewObjectKind::Mermaid`).

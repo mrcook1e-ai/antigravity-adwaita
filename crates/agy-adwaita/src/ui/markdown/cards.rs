@@ -11,19 +11,64 @@ use crate::state::{PreviewItem, PreviewObjectKind, folder_display_name};
 use super::MarkdownCallbacks;
 use super::inline::collect_cell_markup;
 
+const MAX_INLINE_TABLE_COLS: usize = 6;
+const COMPACT_COL_MAX_CHARS: usize = 22;
+
+struct ParsedTableRow {
+    is_header: bool,
+    cells: Vec<(String, usize)>,
+}
+
+/// Counts visible characters inside a Pango markup string by stripping XML tags and decoding basic entities.
+fn visible_markup_char_len(markup: &str) -> usize {
+    let mut len = 0usize;
+    let mut in_tag = false;
+    let mut chars = markup.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if in_tag => {}
+            '&' => {
+                for next in chars.by_ref() {
+                    if next == ';' {
+                        break;
+                    }
+                }
+                len += 1;
+            }
+            _ => len += 1,
+        }
+    }
+    len
+}
+
+/// Decides which columns should receive extra horizontal expansion space so short badge/version
+/// columns stay compact while prose columns wrap cleanly inside the available container width.
+fn compute_column_expand_flags(col_max_chars: &[usize]) -> Vec<bool> {
+    let n = col_max_chars.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![true];
+    }
+    let threshold = if n <= 2 { 16 } else { COMPACT_COL_MAX_CHARS };
+    let mut flags: Vec<bool> = col_max_chars.iter().map(|&c| c > threshold).collect();
+    if !flags.iter().any(|&f| f) {
+        // Every column is short — let all columns share width evenly rather than bunching left.
+        flags.fill(true);
+    }
+    flags
+}
+
 pub(super) fn render_table(
     events: &[Event<'_>],
     idx: &mut usize,
     alignments: &[Alignment],
     callbacks: &MarkdownCallbacks,
-) -> gtk::ScrolledWindow {
-    let grid = gtk::Grid::builder()
-        .row_spacing(0)
-        .column_spacing(0)
-        .css_classes(["md-table"])
-        .build();
-
-    let mut row_idx: i32 = 0;
+) -> gtk::Widget {
+    let mut rows: Vec<ParsedTableRow> = Vec::new();
 
     while *idx < events.len() {
         match &events[*idx] {
@@ -33,7 +78,7 @@ pub(super) fn render_table(
             }
             Event::Start(Tag::TableHead) => {
                 *idx += 1;
-                let mut col_idx: i32 = 0;
+                let mut cells = Vec::new();
                 while *idx < events.len() {
                     match &events[*idx] {
                         Event::End(TagEnd::TableHead) => {
@@ -43,24 +88,22 @@ pub(super) fn render_table(
                         Event::Start(Tag::TableCell) => {
                             *idx += 1;
                             let markup = collect_cell_markup(events, idx);
-                            let cell = build_table_cell(
-                                &markup,
-                                true,
-                                row_idx,
-                                alignments.get(col_idx as usize).copied(),
-                                &callbacks.on_open_uri,
-                            );
-                            grid.attach(&cell, col_idx, row_idx, 1, 1);
-                            col_idx += 1;
+                            let vis_len = visible_markup_char_len(&markup);
+                            cells.push((markup, vis_len));
                         }
                         _ => *idx += 1,
                     }
                 }
-                row_idx += 1;
+                if !cells.is_empty() {
+                    rows.push(ParsedTableRow {
+                        is_header: true,
+                        cells,
+                    });
+                }
             }
             Event::Start(Tag::TableRow) => {
                 *idx += 1;
-                let mut col_idx: i32 = 0;
+                let mut cells = Vec::new();
                 while *idx < events.len() {
                     match &events[*idx] {
                         Event::End(TagEnd::TableRow) => {
@@ -70,34 +113,105 @@ pub(super) fn render_table(
                         Event::Start(Tag::TableCell) => {
                             *idx += 1;
                             let markup = collect_cell_markup(events, idx);
-                            let cell = build_table_cell(
-                                &markup,
-                                false,
-                                row_idx,
-                                alignments.get(col_idx as usize).copied(),
-                                &callbacks.on_open_uri,
-                            );
-                            grid.attach(&cell, col_idx, row_idx, 1, 1);
-                            col_idx += 1;
+                            let vis_len = visible_markup_char_len(&markup);
+                            cells.push((markup, vis_len));
                         }
                         _ => *idx += 1,
                     }
                 }
-                row_idx += 1;
+                if !cells.is_empty() {
+                    rows.push(ParsedTableRow {
+                        is_header: false,
+                        cells,
+                    });
+                }
             }
             _ => *idx += 1,
         }
     }
 
-    gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_width(false)
-        .propagate_natural_height(true)
-        .overflow(gtk::Overflow::Hidden)
-        .css_classes(["md-table-wrap"])
-        .child(&grid)
-        .build()
+    let col_count = rows
+        .iter()
+        .map(|r| r.cells.len())
+        .max()
+        .unwrap_or(0)
+        .max(alignments.len());
+
+    let mut col_max_chars = vec![0usize; col_count];
+    for row in &rows {
+        for (c, (_, vis_len)) in row.cells.iter().enumerate() {
+            if c < col_count {
+                col_max_chars[c] = col_max_chars[c].max(*vis_len);
+            }
+        }
+    }
+    let expand_flags = compute_column_expand_flags(&col_max_chars);
+    let needs_hscroll = col_count > MAX_INLINE_TABLE_COLS;
+
+    let grid = gtk::Grid::builder()
+        .row_spacing(0)
+        .column_spacing(0)
+        .hexpand(true)
+        .halign(gtk::Align::Fill)
+        .vexpand(false)
+        .valign(gtk::Align::Start)
+        .css_classes(["md-table"])
+        .build();
+
+    let total_rows = rows.len();
+    for (r_idx, row) in rows.iter().enumerate() {
+        let is_last_row = r_idx + 1 == total_rows;
+        for c_idx in 0..col_count {
+            let markup = row
+                .cells
+                .get(c_idx)
+                .map(|(m, _)| m.as_str())
+                .unwrap_or("");
+            let expand = expand_flags.get(c_idx).copied().unwrap_or(true);
+            let is_last_col = c_idx + 1 == col_count;
+            let cell = build_table_cell(
+                markup,
+                row.is_header,
+                r_idx as i32,
+                is_last_row,
+                is_last_col,
+                expand,
+                needs_hscroll,
+                alignments.get(c_idx).copied(),
+                &callbacks.on_open_uri,
+            );
+            grid.attach(&cell, c_idx as i32, r_idx as i32, 1, 1);
+        }
+    }
+
+    if needs_hscroll {
+        gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(false)
+            .propagate_natural_height(true)
+            .vexpand(false)
+            .valign(gtk::Align::Start)
+            .overflow(gtk::Overflow::Hidden)
+            .css_classes(["md-table-wrap"])
+            .child(&grid)
+            .build()
+            .upcast()
+    } else {
+        // Direct container without ScrolledWindow preserves exact GTK4 height-for-width
+        // measurement for wrapped labels: zero trailing empty void and zero runaway columns.
+        let frame = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .halign(gtk::Align::Fill)
+            .vexpand(false)
+            .valign(gtk::Align::Start)
+            .overflow(gtk::Overflow::Hidden)
+            .css_classes(["md-table-wrap"])
+            .build();
+        frame.append(&grid);
+        frame.upcast()
+    }
 }
 
 pub(super) fn build_alert_card(kind: BlockQuoteKind, children: Vec<gtk::Widget>) -> gtk::Box {
@@ -389,10 +503,15 @@ pub(super) fn build_image_preview_card(
     card
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_table_cell(
     markup: &str,
     is_header: bool,
     row_idx: i32,
+    is_last_row: bool,
+    is_last_col: bool,
+    expand: bool,
+    in_hscroll: bool,
     alignment: Option<Alignment>,
     on_open_uri: &Rc<dyn Fn(&str)>,
 ) -> gtk::Label {
@@ -404,17 +523,33 @@ fn build_table_cell(
 
     let lbl = gtk::Label::builder()
         .halign(gtk::Align::Fill)
-        .hexpand(true)
+        .valign(gtk::Align::Fill)
+        .hexpand(expand)
+        .vexpand(false)
         .xalign(xalign)
-        .wrap(true)
+        .yalign(0.0)
+        .wrap(expand || in_hscroll)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .selectable(true)
         .css_classes(["md-table-cell"])
         .build();
+
+    if expand {
+        lbl.set_width_chars(0);
+        if in_hscroll {
+            lbl.set_max_width_chars(28);
+        }
+    }
     if is_header {
         lbl.add_css_class("md-table-header");
     } else if row_idx % 2 == 0 {
         lbl.add_css_class("md-table-row-alt");
+    }
+    if is_last_row {
+        lbl.add_css_class("md-table-last-row");
+    }
+    if is_last_col {
+        lbl.add_css_class("md-table-last-col");
     }
 
     lbl.set_markup(markup);
@@ -426,4 +561,35 @@ fn build_table_cell(
     });
 
     lbl
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compute_column_expand_flags, visible_markup_char_len};
+
+    #[test]
+    fn computes_visible_length_ignoring_pango_markup_tags() {
+        assert_eq!(visible_markup_char_len("<b>Phase 0</b>"), 7);
+        assert_eq!(
+            visible_markup_char_len("<tt>v0.3.0</tt> &amp; ok"),
+            11
+        );
+        assert_eq!(visible_markup_char_len(""), 0);
+    }
+
+    #[test]
+    fn keeps_compact_columns_tight_and_expands_prose_columns() {
+        // Phase | Version | Main result | System deps
+        assert_eq!(
+            compute_column_expand_flags(&[7, 10, 140, 85]),
+            vec![false, false, true, true]
+        );
+        // All short columns share width evenly
+        assert_eq!(
+            compute_column_expand_flags(&[6, 8, 5]),
+            vec![true, true, true]
+        );
+        // Single column always expands
+        assert_eq!(compute_column_expand_flags(&[5]), vec![true]);
+    }
 }

@@ -129,12 +129,34 @@ impl CodeBlockWidget {
         let (view, buffer) = build_source_view(info, "", show_line_numbers);
 
         if let Some(preview_cb) = on_preview {
-            let preview_btn = gtk::Button::builder()
-                .icon_name("view-reveal-symbolic")
-                .tooltip_text("Открыть в панели предпросмотра")
-                .focus_on_click(false)
-                .css_classes(["flat", "code-copy-btn"])
-                .build();
+            let (init_disp, _) = normalize_language_id(info);
+            let is_mermaid_init = init_disp.eq_ignore_ascii_case("mermaid");
+            let preview_btn = if is_mermaid_init {
+                let inner = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(5)
+                    .build();
+                inner.append(&gtk::Image::from_icon_name("view-reveal-symbolic"));
+                inner.append(
+                    &gtk::Label::builder()
+                        .label("Диаграмма")
+                        .css_classes(["caption"])
+                        .build(),
+                );
+                gtk::Button::builder()
+                    .child(&inner)
+                    .tooltip_text("Открыть визуальную диаграмму Mermaid в панели предпросмотра")
+                    .focus_on_click(false)
+                    .css_classes(["flat", "code-copy-btn"])
+                    .build()
+            } else {
+                gtk::Button::builder()
+                    .icon_name("view-reveal-symbolic")
+                    .tooltip_text("Открыть в панели предпросмотра")
+                    .focus_on_click(false)
+                    .css_classes(["flat", "code-copy-btn"])
+                    .build()
+            };
             let buf_for_prev = buffer.clone();
             let info_for_prev = Rc::clone(&current_info);
             preview_btn.connect_clicked(move |_| {
