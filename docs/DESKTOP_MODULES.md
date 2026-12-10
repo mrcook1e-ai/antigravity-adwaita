@@ -151,7 +151,7 @@ flowchart TB
 | Фича / подмодуль | Референсы | Статус | Детали / пробелы |
 |---|---|---|---|
 | `+ Новый чат` (`Ctrl+N`), сворачивание (`Ctrl+B`), быстрые разделы | Claude Desktop, OpenCode | `✅` | «Лимиты и статистика», «MCP и навыки» |
-| **Inbox / Центр внимания (Mission Control)** | Antigravity Inbox, Claude Code Desktop | `⬜` | Единый список сессий, ждущих апрува / завершивших работу / упавших с ошибкой |
+| **Inbox / Центр внимания (Mission Control)** | Antigravity Inbox, Claude Code Desktop | `✅` | Раздел «Входящие» в левой панели: апрувы → ошибки → готовые фоновые чаты со счётчиком и сбросом |
 | **Поиск и фильтрация сессий** (fuzzy, поиск по тексту, фильтры по статусу) | Claude Code, Codex | `🟡` | Сейчас substring-поиск только по заголовку |
 | Быстрые разделы: **Библиотека артефактов**, **Автоматизации (Cron)**, **Рецепты** | Claude Desktop, Goose | `⬜` | Отсутствуют |
 
@@ -184,16 +184,16 @@ flowchart TB
 ### 4.1. Оболочка и управление панелями
 | Фича / подмодуль | Референсы | Статус | Детали / пробелы |
 |---|---|---|---|
-| Модульный стек + Single Tab + ресайз ширины (280–880px) | VS Code, OpenCode | `✅` | Порядок, скрытие и ширина сохраняются |
-| **Вкладки (Tab Bar) открытых файлов/артефактов** внутри `Просмотр` | Claude Code, Cursor, Zed, GNOME Builder | `⬜` | Сейчас открыт строго один объект |
-| **Сохранение вертикальных позиций сплиттеров (`gtk::Paned`)** | VS Code, GNOME Builder | `⬜` | Сбрасываются при пересборке |
+| Модульный стек + Workspace-режим + ресайз ширины (280–880px) | VS Code, OpenCode | `✅` | Workspace (свитчер + нижний терминал) и Stacked, порядок/скрытие/ширина сохраняются |
+| **Вкладки (Tab Bar) открытых файлов/артефактов** внутри `Просмотр` | Claude Code, Cursor, Zed, GNOME Builder | `✅` | `adw::TabBar` + `TabView`, `Ctrl+W`, drag-reorder, маркер `•`, подтверждение закрытия dirty |
+| **Сохранение вертикальных позиций сплиттеров (`gtk::Paned`)** | VS Code, GNOME Builder | `✅` | Сохраняются в `config.json` для `Stacked` и шторки `Терминал` (Phase 1) |
 
 ### 4.2. Файлы проекта (Project File Explorer)
 | Фича / подмодуль | Референсы | Статус | Детали / пробелы |
 |---|---|---|---|
-| **Дерево директорий проекта** (`gtk::TreeListModel` + `ListView`, `.gitignore`, тоггл скрытых, `additionalDirectories`) | Cursor, Zed, Claude Code, GNOME Builder | `⬜` | Полностью отсутствует |
-| **Живой File Watcher** (`gio::FileMonitor`) и **Git-декорации** (`M`/`A`/`U`/`D`) | VS Code, Zed, Cursor | `⬜` | Авто-обновление при правках агента |
-| **Действия**: открыть во вкладке, **«В контекст `@`» в 1 клик**, Drag-and-Drop в чат, CRUD файлов, копировать путь | Cursor, Zed, Claude Code | `⬜` | Прямой мост Обзор → Композер |
+| **Дерево директорий проекта** (`gtk::TreeListModel` + `ListView`, `.gitignore`, тоггл скрытых, `additionalDirectories`) | Cursor, Zed, Claude Code, GNOME Builder | `✅` | `ui/preview_pane/files_panel/` + `file_tree.rs` (Phase 1) |
+| **Живой File Watcher** (`gio::FileMonitor`) и **Git-декорации** (`M`/`A`/`U`/`D`) | VS Code, Zed, Cursor | `✅` | Дебаунс 260мс, проброс бейджей на родительские папки, без сброса раскрытых веток |
+| **Действия**: открыть во вкладке, **«В контекст `@`» в 1 клик**, Drag-and-Drop в чат, CRUD файлов, копировать путь | Cursor, Zed, Claude Code | `✅` | Быстрый фильтр, `Ctrl+P`, кнопка `@`, DnD в композер, создание/переименование/корзина |
 | **Полнотекстовый поиск по проекту** (`ripgrep`-стиль) | VS Code, Zed, Cursor | `⬜` | Поиск по коду с переходом к строке |
 
 ### 4.3. Git-изменения и Code Review
@@ -210,16 +210,16 @@ flowchart TB
 ### 4.4. Терминал и процессы (Terminal & Runners)
 | Фича / подмодуль | Референсы | Статус | Детали / пробелы |
 |---|---|---|---|
-| **Настоящий PTY-терминал (`vte4`)**: `$SHELL`, постоянный `cd`/env, ANSI/TrueColor, TUI, `Ctrl+C`, поиск, кликабельные пути | VS Code, Zed, Claude Code, Codex | `⬜` | Сейчас одноразовый `/bin/sh -c` раннер (30с); `vte-2.91-gtk4 0.84.1` уже есть в системе |
-| **Вкладки терминала + терминал в выбранном Git Worktree** | Codex, Conductor, Warp | `⬜` | Отсутствует |
-| Мост **Terminal → Chat** («Отправить выделение / ошибку в контекст») | Warp, Cursor, Claude Code | `🟡` | Сейчас отправляется только весь последний вывод целиком |
+| **Настоящий PTY-терминал (`vte4`)**: `$SHELL`, постоянный `cd`/env, ANSI/TrueColor, TUI, `Ctrl+C`, поиск, кликабельные пути | VS Code, Zed, Claude Code, Codex | `✅` | `ui/preview_pane/terminal/` на `vte4 0.10`: Adwaita Light/Dark палитра, OSC 7/8, `file:line` → редактор (Phase 1) |
+| **Вкладки терминала + терминал в выбранном Git Worktree** | Codex, Conductor, Warp | `✅` | `adw::TabBar`/`TabView` (`+`), меню выбора worktree при >1 worktree |
+| Мост **Terminal → Chat** («Отправить выделение / ошибку в контекст») | Warp, Cursor, Claude Code | `✅` | Отправка выделения и последних 40 строк буфера прямо в композер |
 | **Менеджер фоновых процессов / Dev-серверов** (порты, логи, Stop/Restart, «Открыть в Web Preview») | Claude Code Desktop, Antigravity | `⬜` | Отсутствует |
 
 ### 4.5. Просмотр и редактирование артефактов / файлов (Universal Viewer)
 | Формат / возможность | Референсы | Статус | Детали / пробелы |
 |---|---|---|---|
-| **Исходный код** (`GtkSourceView5`) с **редактированием** (`Ctrl+S`, Undo/Redo, `Ctrl+F`) | Zed, Claude Code | `🟡` | Сейчас строго read-only |
-| **Markdown** (`.md`, планы, walkthroughs, `SKILL.md`): переключатель **Rendered ↔ Source/Edit** + комментирование плана | Claude Docs, Antigravity | `🟡` | Только нативный read-only рендер |
+| **Исходный код** (`GtkSourceView5`) с **редактированием** (`Ctrl+S`, Undo/Redo, `Ctrl+F`) | Zed, Claude Code | `✅` | `ui/preview_pane/viewer/`: редактирование, `Ctrl+S`, Undo/Redo, `sv::SearchContext`, dirty-guard (Phase 1) |
+| **Markdown** (`.md`, планы, walkthroughs, `SKILL.md`): переключатель **Rendered ↔ Source/Edit** + комментирование плана | Claude Docs, Antigravity | `🟡` | Есть переключатель «Просмотр ↔ Код» с живым перерендером; комментирование плана — в Phase 2 |
 | **Web / HTML / Live Localhost Preview (`WebKitGTK6`)**: адресная строка, Reload, viewport, DevTools/Console | Claude Code, OpenCode, Antigravity | `⬜` | Требует `webkitgtk6.0-devel` (фича `preview-webkit`) |
 | **Visual Feedback Loop** из Web Preview (скриншот, выбор элемента, console errors → в чат) | Claude Code Desktop, Antigravity | `⬜` | Поверх `WebKitGTK6` |
 | **SVG**: Zoom/Pan, шахматный фон прозрачности, переключатель **Visual ↔ XML Code** | Claude Artifacts | `🟡` | Сейчас статичный `gtk::Picture` |
