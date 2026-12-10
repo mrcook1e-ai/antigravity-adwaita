@@ -206,7 +206,9 @@ impl MainWindow {
                         badge: Some("diff".to_string()),
                         kind: PreviewObjectKind::RawDiff {
                             path: full_path,
+                            rel_path: Some(rel_path),
                             diff_text: diff,
+                            allow_hunk_ops: true,
                         },
                     };
                     self.open_preview_item(item);
@@ -231,6 +233,78 @@ impl MainWindow {
             BackendEvent::GitFileActionFinished { message, is_error } => {
                 if is_error {
                     self.show_toast(&format!("⚠ {message}"));
+                } else {
+                    self.show_toast(&message);
+                }
+            }
+            BackendEvent::GitLogLoaded {
+                cwd,
+                commits,
+                error,
+            } => {
+                if let Some(err) = error {
+                    self.show_toast(&format!("⚠ git log: {err}"));
+                } else if normalize_dir_path(&cwd) == self.state.borrow().cwd {
+                    self.preview_pane.set_git_log(&commits);
+                }
+            }
+            BackendEvent::GitStashesLoaded { cwd, stashes } => {
+                if normalize_dir_path(&cwd) == self.state.borrow().cwd {
+                    self.preview_pane.set_git_stashes(&stashes);
+                }
+            }
+            BackendEvent::GitBranchDiffLoaded {
+                base_branch,
+                current_branch,
+                diff_text,
+                for_agent_review,
+                error,
+            } => {
+                if let Some(err) = error {
+                    self.show_toast(&format!("⚠ Ошибка diff ветки: {err}"));
+                } else if let Some(diff) = diff_text {
+                    if for_agent_review {
+                        self.composer
+                            .add_attachment(crate::state::ComposerAttachment::ShellOutput {
+                                command: format!("git diff {base_branch}...{current_branch}"),
+                                output: diff,
+                            });
+                        self.composer.focus_input();
+                        self.show_toast(&format!(
+                            "Diff ветки {current_branch} к {base_branch} прикреплён для ревью"
+                        ));
+                    } else {
+                        let cwd = self.state.borrow().cwd.clone();
+                        let item = PreviewItem {
+                            id: format!("branchdiff:{base_branch}...{current_branch}"),
+                            title: format!("{current_branch} ↔ {base_branch}"),
+                            subtitle: Some(format!("git diff {base_branch}...{current_branch}")),
+                            icon_name: "agy-git-diff-symbolic",
+                            badge: Some("branch".to_string()),
+                            kind: PreviewObjectKind::RawDiff {
+                                path: cwd,
+                                rel_path: None,
+                                diff_text: diff,
+                                allow_hunk_ops: false,
+                            },
+                        };
+                        self.open_preview_item(item);
+                    }
+                } else {
+                    self.show_toast(&format!(
+                        "Нет отличий между {current_branch} и {base_branch}"
+                    ));
+                }
+            }
+            BackendEvent::GitPullRequestCreated {
+                url,
+                message,
+                is_error,
+            } => {
+                if is_error {
+                    self.show_toast(&format!("⚠ {message}"));
+                } else if let Some(pr_url) = url {
+                    self.show_toast(&format!("PR создан: {pr_url}"));
                 } else {
                     self.show_toast(&message);
                 }

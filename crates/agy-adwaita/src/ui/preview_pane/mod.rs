@@ -21,7 +21,10 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 use libadwaita as adw;
 
-use crate::state::{GitFileChange, PreviewItem, RightModuleId, RightPaneLayout, SubagentItem};
+use crate::state::{
+    GitCommitEntry, GitHunkAction, GitRepoInfo, GitReviewComment, GitStashAction, GitStashEntry,
+    GitSyncAction, PreviewItem, PreviewObjectKind, RightModuleId, RightPaneLayout, SubagentItem,
+};
 
 use self::shell::{ModulePanel, build_module_panel, build_shell_chrome, wire_resize_handle};
 pub(in crate::ui::preview_pane) use self::tab_bar::TabPageSlot;
@@ -48,7 +51,45 @@ pub enum PreviewEvent {
         rel_path: String,
         untracked: bool,
     },
+    ApplyGitHunk {
+        rel_path: String,
+        patch: String,
+        action: GitHunkAction,
+    },
+    CommitGit {
+        message: String,
+        amend: bool,
+    },
+    GenerateCommitMessage,
+    GitSync(GitSyncAction),
+    GitStash(GitStashAction),
+    LoadGitLog,
+    OpenGitCommit {
+        hash: String,
+        subject: String,
+    },
+    LoadBranchDiff {
+        base_branch: String,
+    },
+    ReviewBranchWithAgent {
+        base_branch: String,
+    },
+    CreatePullRequest {
+        base_branch: String,
+    },
+    SendReviewComments {
+        prompt: String,
+    },
     AttachGitDiff,
+    AttachScreenshot {
+        name: String,
+        png_bytes: Vec<u8>,
+    },
+    AttachWebConsoleErrors {
+        url: String,
+        errors: String,
+    },
+    OpenWebPreviewUrl(String),
     OpenSubagent {
         child_session_id: String,
         role: String,
@@ -115,14 +156,8 @@ pub struct PreviewPane {
     pub(super) objects_list: gtk::ListBox,
     pub(super) objects_scroll: gtk::ScrolledWindow,
     pub(super) objects_empty: gtk::Box,
-    pub(super) git_branch_label: gtk::Label,
-    pub(super) git_list: gtk::ListBox,
-    pub(super) git_scroll: gtk::ScrolledWindow,
-    pub(super) git_empty: gtk::Box,
-    pub(super) git_empty_title: gtk::Label,
-    pub(super) git_empty_desc: gtk::Label,
-    pub(super) git_attach_btn: gtk::Button,
-    pub(super) git_changes: Rc<RefCell<Vec<GitFileChange>>>,
+    pub(in crate::ui::preview_pane) git_panel: git_panel::GitPanel,
+    pub(in crate::ui::preview_pane) review_comments: Rc<RefCell<Vec<GitReviewComment>>>,
     pub(super) agent_empty: gtk::Box,
     pub(super) agent_todo_section: gtk::Box,
     pub(super) agent_todo_hdr: gtk::Label,
@@ -146,7 +181,12 @@ impl PreviewPane {
         let preview_widgets = build_preview_tabs_panel();
         let files_panel = files_panel::FilesPanel::new(Rc::clone(&event_handler));
         let objects_widgets = objects::build_objects_panel();
-        let git_widgets = git_panel::build_git_panel();
+        let review_comments: Rc<RefCell<Vec<GitReviewComment>>> =
+            Rc::new(RefCell::new(Vec::new()));
+        let git_panel = git_panel::GitPanel::new(
+            Rc::clone(&event_handler),
+            Rc::clone(&review_comments),
+        );
         let agent_widgets = agent_panel::build_agent_panel();
         let terminal_panel = terminal::TerminalPanel::new(Rc::clone(&event_handler));
 
@@ -156,7 +196,7 @@ impl PreviewPane {
             (RightModuleId::Preview, preview_widgets.stack.clone().upcast()),
             (RightModuleId::Files, files_panel.root.clone().upcast()),
             (RightModuleId::Objects, objects_widgets.root.clone().upcast()),
-            (RightModuleId::Git, git_widgets.root.clone().upcast()),
+            (RightModuleId::Git, git_panel.root.clone().upcast()),
             (RightModuleId::Agent, agent_widgets.scroll.clone().upcast()),
         ];
         for (id, body) in primary_bodies {
@@ -175,7 +215,6 @@ impl PreviewPane {
             ),
         );
 
-        let git_changes: Rc<RefCell<Vec<GitFileChange>>> = Rc::new(RefCell::new(Vec::new()));
         let agent_subagents: Rc<RefCell<Vec<SubagentItem>>> = Rc::new(RefCell::new(Vec::new()));
 
         let mode_btn = shell_widgets.mode_btn.clone();
@@ -200,14 +239,8 @@ impl PreviewPane {
             objects_list: objects_widgets.list.clone(),
             objects_scroll: objects_widgets.scroll.clone(),
             objects_empty: objects_widgets.empty.clone(),
-            git_branch_label: git_widgets.branch_label.clone(),
-            git_list: git_widgets.list.clone(),
-            git_scroll: git_widgets.scroll.clone(),
-            git_empty: git_widgets.empty.clone(),
-            git_empty_title: git_widgets.empty_title.clone(),
-            git_empty_desc: git_widgets.empty_desc.clone(),
-            git_attach_btn: git_widgets.attach_btn.clone(),
-            git_changes: Rc::clone(&git_changes),
+            git_panel,
+            review_comments,
             agent_empty: agent_widgets.empty.clone(),
             agent_todo_section: agent_widgets.todo_section.clone(),
             agent_todo_hdr: agent_widgets.todo_hdr.clone(),
@@ -227,7 +260,6 @@ impl PreviewPane {
         pane.wire_preview_tabs(&preview_widgets);
 
         agent_panel::wire_agent_panel(&agent_widgets, &pane, &agent_subagents, &event_handler);
-        git_panel::wire_git_panel(&git_widgets, &git_changes, &event_handler);
         objects::wire_objects_panel(&objects_widgets, &pane);
 
         pane.sync_tab_chrome();
@@ -282,6 +314,69 @@ impl PreviewPane {
 
     pub fn show_git_tab(&self) {
         self.activate_module(RightModuleId::Git);
+    }
+
+    pub fn set_git_info(&self, info: Option<&GitRepoInfo>) {
+        self.files_panel.set_git_info(info);
+        self.terminal_panel
+            .set_worktrees(info.map(|r| r.worktrees.as_slice()).unwrap_or(&[]));
+        let badge = self.git_panel.set_git_info(info);
+        self.set_module_badge(RightModuleId::Git, badge);
+    }
+
+    #[allow(dead_code)]
+    pub fn set_session_edited_paths(&self, paths: &[String]) {
+        self.git_panel.set_session_edited_paths(paths);
+    }
+
+    #[allow(dead_code)]
+    pub fn set_git_log(&self, commits: &[GitCommitEntry]) {
+        self.git_panel.set_git_log(commits);
+    }
+
+    #[allow(dead_code)]
+    pub fn set_git_stashes(&self, stashes: &[GitStashEntry]) {
+        self.git_panel.set_git_stashes(stashes);
+    }
+
+    #[allow(dead_code)]
+    pub fn set_commit_message_draft(&self, msg: &str) {
+        self.git_panel.set_commit_message_draft(msg);
+    }
+
+    #[allow(dead_code)]
+    pub fn sync_review_comments(&self) {
+        self.git_panel.sync_review_comments();
+    }
+
+    #[allow(dead_code)]
+    pub fn open_web_preview_url(&self, url: &str) {
+        let trimmed = url.trim();
+        let normalized = if trimmed.contains("://") {
+            trimmed.to_string()
+        } else {
+            format!("http://{trimmed}")
+        };
+        let title = normalized
+            .strip_prefix("http://")
+            .or_else(|| normalized.strip_prefix("https://"))
+            .unwrap_or(&normalized)
+            .split('/')
+            .next()
+            .unwrap_or("Web Preview")
+            .to_string();
+        let item = PreviewItem {
+            id: format!("web:{normalized}"),
+            title,
+            subtitle: Some(normalized.clone()),
+            icon_name: "web-browser-symbolic",
+            badge: Some("web".to_string()),
+            kind: PreviewObjectKind::WebPreview {
+                url: Some(normalized),
+                html_path: None,
+            },
+        };
+        self.show_item(item);
     }
 
     pub fn show_agent_tab(&self) {

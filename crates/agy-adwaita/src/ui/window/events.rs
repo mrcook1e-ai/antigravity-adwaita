@@ -76,6 +76,85 @@ impl MainWindow {
             } => {
                 self.confirm_revert_git_file(rel_path, untracked);
             }
+            PreviewEvent::ApplyGitHunk {
+                rel_path,
+                patch,
+                action,
+            } => {
+                let cwd = self.state.borrow().cwd.clone();
+                self.backend.apply_git_hunk(cwd, rel_path, patch, action);
+            }
+            PreviewEvent::CommitGit { message, amend } => {
+                let cwd = self.state.borrow().cwd.clone();
+                self.backend.commit_git(cwd, message, amend);
+            }
+            PreviewEvent::GenerateCommitMessage => {
+                let cwd = self.state.borrow().cwd.clone();
+                let label = format!("git-diff ({})", folder_display_name(&cwd));
+                self.composer
+                    .add_attachment(ComposerAttachment::GitDiff { cwd, label });
+                self.show_toast("git diff прикреплён для генерации commit message");
+            }
+            PreviewEvent::GitSync(action) => {
+                let cwd = self.state.borrow().cwd.clone();
+                self.backend.git_sync(cwd, action);
+            }
+            PreviewEvent::GitStash(action) => {
+                let cwd = self.state.borrow().cwd.clone();
+                self.backend.git_stash(cwd, action);
+            }
+            PreviewEvent::LoadGitLog => {
+                let cwd = self.state.borrow().cwd.clone();
+                self.backend.load_git_log(cwd.clone(), 50);
+                self.backend.load_git_stashes(cwd);
+            }
+            PreviewEvent::OpenGitCommit { hash, subject } => {
+                let cwd = self.state.borrow().cwd.clone();
+                self.backend.load_git_commit_diff(cwd, hash, subject);
+            }
+            PreviewEvent::LoadBranchDiff { base_branch } => {
+                let cwd = self.state.borrow().cwd.clone();
+                self.backend.load_branch_diff(cwd, base_branch, false);
+            }
+            PreviewEvent::ReviewBranchWithAgent { base_branch } => {
+                let cwd = self.state.borrow().cwd.clone();
+                self.backend.load_branch_diff(cwd, base_branch, true);
+            }
+            PreviewEvent::CreatePullRequest { base_branch } => {
+                let cwd = self.state.borrow().cwd.clone();
+                self.backend.create_pull_request(cwd, base_branch);
+            }
+            PreviewEvent::SendReviewComments { prompt } => {
+                self.composer.add_attachment(ComposerAttachment::ShellOutput {
+                    command: "Code Review Comments".to_string(),
+                    output: prompt,
+                });
+                self.composer.focus_input();
+                self.show_toast("Комментарии ревью добавлены в чат");
+            }
+            PreviewEvent::AttachScreenshot { name, png_bytes } => {
+                self.composer.add_attachment(ComposerAttachment::Image {
+                    name,
+                    mime_type: "image/png".to_string(),
+                    bytes: png_bytes,
+                    source_path: None,
+                });
+                self.composer.focus_input();
+                self.show_toast("Скриншот превью прикреплён к сообщению");
+            }
+            PreviewEvent::AttachWebConsoleErrors { url, errors } => {
+                self.composer.add_attachment(ComposerAttachment::ShellOutput {
+                    command: format!("Web Console ({url})"),
+                    output: errors,
+                });
+                self.composer.focus_input();
+                self.show_toast("Ошибки консоли прикреплены к сообщению");
+            }
+            PreviewEvent::OpenWebPreviewUrl(url) => {
+                self.preview_pane.open_web_preview_url(&url);
+                self.preview_toggle_btn.set_visible(true);
+                self.right_split.set_show_sidebar(true);
+            }
             PreviewEvent::AttachGitDiff => {
                 let cwd = self.state.borrow().cwd.clone();
                 let label = format!("git-diff ({})", folder_display_name(&cwd));

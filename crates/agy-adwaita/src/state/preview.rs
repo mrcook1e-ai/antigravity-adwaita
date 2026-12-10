@@ -12,7 +12,9 @@ pub enum PreviewObjectKind {
     },
     RawDiff {
         path: PathBuf,
+        rel_path: Option<String>,
         diff_text: String,
+        allow_hunk_ops: bool,
     },
     Code {
         lang: String,
@@ -31,6 +33,17 @@ pub enum PreviewObjectKind {
     },
     MarkdownText {
         markdown: String,
+    },
+    WebPreview {
+        url: Option<String>,
+        html_path: Option<PathBuf>,
+    },
+    Mermaid {
+        source: String,
+        file_path: Option<PathBuf>,
+    },
+    Latex {
+        source: String,
     },
 }
 

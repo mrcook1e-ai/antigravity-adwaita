@@ -14,7 +14,10 @@ use agy_acp::{
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use crate::state::{ComposerAttachment, GitRepoInfo, LaunchConfig};
+use crate::state::{
+    ComposerAttachment, GitCommitEntry, GitHunkAction, GitRepoInfo, GitStashAction, GitStashEntry,
+    GitSyncAction, LaunchConfig,
+};
 
 #[allow(unused_imports)]
 pub use git::{parse_git_porcelain_status, parse_git_worktrees, resolve_git_info};
@@ -52,6 +55,46 @@ pub enum BackendCommand {
         cwd: PathBuf,
         rel_path: String,
         untracked: bool,
+    },
+    ApplyGitHunk {
+        cwd: PathBuf,
+        rel_path: String,
+        patch: String,
+        action: GitHunkAction,
+    },
+    CommitGit {
+        cwd: PathBuf,
+        message: String,
+        amend: bool,
+    },
+    GitSync {
+        cwd: PathBuf,
+        action: GitSyncAction,
+    },
+    GitStash {
+        cwd: PathBuf,
+        action: GitStashAction,
+    },
+    LoadGitLog {
+        cwd: PathBuf,
+        limit: usize,
+    },
+    LoadGitCommitDiff {
+        cwd: PathBuf,
+        hash: String,
+        subject: String,
+    },
+    LoadBranchDiff {
+        cwd: PathBuf,
+        base_branch: String,
+        for_agent_review: bool,
+    },
+    CreatePullRequest {
+        cwd: PathBuf,
+        base_branch: String,
+    },
+    LoadGitStashes {
+        cwd: PathBuf,
     },
     ScanWorkspaceFiles {
         cwd: PathBuf,
@@ -166,6 +209,27 @@ pub enum BackendEvent {
         error: Option<String>,
     },
     GitFileActionFinished {
+        message: String,
+        is_error: bool,
+    },
+    GitLogLoaded {
+        cwd: PathBuf,
+        commits: Vec<GitCommitEntry>,
+        error: Option<String>,
+    },
+    GitStashesLoaded {
+        cwd: PathBuf,
+        stashes: Vec<GitStashEntry>,
+    },
+    GitBranchDiffLoaded {
+        base_branch: String,
+        current_branch: String,
+        diff_text: Option<String>,
+        for_agent_review: bool,
+        error: Option<String>,
+    },
+    GitPullRequestCreated {
+        url: Option<String>,
         message: String,
         is_error: bool,
     },
@@ -323,6 +387,70 @@ impl BackendController {
             rel_path,
             untracked,
         });
+    }
+
+    #[allow(dead_code)]
+    pub fn apply_git_hunk(
+        &self,
+        cwd: PathBuf,
+        rel_path: String,
+        patch: String,
+        action: GitHunkAction,
+    ) {
+        self.send(BackendCommand::ApplyGitHunk {
+            cwd,
+            rel_path,
+            patch,
+            action,
+        });
+    }
+
+    #[allow(dead_code)]
+    pub fn commit_git(&self, cwd: PathBuf, message: String, amend: bool) {
+        self.send(BackendCommand::CommitGit {
+            cwd,
+            message,
+            amend,
+        });
+    }
+
+    #[allow(dead_code)]
+    pub fn git_sync(&self, cwd: PathBuf, action: GitSyncAction) {
+        self.send(BackendCommand::GitSync { cwd, action });
+    }
+
+    #[allow(dead_code)]
+    pub fn git_stash(&self, cwd: PathBuf, action: GitStashAction) {
+        self.send(BackendCommand::GitStash { cwd, action });
+    }
+
+    #[allow(dead_code)]
+    pub fn load_git_log(&self, cwd: PathBuf, limit: usize) {
+        self.send(BackendCommand::LoadGitLog { cwd, limit });
+    }
+
+    #[allow(dead_code)]
+    pub fn load_git_commit_diff(&self, cwd: PathBuf, hash: String, subject: String) {
+        self.send(BackendCommand::LoadGitCommitDiff { cwd, hash, subject });
+    }
+
+    #[allow(dead_code)]
+    pub fn load_branch_diff(&self, cwd: PathBuf, base_branch: String, for_agent_review: bool) {
+        self.send(BackendCommand::LoadBranchDiff {
+            cwd,
+            base_branch,
+            for_agent_review,
+        });
+    }
+
+    #[allow(dead_code)]
+    pub fn create_pull_request(&self, cwd: PathBuf, base_branch: String) {
+        self.send(BackendCommand::CreatePullRequest { cwd, base_branch });
+    }
+
+    #[allow(dead_code)]
+    pub fn load_git_stashes(&self, cwd: PathBuf) {
+        self.send(BackendCommand::LoadGitStashes { cwd });
     }
 
     pub fn scan_workspace_files(&self, cwd: PathBuf) {

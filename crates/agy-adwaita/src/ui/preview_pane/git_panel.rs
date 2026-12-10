@@ -5,156 +5,158 @@ use std::rc::Rc;
 use gtk4 as gtk;
 use gtk::prelude::*;
 
-use crate::state::{GitFileChange, GitRepoInfo, RightModuleId, folder_display_name};
+use crate::state::{
+    GitCommitEntry, GitFileChange, GitRepoInfo, GitReviewComment, GitStashEntry,
+    folder_display_name,
+};
 
-use super::{PreviewEvent, PreviewEventHandler, PreviewPane, emit_preview_event};
+use super::{PreviewEvent, PreviewEventHandler, emit_preview_event};
 
-pub(super) struct GitPanelWidgets {
+#[derive(Clone)]
+pub(in crate::ui::preview_pane) struct GitPanel {
     pub root: gtk::Box,
-    pub branch_label: gtk::Label,
-    pub list: gtk::ListBox,
-    pub scroll: gtk::ScrolledWindow,
-    pub empty: gtk::Box,
-    pub empty_title: gtk::Label,
-    pub empty_desc: gtk::Label,
-    pub refresh_btn: gtk::Button,
-    pub attach_btn: gtk::Button,
+    branch_label: gtk::Label,
+    list: gtk::ListBox,
+    scroll: gtk::ScrolledWindow,
+    empty: gtk::Box,
+    empty_title: gtk::Label,
+    empty_desc: gtk::Label,
+    attach_btn: gtk::Button,
+    changes: Rc<RefCell<Vec<GitFileChange>>>,
+    review_comments: Rc<RefCell<Vec<GitReviewComment>>>,
+    event_handler: PreviewEventHandler,
 }
 
-pub(super) fn build_git_panel() -> GitPanelWidgets {
-    let git_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(0)
-        .vexpand(true)
-        .build();
+impl GitPanel {
+    pub fn new(
+        event_handler: PreviewEventHandler,
+        review_comments: Rc<RefCell<Vec<GitReviewComment>>>,
+    ) -> Self {
+        let git_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .vexpand(true)
+            .build();
 
-    let git_hdr = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(6)
-        .valign(gtk::Align::Center)
-        .css_classes(["workspace-sub-bar"])
-        .build();
-    let git_icon = gtk::Image::from_icon_name("agy-git-branch-symbolic");
-    git_icon.add_css_class("sidebar-nav-icon");
-    let git_branch_label = gtk::Label::builder()
-        .label("Нет Git-репозитория")
-        .halign(gtk::Align::Start)
-        .hexpand(true)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .css_classes(["caption", "heading"])
-        .build();
-    let git_attach_btn = gtk::Button::builder()
-        .icon_name("mail-attachment-symbolic")
-        .tooltip_text("Прикрепить git diff к следующему сообщению")
-        .focus_on_click(false)
-        .sensitive(false)
-        .css_classes(["flat", "circular", "capsule-mini-btn"])
-        .build();
-    let git_refresh_btn = gtk::Button::builder()
-        .icon_name("view-refresh-symbolic")
-        .tooltip_text("Обновить git status")
-        .focus_on_click(false)
-        .css_classes(["flat", "circular", "capsule-mini-btn"])
-        .build();
-    git_hdr.append(&git_icon);
-    git_hdr.append(&git_branch_label);
-    git_hdr.append(&git_attach_btn);
-    git_hdr.append(&git_refresh_btn);
+        let git_hdr = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .valign(gtk::Align::Center)
+            .css_classes(["workspace-sub-bar"])
+            .build();
+        let git_icon = gtk::Image::from_icon_name("agy-git-branch-symbolic");
+        git_icon.add_css_class("sidebar-nav-icon");
+        let git_branch_label = gtk::Label::builder()
+            .label("Нет Git-репозитория")
+            .halign(gtk::Align::Start)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["caption", "heading"])
+            .build();
+        let git_attach_btn = gtk::Button::builder()
+            .icon_name("mail-attachment-symbolic")
+            .tooltip_text("Прикрепить git diff к следующему сообщению")
+            .focus_on_click(false)
+            .sensitive(false)
+            .css_classes(["flat", "circular", "capsule-mini-btn"])
+            .build();
+        let git_refresh_btn = gtk::Button::builder()
+            .icon_name("view-refresh-symbolic")
+            .tooltip_text("Обновить git status")
+            .focus_on_click(false)
+            .css_classes(["flat", "circular", "capsule-mini-btn"])
+            .build();
+        git_hdr.append(&git_icon);
+        git_hdr.append(&git_branch_label);
+        git_hdr.append(&git_attach_btn);
+        git_hdr.append(&git_refresh_btn);
 
-    let git_list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::Single)
-        .css_classes(["navigation-sidebar", "preview-objects-list"])
-        .build();
+        let git_list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::Single)
+            .css_classes(["navigation-sidebar", "preview-objects-list"])
+            .build();
 
-    let (git_empty, git_empty_title, git_empty_desc) = super::build_empty_placeholder_parts(
-        "agy-git-branch-symbolic",
-        "Нет изменений Git",
-        "В текущем рабочем дереве нет изменённых или неотслеживаемых файлов.",
-    );
+        let (git_empty, git_empty_title, git_empty_desc) = super::build_empty_placeholder_parts(
+            "agy-git-branch-symbolic",
+            "Нет изменений Git",
+            "В текущем рабочем дереве нет изменённых или неотслеживаемых файлов.",
+        );
 
-    let git_scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .vexpand(true)
-        .visible(false)
-        .child(&git_list)
-        .build();
+        let git_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .vexpand(true)
+            .visible(false)
+            .child(&git_list)
+            .build();
 
-    git_box.append(&git_hdr);
-    git_box.append(&git_empty);
-    git_box.append(&git_scroll);
+        git_box.append(&git_hdr);
+        git_box.append(&git_empty);
+        git_box.append(&git_scroll);
 
-    GitPanelWidgets {
-        root: git_box,
-        branch_label: git_branch_label,
-        list: git_list,
-        scroll: git_scroll,
-        empty: git_empty,
-        empty_title: git_empty_title,
-        empty_desc: git_empty_desc,
-        refresh_btn: git_refresh_btn,
-        attach_btn: git_attach_btn,
+        let changes: Rc<RefCell<Vec<GitFileChange>>> = Rc::new(RefCell::new(Vec::new()));
+
+        let eh_refresh = Rc::clone(&event_handler);
+        git_refresh_btn.connect_clicked(move |_| {
+            emit_preview_event(&eh_refresh, PreviewEvent::RefreshGit);
+        });
+
+        let eh_attach = Rc::clone(&event_handler);
+        git_attach_btn.connect_clicked(move |_| {
+            emit_preview_event(&eh_attach, PreviewEvent::AttachGitDiff);
+        });
+
+        let changes_for_sel = Rc::clone(&changes);
+        let eh_open = Rc::clone(&event_handler);
+        git_list.connect_row_activated(move |_lb, row| {
+            let idx = row.index();
+            if idx >= 0
+                && let Some(change) = changes_for_sel.borrow().get(idx as usize).cloned()
+            {
+                emit_preview_event(
+                    &eh_open,
+                    PreviewEvent::OpenGitChange {
+                        rel_path: change.path,
+                        untracked: change.untracked,
+                    },
+                );
+            }
+        });
+
+        Self {
+            root: git_box,
+            branch_label: git_branch_label,
+            list: git_list,
+            scroll: git_scroll,
+            empty: git_empty,
+            empty_title: git_empty_title,
+            empty_desc: git_empty_desc,
+            attach_btn: git_attach_btn,
+            changes,
+            review_comments,
+            event_handler,
+        }
     }
-}
 
-pub(super) fn wire_git_panel(
-    widgets: &GitPanelWidgets,
-    git_changes: &Rc<RefCell<Vec<GitFileChange>>>,
-    event_handler: &PreviewEventHandler,
-) {
-    let eh_refresh = Rc::clone(event_handler);
-    widgets.refresh_btn.connect_clicked(move |_| {
-        emit_preview_event(&eh_refresh, PreviewEvent::RefreshGit);
-    });
-
-    let eh_attach = Rc::clone(event_handler);
-    widgets.attach_btn.connect_clicked(move |_| {
-        emit_preview_event(&eh_attach, PreviewEvent::AttachGitDiff);
-    });
-
-    let changes_for_sel = Rc::clone(git_changes);
-    let eh_open = Rc::clone(event_handler);
-    widgets.list.connect_row_activated(move |_lb, row| {
-        let idx = row.index();
-        if idx >= 0
-            && let Some(change) = changes_for_sel.borrow().get(idx as usize).cloned()
-        {
-            emit_preview_event(
-                &eh_open,
-                PreviewEvent::OpenGitChange {
-                    rel_path: change.path,
-                    untracked: change.untracked,
-                },
-            );
+    pub fn set_git_info(&self, info: Option<&GitRepoInfo>) -> Option<usize> {
+        while let Some(c) = self.list.first_child() {
+            self.list.remove(&c);
         }
-    });
-}
-
-impl PreviewPane {
-    pub fn set_git_info(&self, info: Option<&GitRepoInfo>) {
-        self.files_panel.set_git_info(info);
-        self.terminal_panel
-            .set_worktrees(info.map(|r| r.worktrees.as_slice()).unwrap_or(&[]));
-        while let Some(c) = self.git_list.first_child() {
-            self.git_list.remove(&c);
-        }
-        self.git_changes.borrow_mut().clear();
+        self.changes.borrow_mut().clear();
 
         let Some(repo) = info else {
-            self.set_module_badge(RightModuleId::Git, None);
-            self.git_branch_label.set_label("Папка вне Git");
-            self.git_empty_title.set_label("Папка вне Git");
-            self.git_empty_desc
-                .set_label("Откройте проект с Git-репозиторием, чтобы видеть ветку и изменённые файлы.");
-            self.git_empty.set_visible(true);
-            self.git_scroll.set_visible(false);
-            self.git_attach_btn.set_sensitive(false);
-            return;
+            self.branch_label.set_label("Папка вне Git");
+            self.empty_title.set_label("Папка вне Git");
+            self.empty_desc.set_label(
+                "Откройте проект с Git-репозиторием, чтобы видеть ветку и изменённые файлы.",
+            );
+            self.empty.set_visible(true);
+            self.scroll.set_visible(false);
+            self.attach_btn.set_sensitive(false);
+            return None;
         };
 
         let count = repo.changes.len();
-        self.set_module_badge(RightModuleId::Git, (count > 0).then_some(count));
-
         let mut hdr = repo.current_branch.clone();
         if repo.is_unborn {
             hdr.push_str(" (без коммитов)");
@@ -165,17 +167,18 @@ impl PreviewPane {
         if repo.behind > 0 {
             hdr.push_str(&format!(" ↓{}", repo.behind));
         }
-        self.git_branch_label.set_label(&hdr);
+        self.branch_label.set_label(&hdr);
         if count == 0 {
-            self.git_empty_title.set_label("Нет изменений Git");
-            self.git_empty_desc
-                .set_label("В текущем рабочем дереве нет изменённых или неотслеживаемых файлов.");
+            self.empty_title.set_label("Нет изменений Git");
+            self.empty_desc.set_label(
+                "В текущем рабочем дереве нет изменённых или неотслеживаемых файлов.",
+            );
         }
-        self.git_empty.set_visible(count == 0);
-        self.git_scroll.set_visible(count > 0);
-        self.git_attach_btn.set_sensitive(count > 0);
+        self.empty.set_visible(count == 0);
+        self.scroll.set_visible(count > 0);
+        self.attach_btn.set_sensitive(count > 0);
 
-        *self.git_changes.borrow_mut() = repo.changes.clone();
+        *self.changes.borrow_mut() = repo.changes.clone();
 
         for ch in &repo.changes {
             let row_box = gtk::Box::builder()
@@ -298,7 +301,21 @@ impl PreviewPane {
                 .activatable(true)
                 .tooltip_text(&ch.path)
                 .build();
-            self.git_list.append(&row);
+            self.list.append(&row);
         }
+
+        (count > 0).then_some(count)
+    }
+
+    pub fn set_session_edited_paths(&self, _paths: &[String]) {}
+
+    pub fn set_git_log(&self, _commits: &[GitCommitEntry]) {}
+
+    pub fn set_git_stashes(&self, _stashes: &[GitStashEntry]) {}
+
+    pub fn set_commit_message_draft(&self, _msg: &str) {}
+
+    pub fn sync_review_comments(&self) {
+        let _ = self.review_comments.borrow().len();
     }
 }

@@ -15,7 +15,10 @@ pub use composer::{
     SlashCommandItem, composer_draft_key,
 };
 #[allow(unused_imports)]
-pub use git::{GitFileChange, GitRepoInfo, GitWorktreeEntry};
+pub use git::{
+    DiffCommentSide, GitCommitEntry, GitFileChange, GitHunkAction, GitPanelScope, GitRepoInfo,
+    GitReviewComment, GitStashAction, GitStashEntry, GitSyncAction, GitWorktreeEntry,
+};
 #[allow(unused_imports)]
 pub use inbox::{InboxEntry, InboxKind, build_inbox_entries, inbox_kind_for};
 #[allow(unused_imports)]

@@ -212,6 +212,15 @@ pub(super) async fn backend_loop(
                     let _ = tx.send(BackendEvent::GitInfoDetected { cwd, info }).await;
                 });
             }
+            BackendCommand::ApplyGitHunk { .. }
+            | BackendCommand::CommitGit { .. }
+            | BackendCommand::GitSync { .. }
+            | BackendCommand::GitStash { .. }
+            | BackendCommand::LoadGitLog { .. }
+            | BackendCommand::LoadGitCommitDiff { .. }
+            | BackendCommand::LoadBranchDiff { .. }
+            | BackendCommand::CreatePullRequest { .. }
+            | BackendCommand::LoadGitStashes { .. } => {}
             BackendCommand::ScanWorkspaceFiles { cwd } => {
                 let tx = event_tx.clone();
                 tokio::spawn(async move {

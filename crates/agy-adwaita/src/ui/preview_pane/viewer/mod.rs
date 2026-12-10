@@ -395,6 +395,28 @@ impl PreviewPane {
                     .build();
                 container.append(&scroller);
             }
+            PreviewObjectKind::WebPreview { url, html_path } => {
+                let desc = url
+                    .as_deref()
+                    .map(str::to_string)
+                    .or_else(|| html_path.as_ref().map(|p| compact_path(p)))
+                    .unwrap_or_else(|| "about:blank".to_string());
+                container.append(&build_empty_placeholder(
+                    "web-browser-symbolic",
+                    "Web Preview",
+                    &desc,
+                ));
+            }
+            PreviewObjectKind::Mermaid { source, .. } => {
+                let search = append_readonly_source_view(container, "mermaid", source);
+                append_search_toggle_button(&meta_bar, &search);
+                search_handle = Some(search);
+            }
+            PreviewObjectKind::Latex { source } => {
+                let search = append_readonly_source_view(container, "latex", source);
+                append_search_toggle_button(&meta_bar, &search);
+                search_handle = Some(search);
+            }
         }
 
         if let Some(ed) = &editor_handle {

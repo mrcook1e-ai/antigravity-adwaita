@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 description = "Native GTK4 / Libadwaita desktop client for Google Antigravity (agy acp)"
 
+[features]
+default = ["preview-webkit"]
+preview-webkit = ["dep:webkit6"]
+
 [dependencies]
 agy-acp.workspace = true
 anyhow.workspace = true
@@ -18,3 +22,4 @@ sourceview5.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 vte4.workspace = true
+webkit6 = { workspace = true, optional = true }
