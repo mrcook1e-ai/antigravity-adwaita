@@ -133,6 +133,8 @@ pub(super) fn wire_git_panel(
 impl PreviewPane {
     pub fn set_git_info(&self, info: Option<&GitRepoInfo>) {
         self.files_panel.set_git_info(info);
+        self.terminal_panel
+            .set_worktrees(info.map(|r| r.worktrees.as_slice()).unwrap_or(&[]));
         while let Some(c) = self.git_list.first_child() {
             self.git_list.remove(&c);
         }

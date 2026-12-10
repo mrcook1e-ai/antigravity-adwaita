@@ -212,22 +212,6 @@ pub(super) async fn backend_loop(
                     let _ = tx.send(BackendEvent::GitInfoDetected { cwd, info }).await;
                 });
             }
-            BackendCommand::RunPaneTerminalCommand { cwd, command } => {
-                let tx = event_tx.clone();
-                tokio::spawn(async move {
-                    let (output, failed) = run_local_shell_async(&cwd, &command).await;
-                    let _ = tx
-                        .send(BackendEvent::PaneTerminalFinished {
-                            cwd: cwd.clone(),
-                            command,
-                            output,
-                            failed,
-                        })
-                        .await;
-                    let info = resolve_git_info(&cwd).await;
-                    let _ = tx.send(BackendEvent::GitInfoDetected { cwd, info }).await;
-                });
-            }
             BackendCommand::ScanWorkspaceFiles { cwd } => {
                 let tx = event_tx.clone();
                 tokio::spawn(async move {

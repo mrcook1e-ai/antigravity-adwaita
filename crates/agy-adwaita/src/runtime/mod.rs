@@ -61,10 +61,6 @@ pub enum BackendCommand {
         cwd: PathBuf,
         command: String,
     },
-    RunPaneTerminalCommand {
-        cwd: PathBuf,
-        command: String,
-    },
     ForkSession {
         session_id: String,
         cwd: PathBuf,
@@ -179,12 +175,6 @@ pub enum BackendEvent {
     },
     ShellCommandFinished {
         session_id: Option<String>,
-        command: String,
-        output: String,
-        failed: bool,
-    },
-    PaneTerminalFinished {
-        cwd: PathBuf,
         command: String,
         output: String,
         failed: bool,
@@ -333,10 +323,6 @@ impl BackendController {
             rel_path,
             untracked,
         });
-    }
-
-    pub fn run_pane_terminal_command(&self, cwd: PathBuf, command: String) {
-        self.send(BackendCommand::RunPaneTerminalCommand { cwd, command });
     }
 
     pub fn scan_workspace_files(&self, cwd: PathBuf) {

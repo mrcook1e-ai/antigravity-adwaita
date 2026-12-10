@@ -1400,3 +1400,28 @@ label.inbox-kind-done {
 .preview-search-empty {
     opacity: 1.0;
 }
+
+/* Interactive VTE4 Terminal Panel */
+.terminal-vte-view {
+    padding: 6px 8px;
+}
+
+.terminal-tab-bar tab {
+    min-height: 26px;
+    padding: 2px 6px;
+}
+
+.terminal-search-bar {
+    padding: 4px 8px;
+    background-color: color-mix(in srgb, currentColor 2.2%, var(--view-bg-color));
+}
+
+.terminal-exit-bar {
+    padding: 5px 10px;
+    border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+    background-color: color-mix(in srgb, currentColor 3%, var(--view-bg-color));
+}
+
+.terminal-empty-state {
+    opacity: 0.92;
+}

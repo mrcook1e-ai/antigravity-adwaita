@@ -36,13 +36,6 @@ impl PreviewPane {
         }
     }
 
-    fn focus_terminal_input(&self) {
-        let e = self.term_entry.clone();
-        glib::idle_add_local_once(move || {
-            e.grab_focus();
-        });
-    }
-
     pub(super) fn set_terminal_drawer_open(&self, open: bool) {
         let changed = {
             let mut lay = self.layout.borrow_mut();
@@ -79,7 +72,7 @@ impl PreviewPane {
         };
         self.rebuild_layout(changed);
         if open {
-            self.focus_terminal_input();
+            self.terminal_panel.focus_active();
         }
     }
 
@@ -125,7 +118,7 @@ impl PreviewPane {
         }
         self.rebuild_layout(true);
         if id.is_terminal() {
-            self.focus_terminal_input();
+            self.terminal_panel.focus_active();
         }
     }
 
@@ -241,8 +234,7 @@ impl PreviewPane {
 
         // Terminal drawer header chrome appears only in Workspace drawer mode
         let show_drawer_chrome = !lay.is_stacked();
-        self.term_drawer_title.set_visible(show_drawer_chrome);
-        self.term_drawer_close_btn.set_visible(show_drawer_chrome);
+        self.terminal_panel.set_drawer_chrome(show_drawer_chrome);
 
         // Detach every module frame cleanly from its previous parent (`modules_host` or ephemeral `Paned`)
         {

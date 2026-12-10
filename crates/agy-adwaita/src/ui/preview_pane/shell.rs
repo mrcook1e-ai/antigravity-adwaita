@@ -441,7 +441,7 @@ impl PreviewPane {
         // Wire Terminal drawer close button (Workspace mode)
         {
             let p = self.clone();
-            self.term_drawer_close_btn.connect_clicked(move |_| {
+            self.terminal_panel.connect_drawer_close(move || {
                 p.set_terminal_drawer_open(false);
             });
         }

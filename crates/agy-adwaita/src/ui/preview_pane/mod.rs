@@ -53,12 +53,15 @@ pub enum PreviewEvent {
         child_session_id: String,
         role: String,
     },
-    RunTerminal(String),
     AttachTerminalOutput {
         command: String,
         output: String,
     },
     OpenWorkspaceFile(PathBuf),
+    OpenWorkspaceFileAtLine {
+        path: PathBuf,
+        line: Option<usize>,
+    },
     MentionPath(PathBuf),
     WorkspaceFsChanged {
         structural: bool,
@@ -128,15 +131,7 @@ pub struct PreviewPane {
     pub(super) agent_subagents_hdr: gtk::Label,
     pub(super) agent_subagents_list: gtk::ListBox,
     pub(super) agent_subagents: Rc<RefCell<Vec<SubagentItem>>>,
-    pub(super) term_drawer_title: gtk::Box,
-    pub(super) term_drawer_close_btn: gtk::Button,
-    pub(super) term_cwd_label: gtk::Label,
-    pub(super) term_output_view: gtk::TextView,
-    pub(super) term_scroller: gtk::ScrolledWindow,
-    pub(super) term_entry: gtk::Entry,
-    pub(super) term_spinner: adw::Spinner,
-    pub(super) term_last_output: Rc<RefCell<Option<(String, String)>>>,
-    pub(super) term_attach_btn: gtk::Button,
+    pub(in crate::ui::preview_pane) terminal_panel: terminal::TerminalPanel,
     pub(super) items: Rc<RefCell<Vec<PreviewItem>>>,
     pub(super) code_line_numbers: Rc<Cell<bool>>,
     pub(in crate::ui::preview_pane) event_handler: PreviewEventHandler,
@@ -153,7 +148,7 @@ impl PreviewPane {
         let objects_widgets = objects::build_objects_panel();
         let git_widgets = git_panel::build_git_panel();
         let agent_widgets = agent_panel::build_agent_panel();
-        let term_widgets = terminal::build_terminal_panel();
+        let terminal_panel = terminal::TerminalPanel::new(Rc::clone(&event_handler));
 
         // Build framed module cards around each of the 6 module bodies
         let mut mod_map = HashMap::new();
@@ -173,7 +168,7 @@ impl PreviewPane {
             RightModuleId::Terminal,
             build_module_panel(
                 RightModuleId::Terminal,
-                term_widgets.root.clone().upcast(),
+                terminal_panel.root.clone().upcast(),
                 shell_widgets.tab_term_btn,
                 shell_widgets.title_term,
                 shell_widgets.badge_term,
@@ -182,7 +177,6 @@ impl PreviewPane {
 
         let git_changes: Rc<RefCell<Vec<GitFileChange>>> = Rc::new(RefCell::new(Vec::new()));
         let agent_subagents: Rc<RefCell<Vec<SubagentItem>>> = Rc::new(RefCell::new(Vec::new()));
-        let term_last_output: Rc<RefCell<Option<(String, String)>>> = Rc::new(RefCell::new(None));
 
         let mode_btn = shell_widgets.mode_btn.clone();
         let pane = Self {
@@ -222,15 +216,7 @@ impl PreviewPane {
             agent_subagents_hdr: agent_widgets.subagents_hdr.clone(),
             agent_subagents_list: agent_widgets.subagents_list.clone(),
             agent_subagents: Rc::clone(&agent_subagents),
-            term_drawer_title: term_widgets.drawer_title.clone(),
-            term_drawer_close_btn: term_widgets.drawer_close_btn.clone(),
-            term_cwd_label: term_widgets.cwd_label.clone(),
-            term_output_view: term_widgets.output_view.clone(),
-            term_scroller: term_widgets.scroller.clone(),
-            term_entry: term_widgets.entry.clone(),
-            term_spinner: term_widgets.spinner.clone(),
-            term_last_output: Rc::clone(&term_last_output),
-            term_attach_btn: term_widgets.attach_btn.clone(),
+            terminal_panel,
             items: Rc::new(RefCell::new(Vec::new())),
             code_line_numbers,
             event_handler: Rc::clone(&event_handler),
@@ -240,7 +226,6 @@ impl PreviewPane {
         pane.wire_shell_controls(&mode_btn);
         pane.wire_preview_tabs(&preview_widgets);
 
-        terminal::wire_terminal_panel(&term_widgets, &term_last_output, &event_handler);
         agent_panel::wire_agent_panel(&agent_widgets, &pane, &agent_subagents, &event_handler);
         git_panel::wire_git_panel(&git_widgets, &git_changes, &event_handler);
         objects::wire_objects_panel(&objects_widgets, &pane);
@@ -274,7 +259,7 @@ impl PreviewPane {
     }
 
     pub fn set_workspace(&self, cwd: &Path, additional_dirs: &[String]) {
-        self.set_terminal_cwd(cwd);
+        self.terminal_panel.set_cwd(cwd);
         self.files_panel.set_workspace(cwd, additional_dirs);
     }
 

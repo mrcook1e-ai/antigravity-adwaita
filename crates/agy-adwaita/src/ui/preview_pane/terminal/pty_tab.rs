@@ -1,0 +1,748 @@
+use std::cell::{Cell, RefCell};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
+use std::rc::Rc;
+
+use gtk4 as gtk;
+use gtk::prelude::*;
+use gtk::{gio, glib};
+use libadwaita as adw;
+use vte4::prelude::*;
+
+use crate::state::{compact_path, folder_display_name};
+use crate::ui::preview_pane::{PreviewEvent, PreviewEventHandler, emit_preview_event};
+
+use super::links::attach_link_matcher;
+use super::palette::sync_terminal_palette;
+
+const TERMINAL_SCROLLBACK_LINES: std::ffi::c_long = 10_000;
+const TAIL_LINE_COUNT: usize = 40;
+const SCROLLBACK_READ_ROWS: std::ffi::c_long = 400;
+
+/// Resolves the user's interactive shell (`$SHELL`, falling back to `/bin/bash` → `/bin/sh`).
+pub fn resolve_user_shell() -> String {
+    if let Ok(raw) = std::env::var("SHELL") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let p = Path::new(trimmed);
+            if !trimmed.contains('/') || p.is_file() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    if Path::new("/bin/bash").is_file() {
+        "/bin/bash".to_string()
+    } else {
+        "/bin/sh".to_string()
+    }
+}
+
+/// Decodes an OSC 7 `file://[host]/path` URI into a local `PathBuf`.
+pub fn decode_file_uri_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let slash_idx = rest.find('/')?;
+    let encoded_path = &rest[slash_idx..];
+
+    let mut bytes = Vec::with_capacity(encoded_path.len());
+    let raw = encoded_path.as_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%'
+            && i + 2 < raw.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(raw[i + 1]), hex_nibble(raw[i + 2]))
+        {
+            bytes.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        bytes.push(raw[i]);
+        i += 1;
+    }
+
+    let decoded = String::from_utf8(bytes).ok()?;
+    let trimmed = if decoded.len() > 1 {
+        decoded.trim_end_matches('/')
+    } else {
+        decoded.as_str()
+    };
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        None
+    } else {
+        Some(PathBuf::from(trimmed))
+    }
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decodes a raw `waitpid` status passed by VTE `child-exited` into `(exit_code, display_label)`.
+pub fn format_child_exit_status(raw_wait_status: i32) -> (i32, String) {
+    let status = ExitStatus::from_raw(raw_wait_status);
+    if let Some(code) = status.code() {
+        (code, code.to_string())
+    } else if let Some(sig) = status.signal() {
+        let code = 128 + sig;
+        (code, format!("{code} (sig {sig})"))
+    } else {
+        (raw_wait_status, raw_wait_status.to_string())
+    }
+}
+
+/// Extracts the last `max_lines` non-empty lines (trailing whitespace trimmed, indentation kept).
+pub fn extract_tail_lines(text: &str, max_lines: usize) -> String {
+    if max_lines == 0 {
+        return String::new();
+    }
+    let non_empty: Vec<&str> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let start = non_empty.len().saturating_sub(max_lines);
+    non_empty[start..].join("\n")
+}
+
+/// Formats a concise terminal tab title reflecting folder, optional branch, and exit badge.
+pub fn format_terminal_tab_title(
+    cwd: &Path,
+    branch: Option<&str>,
+    exited_code: Option<i32>,
+) -> String {
+    let folder = folder_display_name(cwd);
+    let base = match branch.map(str::trim).filter(|b| !b.is_empty()) {
+        Some(b) if b != folder => format!("{folder} · {b}"),
+        _ => folder,
+    };
+    match exited_code {
+        Some(code) => format!("{base} [exit {code}]"),
+        None => base,
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct PtyTab {
+    pub page: adw::TabPage,
+    pub terminal: vte4::Terminal,
+    pub cwd: Rc<RefCell<PathBuf>>,
+    pub initial_cwd: PathBuf,
+    pub workspace_cwd: Rc<RefCell<PathBuf>>,
+    pub worktree_branch: Option<String>,
+    pub exited_code: Rc<Cell<Option<i32>>>,
+    exit_bar: gtk::Revealer,
+    exit_label: gtk::Label,
+    spawn_gen: Rc<Cell<u64>>,
+    suppress_exit_signal: Rc<Cell<bool>>,
+    event_handler: PreviewEventHandler,
+}
+
+impl PtyTab {
+    pub(super) fn new(
+        tab_view: &adw::TabView,
+        initial_cwd: PathBuf,
+        workspace_cwd: Rc<RefCell<PathBuf>>,
+        worktree_branch: Option<String>,
+        event_handler: PreviewEventHandler,
+        on_state_changed: Rc<dyn Fn()>,
+        on_find_requested: Rc<dyn Fn()>,
+        on_close_tab: Rc<dyn Fn(adw::TabPage)>,
+    ) -> Self {
+        let effective_cwd = if initial_cwd.as_os_str().is_empty() {
+            workspace_cwd.borrow().clone()
+        } else {
+            initial_cwd
+        };
+        let cwd_cell = Rc::new(RefCell::new(effective_cwd.clone()));
+
+        let terminal = vte4::Terminal::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .can_focus(true)
+            .focusable(true)
+            .css_classes(["terminal-vte-view"])
+            .build();
+        terminal.set_scrollback_lines(TERMINAL_SCROLLBACK_LINES);
+        terminal.set_scroll_on_keystroke(true);
+        terminal.set_scroll_on_output(false);
+        terminal.set_mouse_autohide(true);
+        terminal.set_allow_hyperlink(true);
+        terminal.set_bold_is_bright(true);
+        terminal.set_audible_bell(false);
+
+        sync_terminal_palette(&terminal);
+        attach_link_matcher(&terminal, &cwd_cell, &workspace_cwd, &event_handler);
+
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .vexpand(true)
+            .hexpand(true)
+            .child(&terminal)
+            .build();
+
+        // Quiet inline exit/restart banner shown when child shell exits
+        let exit_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .valign(gtk::Align::Center)
+            .css_classes(["terminal-exit-bar"])
+            .build();
+        let exit_icon = gtk::Image::from_icon_name("dialog-information-symbolic");
+        exit_icon.add_css_class("dim-label");
+        let exit_label = gtk::Label::builder()
+            .label("Shell завершился")
+            .halign(gtk::Align::Start)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["caption", "dim-label"])
+            .build();
+        let restart_btn = gtk::Button::builder()
+            .label("Перезапустить")
+            .focus_on_click(false)
+            .css_classes(["flat", "caption"])
+            .build();
+        let close_exit_btn = gtk::Button::builder()
+            .label("Закрыть")
+            .focus_on_click(false)
+            .css_classes(["flat", "caption"])
+            .build();
+        exit_row.append(&exit_icon);
+        exit_row.append(&exit_label);
+        exit_row.append(&restart_btn);
+        exit_row.append(&close_exit_btn);
+
+        let exit_bar = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideUp)
+            .reveal_child(false)
+            .child(&exit_row)
+            .build();
+
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+        root.append(&scroller);
+        root.append(&exit_bar);
+
+        let page = tab_view.append(&root);
+        let init_title =
+            format_terminal_tab_title(&effective_cwd, worktree_branch.as_deref(), None);
+        page.set_title(&init_title);
+        page.set_tooltip(&compact_path(&effective_cwd));
+        page.set_icon(Some(&gio::ThemedIcon::new("agy-terminal-symbolic")));
+
+        let tab = Self {
+            page,
+            terminal,
+            cwd: cwd_cell,
+            initial_cwd: effective_cwd,
+            workspace_cwd,
+            worktree_branch,
+            exited_code: Rc::new(Cell::new(None)),
+            exit_bar,
+            exit_label,
+            spawn_gen: Rc::new(Cell::new(0)),
+            suppress_exit_signal: Rc::new(Cell::new(false)),
+            event_handler,
+        };
+
+        tab.wire_shortcuts(&on_find_requested);
+        tab.wire_context_menu(&on_find_requested);
+        tab.wire_signals(&on_state_changed, &restart_btn, &close_exit_btn, &on_close_tab);
+        tab.spawn_shell();
+        tab
+    }
+
+    fn wire_shortcuts(&self, on_find_requested: &Rc<dyn Fn()>) {
+        let ctrl = gtk::ShortcutController::new();
+        ctrl.set_propagation_phase(gtk::PropagationPhase::Capture);
+        ctrl.set_scope(gtk::ShortcutScope::Local);
+
+        // Ctrl+Shift+C -> copy selection (Ctrl+C passes untouched to PTY!)
+        {
+            let tab = self.clone();
+            let act = gtk::CallbackAction::new(move |_, _| {
+                tab.copy_selection();
+                glib::Propagation::Stop
+            });
+            ctrl.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string("<Primary><Shift>c"),
+                Some(act),
+            ));
+        }
+        // Ctrl+Shift+V -> paste clipboard
+        {
+            let tab = self.clone();
+            let act = gtk::CallbackAction::new(move |_, _| {
+                tab.paste_clipboard();
+                glib::Propagation::Stop
+            });
+            ctrl.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string("<Primary><Shift>v"),
+                Some(act),
+            ));
+        }
+        // Ctrl+Shift+F -> open terminal buffer search bar (prevents window sidebar search steal)
+        {
+            let find_cb = Rc::clone(on_find_requested);
+            let act = gtk::CallbackAction::new(move |_, _| {
+                find_cb();
+                glib::Propagation::Stop
+            });
+            ctrl.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string("<Primary><Shift>f"),
+                Some(act),
+            ));
+        }
+        // Font zoom shortcuts
+        {
+            let term = self.terminal.clone();
+            let act = gtk::CallbackAction::new(move |_, _| {
+                let next = (term.font_scale() + 0.1).min(2.2);
+                term.set_font_scale(next);
+                glib::Propagation::Stop
+            });
+            ctrl.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string("<Primary>plus|<Primary>equal"),
+                Some(act),
+            ));
+        }
+        {
+            let term = self.terminal.clone();
+            let act = gtk::CallbackAction::new(move |_, _| {
+                let next = (term.font_scale() - 0.1).max(0.6);
+                term.set_font_scale(next);
+                glib::Propagation::Stop
+            });
+            ctrl.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string("<Primary>minus"),
+                Some(act),
+            ));
+        }
+        {
+            let term = self.terminal.clone();
+            let act = gtk::CallbackAction::new(move |_, _| {
+                term.set_font_scale(1.0);
+                glib::Propagation::Stop
+            });
+            ctrl.add_shortcut(gtk::Shortcut::new(
+                gtk::ShortcutTrigger::parse_string("<Primary>0"),
+                Some(act),
+            ));
+        }
+
+        self.terminal.add_controller(ctrl);
+    }
+
+    fn wire_context_menu(&self, on_find_requested: &Rc<dyn Fn()>) {
+        let group = gio::SimpleActionGroup::new();
+
+        let copy_act = gio::SimpleAction::new("copy", None);
+        copy_act.set_enabled(self.terminal.has_selection());
+        {
+            let tab = self.clone();
+            copy_act.connect_activate(move |_, _| tab.copy_selection());
+        }
+
+        let paste_act = gio::SimpleAction::new("paste", None);
+        {
+            let tab = self.clone();
+            paste_act.connect_activate(move |_, _| tab.paste_clipboard());
+        }
+
+        let send_sel_act = gio::SimpleAction::new("send-selection", None);
+        send_sel_act.set_enabled(self.terminal.has_selection());
+        {
+            let tab = self.clone();
+            send_sel_act.connect_activate(move |_, _| tab.send_selection_to_chat());
+        }
+
+        let send_tail_act = gio::SimpleAction::new("send-tail", None);
+        {
+            let tab = self.clone();
+            send_tail_act.connect_activate(move |_, _| tab.send_tail_to_chat());
+        }
+
+        let find_act = gio::SimpleAction::new("find", None);
+        {
+            let find_cb = Rc::clone(on_find_requested);
+            find_act.connect_activate(move |_, _| find_cb());
+        }
+
+        let clear_act = gio::SimpleAction::new("clear", None);
+        {
+            let tab = self.clone();
+            clear_act.connect_activate(move |_, _| tab.clear_buffer());
+        }
+
+        let restart_act = gio::SimpleAction::new("restart", None);
+        {
+            let tab = self.clone();
+            restart_act.connect_activate(move |_, _| tab.restart_shell());
+        }
+
+        group.add_action(&copy_act);
+        group.add_action(&paste_act);
+        group.add_action(&send_sel_act);
+        group.add_action(&send_tail_act);
+        group.add_action(&find_act);
+        group.add_action(&clear_act);
+        group.add_action(&restart_act);
+        self.terminal.insert_action_group("term", Some(&group));
+
+        let copy_sel_sync = copy_act;
+        let send_sel_sync = send_sel_act;
+        self.terminal.connect_selection_changed(move |term| {
+            let has_sel = term.has_selection();
+            copy_sel_sync.set_enabled(has_sel);
+            send_sel_sync.set_enabled(has_sel);
+        });
+
+        let sec_clip = gio::Menu::new();
+        sec_clip.append(Some("Копировать"), Some("term.copy"));
+        sec_clip.append(Some("Вставить"), Some("term.paste"));
+
+        let sec_chat = gio::Menu::new();
+        sec_chat.append(Some("Выделение → в чат"), Some("term.send-selection"));
+        sec_chat.append(Some("Последние строки → в чат"), Some("term.send-tail"));
+
+        let sec_ctrl = gio::Menu::new();
+        sec_ctrl.append(Some("Найти"), Some("term.find"));
+        sec_ctrl.append(Some("Очистить"), Some("term.clear"));
+        sec_ctrl.append(Some("Перезапустить shell"), Some("term.restart"));
+
+        let menu = gio::Menu::new();
+        menu.append_section(None, &sec_clip);
+        menu.append_section(None, &sec_chat);
+        menu.append_section(None, &sec_ctrl);
+        self.terminal.set_context_menu_model(Some(&menu));
+    }
+
+    fn wire_signals(
+        &self,
+        on_state_changed: &Rc<dyn Fn()>,
+        restart_btn: &gtk::Button,
+        close_exit_btn: &gtk::Button,
+        on_close_tab: &Rc<dyn Fn(adw::TabPage)>,
+    ) {
+        {
+            let tab = self.clone();
+            let cb = Rc::clone(on_state_changed);
+            self.terminal
+                .connect_current_directory_uri_changed(move |term| {
+                    if let Some(uri) = term.current_directory_uri()
+                        && let Some(path) = decode_file_uri_path(uri.as_str())
+                    {
+                        *tab.cwd.borrow_mut() = path;
+                        tab.sync_page_metadata();
+                        cb();
+                    }
+                });
+        }
+        {
+            let cb = Rc::clone(on_state_changed);
+            self.terminal.connect_selection_changed(move |_| cb());
+        }
+        {
+            let tab = self.clone();
+            let cb = Rc::clone(on_state_changed);
+            self.terminal.connect_child_exited(move |_term, raw_status| {
+                if tab.suppress_exit_signal.get() {
+                    return;
+                }
+                let (code, code_label) = format_child_exit_status(raw_status);
+                tab.exited_code.set(Some(code));
+                tab.exit_label
+                    .set_label(&format!("Процесс завершился (код {code_label})"));
+                tab.exit_bar.set_reveal_child(true);
+                tab.sync_page_metadata();
+                cb();
+            });
+        }
+        {
+            let tab = self.clone();
+            restart_btn.connect_clicked(move |_| tab.restart_shell());
+        }
+        {
+            let page = self.page.clone();
+            let close_cb = Rc::clone(on_close_tab);
+            close_exit_btn.connect_clicked(move |_| close_cb(page.clone()));
+        }
+    }
+
+    pub(super) fn sync_page_metadata(&self) {
+        let cwd = self.cwd.borrow();
+        let branch = if *cwd == self.initial_cwd {
+            self.worktree_branch.as_deref()
+        } else {
+            None
+        };
+        let title = format_terminal_tab_title(&cwd, branch, self.exited_code.get());
+        self.page.set_title(&title);
+        self.page.set_tooltip(&compact_path(&cwd));
+    }
+
+    pub(super) fn spawn_shell(&self) {
+        let next_gen = self.spawn_gen.get().wrapping_add(1);
+        self.spawn_gen.set(next_gen);
+
+        self.exited_code.set(None);
+        self.exit_bar.set_reveal_child(false);
+        self.sync_page_metadata();
+
+        let shell = resolve_user_shell();
+        let spawn_dir = self.resolved_spawn_dir();
+        let spawn_dir_str = spawn_dir.to_string_lossy().into_owned();
+        let envv = ["TERM=xterm-256color", "COLORTERM=truecolor"];
+        let argv = [shell.as_str()];
+        let shell_for_cb = shell.clone();
+        let dir_for_cb = spawn_dir_str.clone();
+
+        let tab = self.clone();
+        self.terminal.spawn_async(
+            vte4::PtyFlags::DEFAULT,
+            Some(&spawn_dir_str),
+            &argv,
+            &envv,
+            glib::SpawnFlags::SEARCH_PATH,
+            || {},
+            -1,
+            gio::Cancellable::NONE,
+            move |res| {
+                if tab.spawn_gen.get() != next_gen {
+                    return;
+                }
+                if let Err(err) = res {
+                    tracing::warn!(%err, shell = %shell_for_cb, cwd = %dir_for_cb, "Failed to spawn terminal PTY");
+                    tab.exited_code.set(Some(1));
+                    tab.exit_label
+                        .set_label(&format!("Не удалось запустить {shell_for_cb}: {err}"));
+                    tab.exit_bar.set_reveal_child(true);
+                    tab.sync_page_metadata();
+                    emit_preview_event(
+                        &tab.event_handler,
+                        PreviewEvent::Toast(format!("Ошибка запуска терминала: {err}")),
+                    );
+                }
+            },
+        );
+    }
+
+    fn resolved_spawn_dir(&self) -> PathBuf {
+        let tab_dir = self.cwd.borrow().clone();
+        if tab_dir.is_dir() {
+            return tab_dir;
+        }
+        let ws_dir = self.workspace_cwd.borrow().clone();
+        if ws_dir.is_dir() {
+            *self.cwd.borrow_mut() = ws_dir.clone();
+            return ws_dir;
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let p = PathBuf::from(home);
+            if p.is_dir() {
+                return p;
+            }
+        }
+        PathBuf::from("/")
+    }
+
+    pub(super) fn restart_shell(&self) {
+        self.suppress_exit_signal.set(true);
+        self.terminal.set_pty(Option::<&vte4::Pty>::None);
+        self.suppress_exit_signal.set(false);
+        self.spawn_shell();
+        self.focus();
+    }
+
+    pub(super) fn clear_buffer(&self) {
+        self.terminal.reset(true, true);
+    }
+
+    pub(super) fn copy_selection(&self) {
+        if self.terminal.has_selection() {
+            self.terminal.copy_clipboard_format(vte4::Format::Text);
+        }
+    }
+
+    pub(super) fn paste_clipboard(&self) {
+        self.terminal.paste_clipboard();
+    }
+
+    pub(super) fn has_selection(&self) -> bool {
+        self.terminal.has_selection()
+    }
+
+    pub(super) fn send_selection_to_chat(&self) {
+        if self.terminal.has_selection()
+            && let Some(selected) = self.terminal.text_selected(vte4::Format::Text)
+        {
+            let output = selected.trim_end().to_string();
+            if !output.trim().is_empty() {
+                emit_preview_event(
+                    &self.event_handler,
+                    PreviewEvent::AttachTerminalOutput {
+                        command: "terminal (selection)".to_string(),
+                        output,
+                    },
+                );
+                return;
+            }
+        }
+        emit_preview_event(
+            &self.event_handler,
+            PreviewEvent::Toast("Выделите текст в терминале".to_string()),
+        );
+    }
+
+    pub(super) fn send_tail_to_chat(&self) {
+        let raw = self.read_recent_buffer_text();
+        let output = extract_tail_lines(&raw, TAIL_LINE_COUNT);
+        if output.is_empty() {
+            emit_preview_event(
+                &self.event_handler,
+                PreviewEvent::Toast("Буфер терминала пуст".to_string()),
+            );
+            return;
+        }
+        emit_preview_event(
+            &self.event_handler,
+            PreviewEvent::AttachTerminalOutput {
+                command: format!("terminal (tail {TAIL_LINE_COUNT} lines)"),
+                output,
+            },
+        );
+    }
+
+    fn read_recent_buffer_text(&self) -> String {
+        let (_col, cursor_row) = self.terminal.cursor_position();
+        let vadj_bounds = self
+            .terminal
+            .vadjustment()
+            .map(|adj| (adj.lower() as std::ffi::c_long, adj.upper() as std::ffi::c_long));
+        let end_row = vadj_bounds
+            .map(|(_, upper)| upper.max(cursor_row))
+            .unwrap_or_else(|| cursor_row + self.terminal.row_count());
+        let start_row = vadj_bounds
+            .map(|(lower, _)| lower.max(end_row - SCROLLBACK_READ_ROWS))
+            .unwrap_or_else(|| (end_row - SCROLLBACK_READ_ROWS).max(0));
+        let end_col = (self.terminal.column_count() - 1).max(0);
+
+        let (range_text, _) = self.terminal.text_range_format(
+            vte4::Format::Text,
+            start_row,
+            0,
+            end_row,
+            end_col,
+        );
+        if let Some(txt) = range_text
+            && !txt.trim().is_empty()
+        {
+            return txt.to_string();
+        }
+        self.terminal
+            .text_format(vte4::Format::Text)
+            .map(|s| s.to_string())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn apply_search(&self, regex: Option<&vte4::Regex>) {
+        self.terminal.search_set_wrap_around(true);
+        self.terminal.search_set_regex(regex, 0);
+    }
+
+    pub(super) fn search_next(&self) -> bool {
+        self.terminal.search_find_next()
+    }
+
+    pub(super) fn search_previous(&self) -> bool {
+        self.terminal.search_find_previous()
+    }
+
+    pub(super) fn focus(&self) {
+        let term = self.terminal.clone();
+        glib::idle_add_local_once(move || {
+            term.grab_focus();
+        });
+    }
+
+    pub(super) fn shutdown(&self) {
+        self.suppress_exit_signal.set(true);
+        self.terminal.set_pty(Option::<&vte4::Pty>::None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{
+        decode_file_uri_path, extract_tail_lines, format_child_exit_status,
+        format_terminal_tab_title, resolve_user_shell,
+    };
+
+    #[test]
+    fn resolves_non_empty_user_shell() {
+        let shell = resolve_user_shell();
+        assert!(!shell.trim().is_empty());
+    }
+
+    #[test]
+    fn extracts_last_n_non_empty_lines_preserving_indentation() {
+        let input = "\n   \nline 1  \n\n    indented 2\nline 3\n  \n\n";
+        assert_eq!(extract_tail_lines(input, 40), "line 1\n    indented 2\nline 3");
+        assert_eq!(extract_tail_lines(input, 2), "    indented 2\nline 3");
+        assert_eq!(extract_tail_lines(input, 0), "");
+        assert_eq!(extract_tail_lines("   \n\t\n", 40), "");
+
+        let many: String = (1..=60).map(|i| format!("row {i}\n")).collect();
+        let tail = extract_tail_lines(&many, 40);
+        let lines: Vec<&str> = tail.lines().collect();
+        assert_eq!(lines.len(), 40);
+        assert_eq!(lines[0], "row 21");
+        assert_eq!(lines[39], "row 60");
+    }
+
+    #[test]
+    fn decodes_osc7_file_uris() {
+        assert_eq!(
+            decode_file_uri_path("file:///home/user/project"),
+            Some("/home/user/project".into())
+        );
+        assert_eq!(
+            decode_file_uri_path("file://fedora/home/user/my%20repo/"),
+            Some("/home/user/my repo".into())
+        );
+        assert_eq!(decode_file_uri_path("file:///"), Some("/".into()));
+        assert_eq!(decode_file_uri_path("https://example.com/a"), None);
+    }
+
+    #[test]
+    fn decodes_waitpid_status_and_formats_tab_titles() {
+        assert_eq!(format_child_exit_status(0), (0, "0".into()));
+        assert_eq!(format_child_exit_status(1 << 8), (1, "1".into()));
+        assert_eq!(format_child_exit_status(127 << 8), (127, "127".into()));
+        assert_eq!(format_child_exit_status(9), (137, "137 (sig 9)".into()));
+
+        assert_eq!(
+            format_terminal_tab_title(Path::new("/tmp/agy"), Some("feat"), None),
+            "agy · feat"
+        );
+        assert_eq!(
+            format_terminal_tab_title(Path::new("/tmp/feat"), Some("feat"), None),
+            "feat"
+        );
+        assert_eq!(
+            format_terminal_tab_title(Path::new("/tmp/agy"), None, Some(2)),
+            "agy [exit 2]"
+        );
+    }
+}

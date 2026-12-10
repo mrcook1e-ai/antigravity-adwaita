@@ -235,18 +235,6 @@ impl MainWindow {
                     self.show_toast(&message);
                 }
             }
-            BackendEvent::PaneTerminalFinished {
-                cwd,
-                command,
-                output,
-                failed,
-            } => {
-                let is_curr = self.state.borrow().cwd == normalize_dir_path(&cwd);
-                if is_curr {
-                    self.preview_pane
-                        .append_terminal_output(&command, &output, failed);
-                }
-            }
             BackendEvent::WorkspaceFilesScanned { cwd, files } => {
                 let norm = normalize_dir_path(&cwd);
                 let is_curr = {

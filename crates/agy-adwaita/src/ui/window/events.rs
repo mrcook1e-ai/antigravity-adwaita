@@ -96,16 +96,15 @@ impl MainWindow {
                 };
                 self.open_subagent_session(child_session_id, parent_sid, role, cwd);
             }
-            PreviewEvent::RunTerminal(cmd) => {
-                let cwd = self.state.borrow().cwd.clone();
-                self.backend.run_pane_terminal_command(cwd, cmd);
-            }
             PreviewEvent::AttachTerminalOutput { command, output } => {
                 self.composer
                     .add_attachment(ComposerAttachment::ShellOutput { command, output });
                 self.show_toast("Вывод терминала прикреплён к сообщению");
             }
             PreviewEvent::OpenWorkspaceFile(path) => self.open_local_file_preview(path),
+            PreviewEvent::OpenWorkspaceFileAtLine { path, line } => {
+                self.open_local_file_preview_at_line(path, line);
+            }
             PreviewEvent::MentionPath(path) => {
                 if path.is_dir() {
                     self.composer.insert_dir_mention(&path);
