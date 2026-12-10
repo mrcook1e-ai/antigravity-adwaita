@@ -15,6 +15,7 @@ use libadwaita as adw;
 
 use crate::state::{GitWorktreeEntry, compact_path, folder_display_name, normalize_dir_path};
 
+use self::dev_servers::DevServersPanel;
 use self::links::compile_search_regex;
 use self::pty_tab::PtyTab;
 use super::PreviewEventHandler;
@@ -25,11 +26,16 @@ pub(in crate::ui::preview_pane) struct TerminalPanel {
     drawer_title: gtk::Box,
     drawer_close_btn: gtk::Button,
     cwd_label: gtk::Label,
+    pty_mode_btn: gtk::ToggleButton,
+    servers_mode_btn: gtk::ToggleButton,
+    servers_badge_label: gtk::Label,
     send_sel_btn: gtk::Button,
     send_tail_btn: gtk::Button,
     search_toggle_btn: gtk::ToggleButton,
     clear_btn: gtk::Button,
+    mode_stack: gtk::Stack,
     content_stack: gtk::Stack,
+    dev_servers: DevServersPanel,
     empty_new_btn: gtk::Button,
     empty_wt_btn: gtk::MenuButton,
     empty_wt_box: gtk::Box,
@@ -82,19 +88,35 @@ impl TerminalPanel {
         content_stack.add_named(&tabs_box, Some("tabs"));
         content_stack.set_visible_child_name("empty");
 
+        let dev_servers = DevServersPanel::new(Rc::clone(&event_handler));
+
+        let mode_stack = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::None)
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+        mode_stack.add_named(&content_stack, Some("pty"));
+        mode_stack.add_named(&dev_servers.root, Some("servers"));
+        mode_stack.set_visible_child_name("pty");
+
         root.append(&hdr.root);
-        root.append(&content_stack);
+        root.append(&mode_stack);
 
         let panel = Self {
             root,
             drawer_title: hdr.drawer_title,
             drawer_close_btn: hdr.drawer_close_btn,
             cwd_label: hdr.cwd_label,
+            pty_mode_btn: hdr.pty_mode_btn,
+            servers_mode_btn: hdr.servers_mode_btn,
+            servers_badge_label: hdr.servers_badge_label,
             send_sel_btn: hdr.send_sel_btn,
             send_tail_btn: hdr.send_tail_btn,
             search_toggle_btn: hdr.search_toggle_btn,
             clear_btn: hdr.clear_btn,
+            mode_stack,
             content_stack,
+            dev_servers,
             empty_new_btn: empty.new_btn,
             empty_wt_btn: empty.wt_btn,
             empty_wt_box: empty.wt_box,
@@ -135,6 +157,7 @@ impl TerminalPanel {
     pub fn set_cwd(&self, cwd: &Path) {
         let norm = normalize_dir_path(cwd);
         *self.workspace_cwd.borrow_mut() = norm.clone();
+        self.dev_servers.set_cwd(&norm);
         if self.tabs.borrow().is_empty() {
             self.cwd_label.set_label(&compact_path(&norm));
             self.cwd_label
@@ -155,6 +178,10 @@ impl TerminalPanel {
     }
 
     pub fn focus_active(&self) {
+        if self.mode_stack.visible_child_name().as_deref() == Some("servers") {
+            self.dev_servers.refresh();
+            return;
+        }
         if !self.initial_spawn_done.get()
             && self.tabs.borrow().is_empty()
             && !self.workspace_cwd.borrow().as_os_str().is_empty()
@@ -425,6 +452,45 @@ impl TerminalPanel {
             self.root.add_controller(ctrl);
         }
 
+        // Mode switcher: PTY Terminal ↔ Background Dev-Servers
+        {
+            let p = self.clone();
+            self.pty_mode_btn.connect_toggled(move |btn| {
+                if btn.is_active() {
+                    p.mode_stack.set_visible_child_name("pty");
+                    p.send_sel_btn.set_visible(true);
+                    p.send_tail_btn.set_visible(true);
+                    p.search_toggle_btn.set_visible(true);
+                    p.clear_btn.set_visible(true);
+                    p.sync_active_header();
+                }
+            });
+        }
+        {
+            let p = self.clone();
+            self.servers_mode_btn.connect_toggled(move |btn| {
+                if btn.is_active() {
+                    p.mode_stack.set_visible_child_name("servers");
+                    p.send_sel_btn.set_visible(false);
+                    p.send_tail_btn.set_visible(false);
+                    p.search_toggle_btn.set_visible(false);
+                    p.clear_btn.set_visible(false);
+                    p.dev_servers.refresh();
+                }
+            });
+        }
+        {
+            let badge = self.servers_badge_label.clone();
+            self.dev_servers.connect_count_changed(move |count| {
+                if count > 0 {
+                    badge.set_label(&count.to_string());
+                    badge.set_visible(true);
+                } else {
+                    badge.set_visible(false);
+                }
+            });
+        }
+
         // Header buttons
         {
             let p = self.clone();
@@ -582,6 +648,9 @@ struct HeaderWidgets {
     drawer_title: gtk::Box,
     drawer_close_btn: gtk::Button,
     cwd_label: gtk::Label,
+    pty_mode_btn: gtk::ToggleButton,
+    servers_mode_btn: gtk::ToggleButton,
+    servers_badge_label: gtk::Label,
     send_sel_btn: gtk::Button,
     send_tail_btn: gtk::Button,
     search_toggle_btn: gtk::ToggleButton,
@@ -662,8 +731,49 @@ fn build_header_widgets() -> HeaderWidgets {
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
 
+    let mode_switch = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(0)
+        .valign(gtk::Align::Center)
+        .css_classes(["linked", "preview-mode-switch"])
+        .build();
+    let pty_mode_btn = gtk::ToggleButton::builder()
+        .label("Консоль")
+        .active(true)
+        .focus_on_click(false)
+        .tooltip_text("Интерактивный PTY-терминал")
+        .css_classes(["caption", "preview-mode-btn"])
+        .build();
+    let servers_inner = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(4)
+        .valign(gtk::Align::Center)
+        .build();
+    servers_inner.append(
+        &gtk::Label::builder()
+            .label("Серверы")
+            .css_classes(["caption"])
+            .build(),
+    );
+    let servers_badge_label = gtk::Label::builder()
+        .label("0")
+        .visible(false)
+        .css_classes(["caption", "dev-server-port-pill"])
+        .build();
+    servers_inner.append(&servers_badge_label);
+    let servers_mode_btn = gtk::ToggleButton::builder()
+        .child(&servers_inner)
+        .group(&pty_mode_btn)
+        .focus_on_click(false)
+        .tooltip_text("Фоновые локальные dev-серверы и порты")
+        .css_classes(["caption", "preview-mode-btn"])
+        .build();
+    mode_switch.append(&pty_mode_btn);
+    mode_switch.append(&servers_mode_btn);
+
     root.append(&drawer_title);
     root.append(&cwd_label);
+    root.append(&mode_switch);
     root.append(&send_sel_btn);
     root.append(&send_tail_btn);
     root.append(&search_toggle_btn);
@@ -675,6 +785,9 @@ fn build_header_widgets() -> HeaderWidgets {
         drawer_title,
         drawer_close_btn,
         cwd_label,
+        pty_mode_btn,
+        servers_mode_btn,
+        servers_badge_label,
         send_sel_btn,
         send_tail_btn,
         search_toggle_btn,
