@@ -17,3 +17,4 @@ similar.workspace = true
 sourceview5.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+vte4.workspace = true

@@ -27,6 +27,7 @@ sourceview5 = { version = "0.11", features = ["v5_6"] }
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
+vte4 = { version = "0.10", features = ["v0_76"] }
 
 [profile.release]
 lto = "thin"
