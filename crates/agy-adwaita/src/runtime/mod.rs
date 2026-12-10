@@ -257,20 +257,32 @@ impl BackendController {
     pub fn start() -> (Self, async_channel::Receiver<BackendEvent>) {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<BackendCommand>();
         let (event_tx, event_rx) = async_channel::unbounded::<BackendEvent>();
+        let event_tx_spawn_err = event_tx.clone();
 
-        std::thread::Builder::new()
+        if let Err(err) = std::thread::Builder::new()
             .name("agy-tokio-runtime".to_string())
             .spawn(move || {
-                let rt = tokio::runtime::Builder::new_multi_thread()
+                match tokio::runtime::Builder::new_multi_thread()
                     .enable_all()
                     .worker_threads(2)
                     .thread_name("agy-acp-worker")
                     .build()
-                    .expect("failed to build Tokio runtime");
-
-                rt.block_on(acp_bridge::backend_loop(cmd_rx, event_tx));
+                {
+                    Ok(rt) => rt.block_on(acp_bridge::backend_loop(cmd_rx, event_tx)),
+                    Err(err) => {
+                        tracing::error!(error = %err, "Failed to build Tokio runtime");
+                        let _ = event_tx.send_blocking(BackendEvent::ConnectionError(format!(
+                            "Не удалось инициализировать фоновый runtime: {err}"
+                        )));
+                    }
+                }
             })
-            .expect("failed to spawn Tokio runtime thread");
+        {
+            tracing::error!(error = %err, "Failed to spawn Tokio runtime thread");
+            let _ = event_tx_spawn_err.try_send(BackendEvent::ConnectionError(format!(
+                "Не удалось запустить фоновый поток ACP: {err}"
+            )));
+        }
 
         (Self { cmd_tx }, event_rx)
     }

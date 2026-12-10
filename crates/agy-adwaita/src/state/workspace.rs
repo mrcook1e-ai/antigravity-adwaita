@@ -90,7 +90,7 @@ impl WorkspaceStore {
             });
         }
 
-        let _ = store.save();
+        store.save_logged("load");
         store
     }
 
@@ -99,6 +99,32 @@ impl WorkspaceStore {
             return Ok(());
         };
         write_json_atomic(path, self)
+    }
+
+    fn save_logged(&self, context: &str) {
+        if let Err(err) = self.save() {
+            tracing::warn!(
+                error = %err,
+                context,
+                path = ?self.storage_path,
+                "Failed to save workspaces.json"
+            );
+        }
+    }
+
+    fn save_logged_err(&self, context: &str) -> Option<String> {
+        match self.save() {
+            Ok(()) => None,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    context,
+                    path = ?self.storage_path,
+                    "Failed to save workspaces.json"
+                );
+                Some(err.to_string())
+            }
+        }
     }
 
     pub fn active_path(&self, fallback: &Path) -> PathBuf {
@@ -110,7 +136,14 @@ impl WorkspaceStore {
 
     /// Adds `path` if not already present, selects it as active, and persists to disk.
     /// Returns `(normalized_path, was_newly_added)`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn add_or_select(&mut self, path: PathBuf) -> (PathBuf, bool) {
+        let (norm, added, _) = self.add_or_select_logged(path);
+        (norm, added)
+    }
+
+    /// Like `add_or_select`, also returning a user-displayable error message if persistence fails.
+    pub(crate) fn add_or_select_logged(&mut self, path: PathBuf) -> (PathBuf, bool, Option<String>) {
         let norm = normalize_dir_path(&path);
         let added = if !self.workspaces.iter().any(|w| w.path == norm) {
             self.workspaces.push(WorkspaceEntry {
@@ -122,26 +155,33 @@ impl WorkspaceStore {
             false
         };
         self.active_workspace = Some(norm.clone());
-        let _ = self.save();
-        (norm, added)
+        let save_err = self.save_logged_err("add_or_select");
+        (norm, added, save_err)
     }
 
     /// Removes `path` from the saved list (keeping at least one if another exists).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn remove(&mut self, path: &Path) -> Option<PathBuf> {
+        let (next, _) = self.remove_logged(path);
+        next
+    }
+
+    /// Like `remove`, also returning a user-displayable error message if persistence fails.
+    pub(crate) fn remove_logged(&mut self, path: &Path) -> (Option<PathBuf>, Option<String>) {
         let norm = normalize_dir_path(path);
         self.workspaces.retain(|w| w.path != norm);
         if self.active_workspace.as_deref() == Some(norm.as_path()) {
             self.active_workspace = self.workspaces.first().map(|w| w.path.clone());
         }
-        let _ = self.save();
-        self.active_workspace.clone()
+        let save_err = self.save_logged_err("remove");
+        (self.active_workspace.clone(), save_err)
     }
 
     pub fn set_collapsed(&mut self, path: &Path, collapsed: bool) {
         let norm = normalize_dir_path(path);
         if let Some(entry) = self.workspaces.iter_mut().find(|w| w.path == norm) {
             entry.collapsed = collapsed;
-            let _ = self.save();
+            self.save_logged("set_collapsed");
         }
     }
 
@@ -161,14 +201,14 @@ impl WorkspaceStore {
                 let overflow = self.hidden_sessions.len() - 256;
                 self.hidden_sessions.drain(0..overflow);
             }
-            let _ = self.save();
+            self.save_logged("hide_session");
         }
     }
 
     pub fn clear_hidden_sessions(&mut self) -> usize {
         let count = self.hidden_sessions.len();
         self.hidden_sessions.clear();
-        let _ = self.save();
+        self.save_logged("clear_hidden_sessions");
         count
     }
 
@@ -184,7 +224,7 @@ impl WorkspaceStore {
             self.pinned_sessions.push(session_id.to_string());
             true
         };
-        let _ = self.save();
+        self.save_logged("toggle_pin_session");
         pinned
     }
 
@@ -200,7 +240,7 @@ impl WorkspaceStore {
             self.custom_titles
                 .insert(session_id.to_string(), trimmed.to_string());
         }
-        let _ = self.save();
+        self.save_logged("set_custom_title");
     }
 }
 
@@ -298,5 +338,16 @@ mod tests {
         assert_eq!(store.custom_title("s1"), Some("Мой важный чат"));
         store.set_custom_title("s1", "   ".to_string());
         assert_eq!(store.custom_title("s1"), None);
+    }
+
+    #[test]
+    fn save_logged_handles_unwritable_storage_path_without_panicking() {
+        let store = WorkspaceStore {
+            storage_path: Some(PathBuf::from("/proc/nonexistent-agy-test/workspaces.json")),
+            ..Default::default()
+        };
+        assert!(store.save().is_err());
+        store.save_logged("unit-test");
+        assert!(store.save_logged_err("unit-test").is_some());
     }
 }

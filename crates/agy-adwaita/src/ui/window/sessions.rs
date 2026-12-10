@@ -172,8 +172,13 @@ impl MainWindow {
             let mut st = self.state.borrow_mut();
             st.active_session_id = None;
             st.pending_restore_session_id = None;
-            if st.config.settings.last_active_session_id.take().is_some() {
-                let _ = st.config.settings.save();
+            if st.config.settings.last_active_session_id.take().is_some()
+                && let Err(err) = st.config.settings.save()
+            {
+                tracing::warn!(
+                    error = %err,
+                    "Failed to save settings.json after clearing last_active_session_id"
+                );
             }
             let cwd = st.cwd.clone();
             let git = st.git_info_by_cwd.get(&cwd).cloned();
@@ -210,7 +215,13 @@ impl MainWindow {
             st.pending_restore_session_id = None;
             if st.config.settings.last_active_session_id.as_deref() != Some(session_id) {
                 st.config.settings.last_active_session_id = Some(session_id.to_string());
-                let _ = st.config.settings.save();
+                if let Err(err) = st.config.settings.save() {
+                    tracing::warn!(
+                        error = %err,
+                        session_id,
+                        "Failed to save settings.json after updating last_active_session_id"
+                    );
+                }
             }
             let mut need_load = false;
             let item = if let Some(item) = st.sessions.get_mut(session_id) {
@@ -251,12 +262,20 @@ impl MainWindow {
         }
 
         // Sync active workspace indicator if this session belongs to a saved project
-        let git_info = {
+        let (git_info, workspace_save_err) = {
             let mut st = self.state.borrow_mut();
+            let mut workspace_save_err = None;
             if st.workspaces.contains(&item.cwd) && st.cwd != item.cwd {
                 st.cwd = item.cwd.clone();
                 st.workspaces.active_workspace = Some(item.cwd.clone());
-                let _ = st.workspaces.save();
+                if let Err(err) = st.workspaces.save() {
+                    tracing::warn!(
+                        error = %err,
+                        cwd = %item.cwd.display(),
+                        "Failed to save workspaces.json after switching active workspace"
+                    );
+                    workspace_save_err = Some(err.to_string());
+                }
                 let additional_dirs = st.config.settings.additional_dirs.clone();
                 let cached_files = st
                     .workspace_files
@@ -269,8 +288,11 @@ impl MainWindow {
                 self.preview_pane.set_workspace(&item.cwd, &additional_dirs);
                 self.preview_pane.set_workspace_files(&cached_files);
             }
-            st.git_info_by_cwd.get(&st.cwd).cloned()
+            (st.git_info_by_cwd.get(&st.cwd).cloned(), workspace_save_err)
         };
+        if let Some(err) = workspace_save_err {
+            self.show_toast(&format!("Не удалось сохранить список проектов: {err}"));
+        }
         self.sync_projects_ui();
         self.sync_composer_context_lists();
 
@@ -662,20 +684,33 @@ impl MainWindow {
     }
 
     pub(super) fn reset_lifetime_stats(&self) {
-        {
+        let save_err = {
             let mut st = self.state.borrow_mut();
             st.lifetime_stats = LifetimeStats::default();
             st.run_stats = LifetimeStats::default();
-            let _ = st.lifetime_stats.save();
-        }
+            match st.lifetime_stats.save() {
+                Ok(()) => None,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "Failed to save stats.json after resetting lifetime stats"
+                    );
+                    Some(err.to_string())
+                }
+            }
+        };
         self.sync_stats_and_tray();
-        self.show_toast("Статистика токенов сброшена");
+        if let Some(err) = save_err {
+            self.show_toast(&format!("Не удалось сохранить статистику токенов: {err}"));
+        } else {
+            self.show_toast("Статистика токенов сброшена");
+        }
     }
 
     pub(super) fn add_or_select_workspace(&self, path: PathBuf, open_start_screen: bool) {
-        let (norm_cwd, was_added, cwd_changed, old_draft, supports_list) = {
+        let (norm_cwd, was_added, cwd_changed, old_draft, supports_list, save_err) = {
             let mut st = self.state.borrow_mut();
-            let (norm, added) = st.workspaces.add_or_select(path);
+            let (norm, added, save_err) = st.workspaces.add_or_select_logged(path);
             let changed = st.cwd != norm;
             st.cwd = norm.clone();
             st.config.initial_cwd = norm.clone();
@@ -684,7 +719,7 @@ impl MainWindow {
             } else {
                 None
             };
-            (norm, added, changed, old_draft, st.capabilities.supports_list())
+            (norm, added, changed, old_draft, st.capabilities.supports_list(), save_err)
         };
 
         if let Some(stale) = old_draft {
@@ -728,7 +763,9 @@ impl MainWindow {
             self.prepare_draft_session_if_needed();
         }
 
-        if was_added {
+        if let Some(err) = save_err {
+            self.show_toast(&format!("Не удалось сохранить список проектов: {err}"));
+        } else if was_added {
             self.show_toast(&format!(
                 "Проект добавлен: {}",
                 folder_display_name(&norm_cwd)
@@ -738,12 +775,12 @@ impl MainWindow {
 
     pub(super) fn remove_workspace(&self, path: PathBuf) {
         let norm = normalize_dir_path(&path);
-        let (new_active, old_draft) = {
+        let (new_active, old_draft, save_err) = {
             let mut st = self.state.borrow_mut();
             if st.workspaces.workspaces.len() <= 1 {
                 return;
             }
-            let next = st.workspaces.remove(&norm);
+            let (next, save_err) = st.workspaces.remove_logged(&norm);
             st.composer_drafts.remove(&composer_draft_key(None, &norm));
             let mut old_draft = None;
             if st.cwd == norm
@@ -753,7 +790,7 @@ impl MainWindow {
                 st.config.initial_cwd = next_path.clone();
                 old_draft = st.draft_session.take().map(|d| d.session_id);
             }
-            (next, old_draft)
+            (next, old_draft, save_err)
         };
 
         if let Some(stale) = old_draft {
@@ -788,9 +825,13 @@ impl MainWindow {
             self.sync_composer_context_lists();
             self.prepare_draft_session_if_needed();
         }
-        self.show_toast(&format!(
-            "Проект убран из списка: {}",
-            folder_display_name(&norm)
-        ));
+        if let Some(err) = save_err {
+            self.show_toast(&format!("Не удалось сохранить список проектов: {err}"));
+        } else {
+            self.show_toast(&format!(
+                "Проект убран из списка: {}",
+                folder_display_name(&norm)
+            ));
+        }
     }
 }

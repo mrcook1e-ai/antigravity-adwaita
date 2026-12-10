@@ -733,7 +733,12 @@ impl MainWindow {
                     if let Some(u) = &usage {
                         st.run_stats.record(u);
                         st.lifetime_stats.record(u);
-                        let _ = st.lifetime_stats.save();
+                        if let Err(err) = st.lifetime_stats.save() {
+                            tracing::warn!(
+                                error = %err,
+                                "Failed to persist lifetime_stats to stats.json"
+                            );
+                        }
                     }
                     let supports_quota = st.config.use_mock
                         || st.config.settings.acp_profile == AcpProfileKind::Antigravity;

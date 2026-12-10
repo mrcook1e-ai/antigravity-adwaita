@@ -353,7 +353,7 @@ fn sni_property_variant(st: &TrayState, prop_name: &str) -> glib::Variant {
         "WindowId" => 0i32.to_variant(),
         "IconThemePath" => "".to_variant(),
         "Menu" => glib::variant::ObjectPath::try_from(MENU_PATH)
-            .expect("valid dbus menu path")
+            .expect("MENU_PATH '/MenuBar' is a static valid D-Bus object path")
             .to_variant(),
         "ItemIsMenu" => false.to_variant(),
         "IconName" | "OverlayIconName" | "AttentionIconName" | "AttentionMovieName" => {
@@ -599,11 +599,29 @@ fn row_id(row: &MenuRowKind) -> i32 {
 
 /// Renders a crisp concentric dual-ring quota indicator into SNI ARGB32 (big-endian) bytes.
 pub fn render_quota_pixmap(size: i32, primary: f64, secondary: Option<f64>) -> (i32, i32, Vec<u8>) {
-    let mut surface =
-        cairo::ImageSurface::create(cairo::Format::ARgb32, size, size).expect("cairo surface");
+    if size <= 0 {
+        warn!(size, "Invalid non-positive tray icon size requested");
+        return (0, 0, Vec::new());
+    }
+    let px_bytes = (size as usize)
+        .saturating_mul(size as usize)
+        .saturating_mul(4);
+    let mut surface = match cairo::ImageSurface::create(cairo::Format::ARgb32, size, size) {
+        Ok(s) => s,
+        Err(err) => {
+            warn!(error = %err, size, "Failed to create Cairo surface for tray icon");
+            return (size, size, vec![0; px_bytes]);
+        }
+    };
 
     {
-        let cr = cairo::Context::new(&surface).expect("cairo context");
+        let cr = match cairo::Context::new(&surface) {
+            Ok(c) => c,
+            Err(err) => {
+                warn!(error = %err, size, "Failed to create Cairo context for tray icon");
+                return (size, size, vec![0; px_bytes]);
+            }
+        };
         let s = size as f64;
         let cx = s / 2.0;
         let cy = s / 2.0;
@@ -642,12 +660,39 @@ pub fn render_quota_pixmap(size: i32, primary: f64, secondary: Option<f64>) -> (
     }
 
     surface.flush();
-    let stride = surface.stride() as usize;
-    let data = surface.data().expect("cairo surface data");
-    let mut argb_be = Vec::with_capacity((size * size * 4) as usize);
+    let row_bytes = (size as usize).saturating_mul(4);
+    let stride = match usize::try_from(surface.stride()) {
+        Ok(s) if s >= row_bytes => s,
+        _ => {
+            warn!(
+                size,
+                stride = surface.stride(),
+                "Unexpected Cairo surface stride for tray icon"
+            );
+            return (size, size, vec![0; px_bytes]);
+        }
+    };
+    let data = match surface.data() {
+        Ok(d) => d,
+        Err(err) => {
+            warn!(error = %err, size, "Failed to borrow Cairo surface data for tray icon");
+            return (size, size, vec![0; px_bytes]);
+        }
+    };
+    let mut argb_be = Vec::with_capacity(px_bytes);
 
     for y in 0..(size as usize) {
-        let row = &data[y * stride..y * stride + (size as usize) * 4];
+        let start = y * stride;
+        let end = start + row_bytes;
+        let Some(row) = data.get(start..end) else {
+            warn!(
+                size,
+                y,
+                data_len = data.len(),
+                "Cairo surface buffer shorter than expected"
+            );
+            return (size, size, vec![0; px_bytes]);
+        };
         for px in row.chunks_exact(4) {
             // Cairo ARgb32 on little-endian stores premultiplied [B, G, R, A]
             let (b, g, r, a) = (px[0], px[1], px[2], px[3]);
@@ -705,5 +750,11 @@ mod tests {
         let mut st = state.borrow_mut();
         st.menu_revision += 1;
         assert_eq!(st.menu_revision, 2);
+    }
+
+    #[test]
+    fn render_quota_pixmap_handles_non_positive_sizes_safely() {
+        assert_eq!(render_quota_pixmap(0, 0.5, None), (0, 0, Vec::new()));
+        assert_eq!(render_quota_pixmap(-16, 0.5, Some(0.2)), (0, 0, Vec::new()));
     }
 }
