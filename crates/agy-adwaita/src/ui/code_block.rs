@@ -296,23 +296,56 @@ impl CodeBlockWidget {
     }
 }
 
-/// Reusable `GtkSourceView 5` constructor with automatic Adwaita Light/Dark scheme syncing.
+/// Reusable read-only `GtkSourceView 5` constructor with automatic Adwaita Light/Dark scheme syncing.
 pub fn build_source_view(
     lang_hint: &str,
     code: &str,
     show_line_numbers: bool,
 ) -> (sv::View, sv::Buffer) {
+    build_source_view_internal(lang_hint, code, show_line_numbers, false)
+}
+
+/// Editable `GtkSourceView 5` constructor for local file editing in `Просмотр`.
+///
+/// Initial content is inserted inside an irreversible action so `Undo` cannot revert
+/// the freshly loaded file back to an empty buffer.
+pub fn build_editable_source_view(
+    lang_hint: &str,
+    code: &str,
+    show_line_numbers: bool,
+) -> (sv::View, sv::Buffer) {
+    build_source_view_internal(lang_hint, code, show_line_numbers, true)
+}
+
+fn build_source_view_internal(
+    lang_hint: &str,
+    code: &str,
+    show_line_numbers: bool,
+    editable: bool,
+) -> (sv::View, sv::Buffer) {
     let buffer = sv::Buffer::new(None);
-    buffer.set_highlight_matching_brackets(false);
+    buffer.set_highlight_matching_brackets(editable);
     apply_adwaita_scheme(&buffer, adw::StyleManager::default().is_dark());
     apply_language_to_buffer(&buffer, lang_hint);
-    if !code.is_empty() {
+
+    if editable {
+        buffer.set_enable_undo(false);
+        buffer.begin_irreversible_action();
+        if !code.is_empty() {
+            buffer.set_text(code);
+        }
+        buffer.end_irreversible_action();
+        buffer.set_enable_undo(true);
+    } else if !code.is_empty() {
         buffer.set_text(code);
     }
 
     let view = sv::View::with_buffer(&buffer);
-    view.set_editable(false);
-    view.set_cursor_visible(false);
+    view.set_editable(editable);
+    view.set_cursor_visible(editable);
+    view.set_highlight_current_line(editable);
+    view.set_auto_indent(editable);
+    view.set_tab_width(4);
     view.set_show_line_numbers(show_line_numbers);
     view.set_monospace(true);
     view.set_wrap_mode(gtk::WrapMode::None);
@@ -322,6 +355,9 @@ pub fn build_source_view(
     view.set_bottom_margin(10);
     view.set_hexpand(true);
     view.add_css_class("code-block-view");
+    if editable {
+        view.add_css_class("code-editor-view");
+    }
 
     // Keep Light/Dark syntax scheme synced for the exact lifetime of the GTK view widget.
     let style_mgr = adw::StyleManager::default();

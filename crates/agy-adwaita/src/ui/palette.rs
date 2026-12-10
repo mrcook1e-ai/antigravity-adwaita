@@ -318,6 +318,8 @@ pub fn present_shortcuts_dialog(parent: &adw::ApplicationWindow) {
     add_row(&nav_group, "Дерево файлов проекта", "<Primary><Shift>e");
     add_row(&nav_group, "Показать / скрыть нижний терминал", "<Primary>grave");
     add_row(&nav_group, "Закрыть активную вкладку предпросмотра", "<Primary>w");
+    add_row(&nav_group, "Сохранить файл в редакторе", "<Primary>s");
+    add_row(&nav_group, "Поиск в открытом файле", "<Primary>f");
     add_row(&nav_group, "Поиск по чатам в сайдбаре", "<Primary><Shift>f");
     add_row(&nav_group, "Лимиты аккаунта и статистика", "<Primary><Shift>u");
     add_row(&nav_group, "Настройки приложения", "<Primary>comma");

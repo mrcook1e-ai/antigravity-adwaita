@@ -1344,3 +1344,59 @@ label.inbox-kind-done {
 .sidebar-inbox-dismiss:focus {
     opacity: 0.8;
 }
+
+/* Editable Code Viewer, Markdown Mode Toggle & Inline Search Bar */
+.code-editor-view {
+    font-size: 0.93em;
+}
+
+.preview-save-dirty {
+    opacity: 1.0;
+    color: var(--accent-color);
+    background-color: color-mix(in srgb, var(--accent-bg-color) 14%, transparent);
+}
+
+.preview-save-dirty:hover {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 22%, transparent);
+}
+
+.preview-mode-switch {
+    margin: 0 2px;
+}
+
+.preview-mode-btn {
+    min-height: 22px;
+    padding: 1px 8px;
+}
+
+.preview-search-bar {
+    padding: 4px 8px;
+    background-color: color-mix(in srgb, currentColor 2.2%, var(--view-bg-color));
+}
+
+.preview-search-entry {
+    min-height: 26px;
+    font-size: 0.9em;
+}
+
+.preview-search-count {
+    font-variant-numeric: tabular-nums;
+    padding: 0 4px;
+}
+
+.preview-search-case-btn {
+    min-width: 26px;
+    min-height: 24px;
+    padding: 1px 5px;
+    border-radius: 6px;
+    font-weight: 600;
+}
+
+.preview-search-case-btn:checked {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 18%, transparent);
+    color: var(--accent-color);
+}
+
+.preview-search-empty {
+    opacity: 1.0;
+}

@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gtk4 as gtk;
@@ -69,14 +71,60 @@ impl MainWindow {
         self.window.add_controller(key_ctrl);
 
         let w = self.clone();
+        let close_prompt_open = Rc::new(Cell::new(false));
         self.window.connect_close_request(move |_| {
-            w.state.borrow_mut().shutting_down = true;
-            w.cancel_reconnect_timer();
-            w.persist_window_state();
-            w.backend.shutdown();
-            w.app.quit();
+            if !w.state.borrow().shutting_down && w.preview_pane.has_dirty_tabs() {
+                if !close_prompt_open.get() {
+                    close_prompt_open.set(true);
+                    w.confirm_close_window_with_dirty_tabs(Rc::clone(&close_prompt_open));
+                }
+                return glib::Propagation::Stop;
+            }
+            w.finalize_window_shutdown();
             glib::Propagation::Proceed
         });
+    }
+
+    fn finalize_window_shutdown(&self) {
+        self.state.borrow_mut().shutting_down = true;
+        self.cancel_reconnect_timer();
+        self.persist_window_state();
+        self.backend.shutdown();
+        self.app.quit();
+    }
+
+    fn confirm_close_window_with_dirty_tabs(&self, prompt_open: Rc<Cell<bool>>) {
+        let count = self.preview_pane.dirty_tab_ids().len();
+        let dialog = adw::AlertDialog::builder()
+            .heading("Сохранить изменения перед выходом?")
+            .body(format!(
+                "В открытых вкладках есть несохранённые правки ({count})."
+            ))
+            .build();
+        dialog.add_response("cancel", "Отмена");
+        dialog.add_response("discard", "Не сохранять");
+        dialog.add_response("save", "Сохранить все");
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("save"));
+        dialog.set_close_response("cancel");
+
+        let w = self.clone();
+        dialog.connect_response(None, move |_, resp| {
+            prompt_open.set(false);
+            match resp {
+                "save" => {
+                    if w.preview_pane.save_all_dirty_tabs() {
+                        w.finalize_window_shutdown();
+                    }
+                }
+                "discard" => {
+                    w.finalize_window_shutdown();
+                }
+                _ => {}
+            }
+        });
+        dialog.present(Some(&self.window));
     }
 
     fn register_window_actions(&self, app: &adw::Application) {
@@ -122,6 +170,22 @@ impl MainWindow {
                 }
             }),
         );
+        add_simple(
+            "save-preview-tab",
+            Box::new(|w| {
+                if w.right_split.shows_sidebar() && w.preview_pane.can_save_active_tab() {
+                    w.preview_pane.save_active_tab();
+                }
+            }),
+        );
+        add_simple(
+            "find-in-preview",
+            Box::new(|w| {
+                if w.right_split.shows_sidebar() && w.preview_pane.can_search_active_tab() {
+                    w.preview_pane.focus_active_search();
+                }
+            }),
+        );
         add_simple("command-palette", Box::new(|w| w.open_command_palette()));
         add_simple("quick-open-file", Box::new(|w| w.open_quick_file_palette()));
         add_simple(
@@ -152,6 +216,8 @@ impl MainWindow {
         app.set_accels_for_action("win.open-files-panel", &["<Primary><Shift>e"]);
         app.set_accels_for_action("win.toggle-terminal", &["<Primary>grave"]);
         app.set_accels_for_action("win.close-preview-tab", &["<Primary>w"]);
+        app.set_accels_for_action("win.save-preview-tab", &["<Primary>s"]);
+        app.set_accels_for_action("win.find-in-preview", &["<Primary>f"]);
         app.set_accels_for_action("win.focus-search", &["<Primary><Shift>f"]);
         app.set_accels_for_action("win.focus-input", &["<Primary>l"]);
         app.set_accels_for_action("win.preferences", &["<Primary>comma"]);

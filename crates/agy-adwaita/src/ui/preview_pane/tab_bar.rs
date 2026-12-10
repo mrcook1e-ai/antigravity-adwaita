@@ -1,18 +1,22 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use gtk4 as gtk;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use libadwaita as adw;
+use libadwaita::prelude::*;
 
+use super::viewer::{EditableTabHandle, SearchBarHandle};
 use super::{PreviewPane, build_empty_placeholder};
 
 #[derive(Clone)]
 pub(in crate::ui::preview_pane) struct TabPageSlot {
     pub page: adw::TabPage,
     pub container: gtk::Box,
+    pub editor: Option<EditableTabHandle>,
+    pub search: Option<SearchBarHandle>,
 }
 
 pub(super) struct PreviewTabsWidgets {
@@ -154,6 +158,10 @@ pub(super) fn build_preview_tabs_panel() -> PreviewTabsWidgets {
 
 impl PreviewPane {
     pub(super) fn wire_preview_tabs(&self, widgets: &PreviewTabsWidgets) {
+        let batch_queue: Rc<RefCell<VecDeque<adw::TabPage>>> =
+            Rc::new(RefCell::new(VecDeque::new()));
+        let dialog_open: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+
         // Sync active tab selection into pure state
         {
             let p = self.clone();
@@ -193,13 +201,38 @@ impl PreviewPane {
         // Handle tab close requests (middle-click, tab × button, Ctrl+W, Close Others/All)
         {
             let p = self.clone();
+            let q = Rc::clone(&batch_queue);
+            let dlg = Rc::clone(&dialog_open);
             self.tab_view.connect_close_page(move |tv, page| {
-                if let Some(id) = find_tab_id_for_page(&p.tab_pages, page) {
+                let Some(id) = find_tab_id_for_page(&p.tab_pages, page) else {
+                    tv.close_page_finish(page, true);
+                    return glib::Propagation::Stop;
+                };
+
+                if !p.tab_state.borrow().is_dirty(&id) {
                     p.tab_pages.borrow_mut().remove(&id);
                     p.tab_state.borrow_mut().close_id(&id);
+                    tv.close_page_finish(page, true);
+                    p.sync_tab_chrome();
+                    return glib::Propagation::Stop;
                 }
-                tv.close_page_finish(page, true);
-                p.sync_tab_chrome();
+
+                if dlg.get() {
+                    tv.close_page_finish(page, false);
+                    return glib::Propagation::Stop;
+                }
+
+                dlg.set(true);
+                tv.set_selected_page(page);
+
+                let title = p
+                    .tab_state
+                    .borrow()
+                    .get(&id)
+                    .map(|e| e.item.title.clone())
+                    .unwrap_or_else(|| "файл".to_string());
+
+                present_dirty_close_dialog(&p, tv, page, id, &title, &q, &dlg);
                 glib::Propagation::Stop
             });
         }
@@ -220,6 +253,8 @@ impl PreviewPane {
         }
         {
             let p = self.clone();
+            let q = Rc::clone(&batch_queue);
+            let dlg = Rc::clone(&dialog_open);
             widgets.ctx_close_others_action.connect_activate(move |_, _| {
                 let target_id = p
                     .context_menu_tab_id
@@ -227,14 +262,16 @@ impl PreviewPane {
                     .clone()
                     .or_else(|| p.tab_state.borrow().active_id().map(str::to_string));
                 if let Some(id) = target_id {
-                    p.close_other_tabs(&id);
+                    queue_close_other_tabs(&p, &id, &q, &dlg);
                 }
             });
         }
         {
             let p = self.clone();
+            let q = Rc::clone(&batch_queue);
+            let dlg = Rc::clone(&dialog_open);
             widgets.ctx_close_all_action.connect_activate(move |_, _| {
-                p.close_all_tabs();
+                queue_close_all_tabs(&p, &q, &dlg);
             });
         }
 
@@ -250,21 +287,149 @@ impl PreviewPane {
         {
             let p = self.clone();
             let pop = widgets.menu_popover.clone();
+            let q = Rc::clone(&batch_queue);
+            let dlg = Rc::clone(&dialog_open);
             widgets.menu_close_others_btn.connect_clicked(move |_| {
                 pop.popdown();
                 let active_id = p.tab_state.borrow().active_id().map(str::to_string);
                 if let Some(id) = active_id {
-                    p.close_other_tabs(&id);
+                    queue_close_other_tabs(&p, &id, &q, &dlg);
                 }
             });
         }
         {
             let p = self.clone();
             let pop = widgets.menu_popover.clone();
+            let q = Rc::clone(&batch_queue);
+            let dlg = Rc::clone(&dialog_open);
             widgets.menu_close_all_btn.connect_clicked(move |_| {
                 pop.popdown();
-                p.close_all_tabs();
+                queue_close_all_tabs(&p, &q, &dlg);
             });
+        }
+    }
+}
+
+fn present_dirty_close_dialog(
+    pane: &PreviewPane,
+    tv: &adw::TabView,
+    page: &adw::TabPage,
+    id: String,
+    title: &str,
+    batch_queue: &Rc<RefCell<VecDeque<adw::TabPage>>>,
+    dialog_open: &Rc<Cell<bool>>,
+) {
+    let dialog = adw::AlertDialog::builder()
+        .heading("Сохранить изменения перед закрытием?")
+        .body(format!("В файле «{title}» есть несохранённые правки."))
+        .build();
+    dialog.add_response("cancel", "Отмена");
+    dialog.add_response("discard", "Не сохранять");
+    dialog.add_response("save", "Сохранить");
+    dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+    dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("save"));
+    dialog.set_close_response("cancel");
+
+    let p = pane.clone();
+    let tv_c = tv.clone();
+    let page_c = page.clone();
+    let q = Rc::clone(batch_queue);
+    let dlg = Rc::clone(dialog_open);
+    dialog.connect_response(None, move |_, resp| {
+        dlg.set(false);
+        match resp {
+            "save" => {
+                if p.save_tab_by_id(&id) {
+                    p.tab_pages.borrow_mut().remove(&id);
+                    p.tab_state.borrow_mut().close_id(&id);
+                    tv_c.close_page_finish(&page_c, true);
+                    p.sync_tab_chrome();
+                    drain_close_batch(&p, &q, &dlg);
+                } else {
+                    q.borrow_mut().clear();
+                    tv_c.close_page_finish(&page_c, false);
+                }
+            }
+            "discard" => {
+                p.tab_pages.borrow_mut().remove(&id);
+                p.tab_state.borrow_mut().close_id(&id);
+                tv_c.close_page_finish(&page_c, true);
+                p.sync_tab_chrome();
+                drain_close_batch(&p, &q, &dlg);
+            }
+            _ => {
+                q.borrow_mut().clear();
+                tv_c.close_page_finish(&page_c, false);
+            }
+        }
+    });
+
+    let parent: gtk::Widget = tv
+        .root()
+        .and_downcast::<gtk::Window>()
+        .map(Cast::upcast::<gtk::Widget>)
+        .unwrap_or_else(|| tv.clone().upcast());
+    dialog.present(Some(&parent));
+}
+
+fn queue_close_other_tabs(
+    pane: &PreviewPane,
+    keep_id: &str,
+    batch_queue: &Rc<RefCell<VecDeque<adw::TabPage>>>,
+    dialog_open: &Rc<Cell<bool>>,
+) {
+    let pages: Vec<adw::TabPage> = {
+        let ids = pane.tab_state.borrow().other_tab_ids(keep_id);
+        let map = pane.tab_pages.borrow();
+        ids.into_iter()
+            .filter_map(|id| map.get(&id).map(|slot| slot.page.clone()))
+            .collect()
+    };
+    enqueue_and_drain(pane, pages, batch_queue, dialog_open);
+}
+
+fn queue_close_all_tabs(
+    pane: &PreviewPane,
+    batch_queue: &Rc<RefCell<VecDeque<adw::TabPage>>>,
+    dialog_open: &Rc<Cell<bool>>,
+) {
+    let pages: Vec<adw::TabPage> = {
+        let ids = pane.tab_state.borrow().all_tab_ids();
+        let map = pane.tab_pages.borrow();
+        ids.into_iter()
+            .filter_map(|id| map.get(&id).map(|slot| slot.page.clone()))
+            .collect()
+    };
+    enqueue_and_drain(pane, pages, batch_queue, dialog_open);
+}
+
+fn enqueue_and_drain(
+    pane: &PreviewPane,
+    pages: Vec<adw::TabPage>,
+    batch_queue: &Rc<RefCell<VecDeque<adw::TabPage>>>,
+    dialog_open: &Rc<Cell<bool>>,
+) {
+    {
+        let mut q = batch_queue.borrow_mut();
+        q.clear();
+        q.extend(pages);
+    }
+    drain_close_batch(pane, batch_queue, dialog_open);
+}
+
+fn drain_close_batch(
+    pane: &PreviewPane,
+    batch_queue: &Rc<RefCell<VecDeque<adw::TabPage>>>,
+    dialog_open: &Rc<Cell<bool>>,
+) {
+    while !dialog_open.get() {
+        let next_page = batch_queue.borrow_mut().pop_front();
+        let Some(page) = next_page else {
+            break;
+        };
+        if find_tab_id_for_page(&pane.tab_pages, &page).is_some() {
+            pane.tab_view.close_page(&page);
         }
     }
 }

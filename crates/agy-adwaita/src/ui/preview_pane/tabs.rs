@@ -114,7 +114,6 @@ impl PreviewTabState {
     }
 
     /// Updates dirty state for tab `id`; returns the newly formatted title if state changed.
-    #[cfg(test)]
     pub fn set_dirty(&mut self, id: &str, dirty: bool) -> Option<String> {
         let entry = self.tabs.iter_mut().find(|t| t.id == id)?;
         if entry.dirty == dirty {
@@ -122,6 +121,22 @@ impl PreviewTabState {
         }
         entry.dirty = dirty;
         Some(format_tab_title(&entry.item.title, dirty))
+    }
+
+    pub fn is_dirty(&self, id: &str) -> bool {
+        self.get(id).is_some_and(|t| t.dirty)
+    }
+
+    pub fn has_dirty_tabs(&self) -> bool {
+        self.tabs.iter().any(|t| t.dirty)
+    }
+
+    pub fn dirty_tab_ids(&self) -> Vec<String> {
+        self.tabs
+            .iter()
+            .filter(|t| t.dirty)
+            .map(|t| t.id.clone())
+            .collect()
     }
 
     /// Reorders a tab to `new_index` (matching drag-and-drop in `adw::TabBar`).
@@ -262,5 +277,35 @@ mod tests {
         let res3 = st.close_id("t3").unwrap();
         assert_eq!(res3.next_active_id, None);
         assert!(st.is_empty());
+    }
+
+    #[test]
+    fn tracks_dirty_queries_across_tabs_and_closes() {
+        let mut st = PreviewTabState::new();
+        st.open_or_focus(code_item("t1", "one.rs", "1"));
+        st.open_or_focus(code_item("t2", "two.rs", "2"));
+        st.open_or_focus(code_item("t3", "three.rs", "3"));
+
+        assert!(!st.has_dirty_tabs());
+        assert!(!st.is_dirty("t1"));
+        assert!(!st.is_dirty("missing"));
+        assert!(st.dirty_tab_ids().is_empty());
+
+        assert_eq!(st.set_dirty("t1", true).as_deref(), Some("• one.rs"));
+        assert_eq!(st.set_dirty("t3", true).as_deref(), Some("• three.rs"));
+        assert!(st.has_dirty_tabs());
+        assert!(st.is_dirty("t1"));
+        assert!(!st.is_dirty("t2"));
+        assert!(st.is_dirty("t3"));
+        assert_eq!(st.dirty_tab_ids(), vec!["t1", "t3"]);
+
+        assert_eq!(st.set_dirty("t1", false).as_deref(), Some("one.rs"));
+        assert!(!st.is_dirty("t1"));
+        assert!(st.has_dirty_tabs());
+        assert_eq!(st.dirty_tab_ids(), vec!["t3"]);
+
+        st.close_id("t3");
+        assert!(!st.has_dirty_tabs());
+        assert!(st.dirty_tab_ids().is_empty());
     }
 }

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gtk4 as gtk;
@@ -178,6 +178,10 @@ impl MainWindow {
     }
 
     pub(super) fn open_local_file_preview(&self, path: PathBuf) {
+        self.open_local_file_preview_at_line(path, None);
+    }
+
+    pub(super) fn open_local_file_preview_at_line(&self, path: PathBuf, line: Option<usize>) {
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
@@ -185,7 +189,7 @@ impl MainWindow {
         let is_img = ext.as_deref().is_some_and(|e| {
             matches!(e, "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp")
         });
-        self.open_preview_item(PreviewItem {
+        let item = PreviewItem {
             id: format!("file:{}", path.display()),
             title: folder_display_name(&path),
             subtitle: Some(compact_path(&path)),
@@ -200,10 +204,14 @@ impl MainWindow {
             } else {
                 PreviewObjectKind::File { path }
             },
-        });
+        };
+        self.register_preview_item_in_active_chat(&item);
+        self.preview_pane.open_file_at_line(item, line);
+        self.preview_toggle_btn.set_visible(true);
+        self.right_split.set_show_sidebar(true);
     }
 
-    pub(super) fn open_preview_item(&self, item: PreviewItem) {
+    fn register_preview_item_in_active_chat(&self, item: &PreviewItem) {
         let active_view = {
             let st = self.state.borrow();
             st.active_session_id
@@ -213,6 +221,10 @@ impl MainWindow {
         if let Some(view) = active_view {
             view.register_preview_item(item.clone());
         }
+    }
+
+    pub(super) fn open_preview_item(&self, item: PreviewItem) {
+        self.register_preview_item_in_active_chat(&item);
         self.preview_pane.show_item(item);
         self.preview_toggle_btn.set_visible(true);
         self.right_split.set_show_sidebar(true);
@@ -270,27 +282,10 @@ impl MainWindow {
             }
         }
 
-        // Local file links open directly inside the right Preview Pane when readable on disk
-        let local_path = if let Some(stripped) = uri.strip_prefix("file://") {
-            // Strip optional `#L12-L34` line fragments
-            let clean = stripped.split('#').next().unwrap_or(stripped);
-            Some(PathBuf::from(clean))
-        } else if !uri.contains("://") && !uri.starts_with("mailto:") {
-            let clean = uri.split('#').next().unwrap_or(uri);
-            let p = PathBuf::from(clean);
-            if p.is_absolute() {
-                Some(p)
-            } else {
-                session_cwd.map(|cwd| cwd.join(p))
-            }
-        } else {
-            None
-        };
-
-        if let Some(path) = local_path
-            && path.is_file()
+        // Local file links (including `#L12-L34` or `:12`) open directly inside the right Preview Pane
+        if let Some((path, line)) = resolve_local_file_and_line(uri, session_cwd.map(PathBuf::as_path))
         {
-            self.open_local_file_preview(path);
+            self.open_local_file_preview_at_line(path, line);
             return;
         }
 
@@ -330,5 +325,147 @@ impl MainWindow {
             session_cwd: Some(session_cwd),
             code_line_numbers: Rc::clone(&self.code_line_numbers),
         }
+    }
+}
+
+fn parse_hash_line_fragment(frag: &str) -> Option<usize> {
+    let part = frag.trim().split('-').next()?.trim();
+    let digits = part
+        .strip_prefix('L')
+        .or_else(|| part.strip_prefix('l'))
+        .unwrap_or(part);
+    let digits_only: String = digits.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits_only.parse::<usize>().ok().filter(|&n| n > 0)
+}
+
+fn split_colon_line_suffix(raw: &str) -> Option<(&str, usize)> {
+    let (base, tail) = raw.rsplit_once(':')?;
+    if base.is_empty() || tail.is_empty() || !tail.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    // Check `file:line:col` before `file:line` so column doesn't shadow line number.
+    if let Some((file_part, line_str)) = base.rsplit_once(':')
+        && !file_part.is_empty()
+        && !line_str.is_empty()
+        && line_str.chars().all(|c| c.is_ascii_digit())
+    {
+        return line_str
+            .parse::<usize>()
+            .ok()
+            .filter(|&line| line > 0)
+            .map(|line| (file_part, line));
+    }
+    tail.parse::<usize>()
+        .ok()
+        .filter(|&line| line > 0)
+        .map(|line| (base, line))
+}
+
+fn parse_local_file_target(uri: &str) -> Option<(String, Option<usize>, bool)> {
+    if let Some(stripped) = uri.strip_prefix("file://") {
+        let (path_str, line) = match stripped.split_once('#') {
+            Some((clean, frag)) => (clean, parse_hash_line_fragment(frag)),
+            None => (stripped, None),
+        };
+        return Some((path_str.to_string(), line, true));
+    }
+    if !uri.contains("://") && !uri.starts_with("mailto:") {
+        let (path_str, line) = match uri.split_once('#') {
+            Some((clean, frag)) => (clean, parse_hash_line_fragment(frag)),
+            None => (uri, None),
+        };
+        return Some((path_str.to_string(), line, false));
+    }
+    None
+}
+
+fn resolve_local_file_and_line(uri: &str, session_cwd: Option<&Path>) -> Option<(PathBuf, Option<usize>)> {
+    let (raw_path, line, is_file_uri) = parse_local_file_target(uri)?;
+    let resolve_candidate = |p_str: &str| -> Option<PathBuf> {
+        let p = PathBuf::from(p_str);
+        if p.is_absolute() {
+            if p.is_file() {
+                return Some(p);
+            }
+            if is_file_uri {
+                let decoded = gio::File::for_uri(&format!("file://{p_str}")).path();
+                if let Some(dp) = decoded
+                    && dp.is_file()
+                {
+                    return Some(dp);
+                }
+            }
+            None
+        } else {
+            session_cwd
+                .map(|cwd| cwd.join(&p))
+                .filter(|joined| joined.is_file())
+        }
+    };
+
+    if let Some(existing) = resolve_candidate(&raw_path) {
+        return Some((existing, line));
+    }
+    if line.is_none()
+        && let Some((stripped, colon_line)) = split_colon_line_suffix(&raw_path)
+        && let Some(existing) = resolve_candidate(stripped)
+    {
+        return Some((existing, Some(colon_line)));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        parse_hash_line_fragment, parse_local_file_target, resolve_local_file_and_line,
+        split_colon_line_suffix,
+    };
+
+    #[test]
+    fn parses_file_uris_and_line_fragments() {
+        assert_eq!(
+            parse_local_file_target("file:///tmp/main.rs#L42-L50"),
+            Some(("/tmp/main.rs".into(), Some(42), true))
+        );
+        assert_eq!(
+            parse_local_file_target("src/lib.rs#l17"),
+            Some(("src/lib.rs".into(), Some(17), false))
+        );
+        assert_eq!(parse_local_file_target("https://example.com"), None);
+        assert_eq!(parse_local_file_target("mailto:test@example.com"), None);
+        assert_eq!(parse_hash_line_fragment("L0"), None);
+        assert_eq!(
+            split_colon_line_suffix("src/main.rs:88"),
+            Some(("src/main.rs", 88))
+        );
+        assert_eq!(
+            split_colon_line_suffix("src/main.rs:88:12"),
+            Some(("src/main.rs", 88))
+        );
+        assert_eq!(split_colon_line_suffix("src/main.rs:0"), None);
+        assert_eq!(split_colon_line_suffix("src/main.rs:0:5"), None);
+    }
+
+    #[test]
+    fn resolves_local_file_with_colon_and_hash_line() {
+        let dir = std::env::temp_dir().join(format!("agy_bridge_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.rs");
+        std::fs::write(&file, "fn main() {}\n").unwrap();
+
+        let colon_ref = "sample.rs:12";
+        assert_eq!(
+            resolve_local_file_and_line(colon_ref, Some(&dir)),
+            Some((file.clone(), Some(12)))
+        );
+
+        let uri_ref = format!("file://{}#L7-L9", file.display());
+        assert_eq!(
+            resolve_local_file_and_line(&uri_ref, None),
+            Some((file.clone(), Some(7)))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
