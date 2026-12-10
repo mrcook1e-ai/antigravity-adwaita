@@ -134,6 +134,10 @@ impl MainWindow {
                 self.composer.insert_prompt_text(&prompt, false);
                 self.show_toast("Комментарии ревью добавлены в запрос");
             }
+            PreviewEvent::InsertComposerText(text) => {
+                self.composer.insert_prompt_text(&text, false);
+                self.composer.focus_input();
+            }
             PreviewEvent::AttachScreenshot { name, png_bytes } => {
                 self.composer.add_attachment(ComposerAttachment::Image {
                     name,

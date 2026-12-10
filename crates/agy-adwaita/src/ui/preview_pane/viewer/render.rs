@@ -194,7 +194,12 @@ pub(super) fn extract_copyable_text(kind: &PreviewObjectKind) -> Option<String> 
         PreviewObjectKind::Diff { new_text, .. } => Some(new_text.clone()),
         PreviewObjectKind::RawDiff { diff_text, .. } => Some(diff_text.clone()),
         PreviewObjectKind::File { path } => std::fs::read_to_string(path).ok(),
-        PreviewObjectKind::Image { .. } => None,
+        PreviewObjectKind::Image { .. } | PreviewObjectKind::InlineImage { .. } => None,
+        PreviewObjectKind::SubagentTranscript {
+            prompt_preview,
+            output_preview,
+            ..
+        } => output_preview.clone().or_else(|| prompt_preview.clone()),
         PreviewObjectKind::WebPreview { url, html_path } => url
             .clone()
             .or_else(|| html_path.as_ref().and_then(|p| std::fs::read_to_string(p).ok())),

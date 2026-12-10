@@ -703,6 +703,82 @@ pub(in crate::ui::preview_pane) fn build_image_viewer(
     container.append(&footer);
 }
 
+pub(in crate::ui::preview_pane) fn build_inline_image_viewer(
+    container: &gtk::Box,
+    meta_bar: &gtk::Box,
+    bytes: &[u8],
+    mime_type: &str,
+    event_handler: &PreviewEventHandler,
+) {
+    let gbytes = glib::Bytes::from(bytes);
+    let texture = match gdk::Texture::from_bytes(&gbytes) {
+        Ok(tex) => tex,
+        Err(err) => {
+            emit_preview_event(
+                event_handler,
+                PreviewEvent::Toast(format!("Не удалось декодировать изображение: {err}")),
+            );
+            container.append(&build_empty_placeholder(
+                "image-missing-symbolic",
+                "Ошибка декодирования изображения",
+                &format!("{err}"),
+            ));
+            return;
+        }
+    };
+
+    let width = texture.width();
+    let height = texture.height();
+    let fmt = mime_type
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("IMG");
+
+    let dim_badge = gtk::Label::builder()
+        .label(format!("{width} × {height}"))
+        .valign(gtk::Align::Center)
+        .css_classes(["caption", "dim-label", "monospace"])
+        .build();
+    meta_bar.append(&dim_badge);
+
+    let copy_img_btn = gtk::Button::builder()
+        .icon_name("edit-copy-symbolic")
+        .tooltip_text("Копировать изображение в буфер")
+        .focus_on_click(false)
+        .css_classes(["flat", "circular", "capsule-mini-btn"])
+        .build();
+    {
+        let tex_copy = texture.clone();
+        let eh = Rc::clone(event_handler);
+        copy_img_btn.connect_clicked(move |_| {
+            if let Some(display) = gdk::Display::default() {
+                display.clipboard().set_texture(&tex_copy);
+            }
+            emit_preview_event(
+                &eh,
+                PreviewEvent::Toast("Изображение скопировано".to_string()),
+            );
+        });
+    }
+    meta_bar.append(&copy_img_btn);
+
+    let canvas = MediaCanvas::new(true, true);
+    canvas.set_texture(Some(texture));
+
+    let (footer, footer_label) = build_meta_footer();
+    footer_label.set_label(&format_image_footer_text(
+        width,
+        height,
+        Some(bytes.len() as u64),
+        fmt,
+    ));
+
+    container.append(&canvas.toolbar);
+    container.append(&canvas.scroller);
+    container.append(&footer);
+}
+
 pub(in crate::ui::preview_pane) fn validate_svg_xml(xml: &str) -> Result<(), String> {
     let trimmed = xml.trim();
     if trimmed.is_empty() {

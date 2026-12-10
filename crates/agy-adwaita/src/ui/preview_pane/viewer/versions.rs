@@ -176,6 +176,7 @@ pub(in crate::ui::preview_pane) fn append_version_selector(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::ui::preview_pane) enum SaveAsPayload {
     Text(String),
+    Bytes(Vec<u8>),
     CopyFile(PathBuf),
 }
 
@@ -183,6 +184,25 @@ pub(in crate::ui::preview_pane) fn suggest_save_filename(item: &PreviewItem) -> 
     match &item.kind {
         PreviewObjectKind::File { path } | PreviewObjectKind::Image { path } => {
             folder_display_name(path)
+        }
+        PreviewObjectKind::InlineImage { name, .. } => {
+            if name.trim().is_empty() {
+                "image.png".to_string()
+            } else {
+                name.clone()
+            }
+        }
+        PreviewObjectKind::SubagentTranscript { role, .. } => {
+            let slug: String = role
+                .chars()
+                .map(|c| if c.is_alphanumeric() { c } else { '-' })
+                .collect();
+            let clean = slug.trim_matches('-');
+            if clean.is_empty() {
+                "subagent-transcript.md".to_string()
+            } else {
+                format!("{clean}.md")
+            }
         }
         PreviewObjectKind::RawDiff { path, .. } => {
             format!("{}.diff", folder_display_name(path))
@@ -249,6 +269,22 @@ pub(in crate::ui::preview_pane) fn build_save_payload(
         PreviewObjectKind::File { path } | PreviewObjectKind::Image { path } => {
             Some(SaveAsPayload::CopyFile(path.clone()))
         }
+        PreviewObjectKind::InlineImage { bytes, .. } => Some(SaveAsPayload::Bytes(bytes.clone())),
+        PreviewObjectKind::SubagentTranscript {
+            role,
+            prompt_preview,
+            output_preview,
+            ..
+        } => {
+            let mut md = format!("# {role}\n\n");
+            if let Some(p) = prompt_preview {
+                md.push_str(&format!("## Задание\n\n{p}\n\n"));
+            }
+            if let Some(o) = output_preview {
+                md.push_str(&format!("## Вывод\n\n{o}\n"));
+            }
+            Some(SaveAsPayload::Text(md))
+        }
         PreviewObjectKind::WebPreview {
             html_path: Some(path),
             ..
@@ -275,6 +311,7 @@ pub(in crate::ui::preview_pane) fn write_save_as_payload(
     }
     match payload {
         SaveAsPayload::Text(text) => std::fs::write(dest, text.as_bytes()),
+        SaveAsPayload::Bytes(bytes) => std::fs::write(dest, bytes),
         SaveAsPayload::CopyFile(src) => {
             std::fs::copy(src, dest)?;
             Ok(())

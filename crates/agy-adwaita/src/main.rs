@@ -4,6 +4,7 @@ mod icons;
 mod logging;
 mod runtime;
 mod state;
+mod transcript;
 mod tray;
 mod ui;
 

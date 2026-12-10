@@ -5,6 +5,7 @@ pub(in crate::ui::preview_pane) mod media;
 mod render;
 mod search;
 pub(in crate::ui::preview_pane) mod structured;
+pub(in crate::ui::preview_pane) mod transcript_view;
 pub(in crate::ui::preview_pane) mod versions;
 pub(in crate::ui::preview_pane) mod web_preview;
 
@@ -24,8 +25,9 @@ use self::diagrams::{
 use self::diff_view::{build_interactive_diff_view, build_structured_diff_view};
 use self::editor::build_editable_file_view;
 use self::media::{
-    build_image_viewer, build_pdf_viewer, build_svg_viewer, build_video_viewer,
-    is_pdf_extension, is_raster_image_extension, is_svg_extension, is_video_extension,
+    build_image_viewer, build_inline_image_viewer, build_pdf_viewer, build_svg_viewer,
+    build_video_viewer, is_pdf_extension, is_raster_image_extension, is_svg_extension,
+    is_video_extension,
 };
 use self::render::{
     FileLoadError, MAX_PREVIEW_FILE_BYTES, append_command_output_view, append_copy_button,
@@ -35,6 +37,7 @@ use self::render::{
 use self::structured::{
     build_csv_viewer, build_json_yaml_viewer, is_csv_extension, is_structured_tree_extension,
 };
+use self::transcript_view::build_subagent_transcript_view;
 use self::versions::{append_save_as_button, append_version_selector};
 use self::web_preview::{build_html_file_preview, build_web_preview_view, is_html_extension};
 use super::tabs::{OpenTabOutcome, format_tab_title};
@@ -301,7 +304,7 @@ impl PreviewPane {
         self.items.borrow_mut().clear();
         self.artifact_versions.borrow_mut().clear();
         self.rebuild_objects_list();
-        self.set_agent_state(&[], &[]);
+        self.set_agent_state(None, None, &[], &[]);
     }
 
     fn clear_container(container: &gtk::Box) {
@@ -475,6 +478,41 @@ impl PreviewPane {
                 } else {
                     build_image_viewer(container, &meta_bar, path, &self.event_handler);
                 }
+            }
+            PreviewObjectKind::InlineImage {
+                mime_type, bytes, ..
+            } => {
+                build_inline_image_viewer(container, &meta_bar, bytes, mime_type, &self.event_handler);
+            }
+            PreviewObjectKind::SubagentTranscript {
+                conversation_id,
+                parent_session_id,
+                role,
+                roster_name,
+                type_name,
+                model,
+                prompt_preview,
+                output_preview,
+                is_swarm,
+                is_active,
+            } => {
+                build_subagent_transcript_view(
+                    container,
+                    &meta_bar,
+                    conversation_id.as_deref(),
+                    parent_session_id,
+                    role,
+                    roster_name.as_deref(),
+                    type_name.as_deref(),
+                    model.as_deref(),
+                    prompt_preview.as_deref(),
+                    output_preview.as_deref(),
+                    *is_swarm,
+                    *is_active,
+                    workspace_cwd_opt,
+                    &self.code_line_numbers,
+                    &self.event_handler,
+                );
             }
             PreviewObjectKind::File { path } => {
                 let (ed, sr) = self.append_file_view(

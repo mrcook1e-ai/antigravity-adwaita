@@ -31,8 +31,25 @@ pub enum PreviewObjectKind {
     Image {
         path: PathBuf,
     },
+    InlineImage {
+        name: String,
+        mime_type: String,
+        bytes: Vec<u8>,
+    },
     MarkdownText {
         markdown: String,
+    },
+    SubagentTranscript {
+        conversation_id: Option<String>,
+        parent_session_id: String,
+        role: String,
+        roster_name: Option<String>,
+        type_name: Option<String>,
+        model: Option<String>,
+        prompt_preview: Option<String>,
+        output_preview: Option<String>,
+        is_swarm: bool,
+        is_active: bool,
     },
     WebPreview {
         url: Option<String>,

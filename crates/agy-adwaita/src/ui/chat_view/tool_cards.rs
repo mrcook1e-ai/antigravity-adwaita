@@ -300,7 +300,7 @@ impl ExploreGroupWidget {
     }
 }
 
-fn is_web_tool(info: &ToolCallInfo) -> bool {
+pub(super) fn is_web_tool(info: &ToolCallInfo) -> bool {
     if matches!(info.kind, Some(ToolKind::Fetch)) {
         return true;
     }
@@ -849,7 +849,7 @@ pub(super) fn build_inline_diff_widget(
     (scroller, added, removed, truncated)
 }
 
-fn format_diff_badge(added: usize, removed: usize) -> Option<String> {
+pub(super) fn format_diff_badge(added: usize, removed: usize) -> Option<String> {
     match (added > 0, removed > 0) {
         (true, true) => Some(format!("+{added} -{removed}")),
         (true, false) => Some(format!("+{added}")),
@@ -872,7 +872,7 @@ pub(super) fn is_groupable_explore_tool(info: &ToolCallInfo) -> bool {
     ) || is_web_tool(info)
 }
 
-fn clean_file_title(raw: &str) -> String {
+pub(super) fn clean_file_title(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("File ") {
         let p = Path::new(rest.trim());
@@ -884,7 +884,7 @@ fn clean_file_title(raw: &str) -> String {
     truncate_chars(trimmed, 68)
 }
 
-fn format_capsule_title(info: &ToolCallInfo) -> String {
+pub(super) fn format_capsule_title(info: &ToolCallInfo) -> String {
     if let Some(loc) = info.locations.first() {
         let name = folder_display_name(Path::new(&loc.path));
         if !name.is_empty() {
@@ -894,7 +894,7 @@ fn format_capsule_title(info: &ToolCallInfo) -> String {
     clean_file_title(&info.title)
 }
 
-fn extract_command_text(
+pub(super) fn extract_command_text(
     kind: Option<&ToolKind>,
     raw_input: Option<&serde_json::Value>,
 ) -> Option<String> {
@@ -911,7 +911,7 @@ fn extract_command_text(
     None
 }
 
-fn extract_tool_file_path(info: &ToolCallInfo, session_cwd: Option<&Path>) -> Option<PathBuf> {
+pub(super) fn extract_tool_file_path(info: &ToolCallInfo, session_cwd: Option<&Path>) -> Option<PathBuf> {
     let raw_path = info
         .locations
         .first()
@@ -932,7 +932,7 @@ fn extract_tool_file_path(info: &ToolCallInfo, session_cwd: Option<&Path>) -> Op
     }
 }
 
-fn tool_subtitle(
+pub(super) fn tool_subtitle(
     kind: Option<&ToolKind>,
     raw_input: Option<&serde_json::Value>,
     locations: &[agy_acp::ToolCallLocation],
@@ -980,7 +980,7 @@ pub(super) fn permission_preview_text(req: &PermissionRequest) -> Option<String>
     None
 }
 
-fn tool_kind_icon(kind: Option<&ToolKind>, title: &str) -> &'static str {
+pub(super) fn tool_kind_icon(kind: Option<&ToolKind>, title: &str) -> &'static str {
     let lower = title.to_ascii_lowercase();
     if lower.contains("search_web") || lower.contains("google") || lower.contains("fetch") {
         return "web-browser-symbolic";

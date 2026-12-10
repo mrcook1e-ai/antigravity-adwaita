@@ -155,7 +155,13 @@ pub(super) fn wire_agent_panel(
 }
 
 impl PreviewPane {
-    pub fn set_agent_state(&self, todos: &[TodoItem], subagents: &[SubagentItem]) {
+    pub fn set_agent_state(
+        &self,
+        _session_id: Option<&str>,
+        _swarm_title: Option<&str>,
+        todos: &[TodoItem],
+        subagents: &[SubagentItem],
+    ) {
         while let Some(c) = self.agent_todo_box.first_child() {
             self.agent_todo_box.remove(&c);
         }

@@ -299,6 +299,7 @@ pub struct SessionSummaryItem {
     pub config_options: Vec<SessionConfigOption>,
     pub todos: Vec<TodoItem>,
     pub subagents: Vec<SubagentItem>,
+    pub swarm_title: Option<String>,
 }
 
 impl SessionSummaryItem {
@@ -327,6 +328,7 @@ impl SessionSummaryItem {
             config_options,
             todos: Vec::new(),
             subagents: Vec::new(),
+            swarm_title: None,
         }
     }
 
@@ -359,6 +361,7 @@ impl SessionSummaryItem {
             config_options: Vec::new(),
             todos: Vec::new(),
             subagents: Vec::new(),
+            swarm_title: None,
         }
     }
 
@@ -387,6 +390,7 @@ impl SessionSummaryItem {
             config_options: Vec::new(),
             todos: Vec::new(),
             subagents: Vec::new(),
+            swarm_title: None,
         }
     }
 

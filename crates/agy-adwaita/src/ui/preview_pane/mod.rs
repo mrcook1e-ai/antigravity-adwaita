@@ -80,6 +80,7 @@ pub enum PreviewEvent {
     SendReviewComments {
         prompt: String,
     },
+    InsertComposerText(String),
     AttachGitDiff,
     #[cfg_attr(not(feature = "preview-webkit"), allow(dead_code))]
     AttachScreenshot {

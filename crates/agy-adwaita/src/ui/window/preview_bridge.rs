@@ -52,7 +52,7 @@ impl MainWindow {
     }
 
     pub(super) fn sync_active_agent_widgets(&self) {
-        let (todos, subagents, parent_info, subagent_role) = {
+        let (session_id, swarm_title, todos, subagents, parent_info, subagent_role) = {
             let st = self.state.borrow();
             let active = st
                 .active_session_id
@@ -68,14 +68,21 @@ impl MainWindow {
                             .unwrap_or_else(|| "Родительский чат".to_string());
                         (pid.clone(), title)
                     });
+                    let swarm_t = item.swarm_title.clone().or_else(|| {
+                        st.chat_views
+                            .get(&item.session_id)
+                            .and_then(|v| v.swarm_title())
+                    });
                     (
+                        Some(item.session_id.clone()),
+                        swarm_t,
                         item.todos.clone(),
                         item.subagents.clone(),
                         parent,
                         item.subagent_role.clone(),
                     )
                 }
-                None => (Vec::new(), Vec::new(), None, None),
+                None => (None, None, Vec::new(), Vec::new(), None, None),
             }
         };
 
@@ -98,7 +105,12 @@ impl MainWindow {
         }
 
         // Right Preview Pane Agent tab
-        self.preview_pane.set_agent_state(&todos, &subagents);
+        self.preview_pane.set_agent_state(
+            session_id.as_deref(),
+            swarm_title.as_deref(),
+            &todos,
+            &subagents,
+        );
         if !todos.is_empty() || !subagents.is_empty() {
             self.preview_toggle_btn.set_visible(true);
         }

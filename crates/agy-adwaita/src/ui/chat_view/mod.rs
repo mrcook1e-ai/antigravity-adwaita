@@ -1,5 +1,11 @@
+mod clarification_card;
+mod media_card;
+mod permission_card;
+mod recap;
 mod subagent_dock;
 mod subagent_parser;
+mod swarm_card;
+mod task_card;
 mod thought;
 mod timeline_rail;
 mod tool_cards;
@@ -227,6 +233,10 @@ impl ChatView {
 
     pub fn preview_items(&self) -> Vec<PreviewItem> {
         self.state.borrow().preview_items.clone()
+    }
+
+    pub fn swarm_title(&self) -> Option<String> {
+        self.state.borrow().swarm_title.clone()
     }
 
     pub fn register_preview_item(&self, item: PreviewItem) {
