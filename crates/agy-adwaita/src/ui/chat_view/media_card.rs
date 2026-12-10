@@ -177,7 +177,7 @@ pub(super) fn build_model_image_card(
         id: format!("inline-img:{:016x}", fnv1a_64(&bytes)),
         title: name,
         subtitle: Some(format!("{width}×{height} · {size_text}")),
-        icon_name: "image-x-generic-symbolic",
+        icon_name: "agy-photo-symbolic",
         badge: Some(fmt.clone()),
         kind: PreviewObjectKind::InlineImage {
             name: format!("image.{}", mime_extension(&resolved_mime, "png")),
@@ -218,7 +218,7 @@ pub(super) fn build_model_image_card(
         .css_classes(["media-caption-bar"])
         .build();
 
-    let icon = gtk::Image::from_icon_name("image-x-generic-symbolic");
+    let icon = gtk::Image::from_icon_name("agy-photo-symbolic");
     icon.add_css_class("dim-label");
 
     let caption_lbl = gtk::Label::builder()
@@ -301,7 +301,7 @@ pub(super) fn build_model_audio_card(
         .valign(gtk::Align::Center)
         .build();
 
-    let icon = gtk::Image::from_icon_name("audio-x-generic-symbolic");
+    let icon = gtk::Image::from_icon_name("agy-music-symbolic");
     icon.add_css_class("dim-label");
 
     let title_lbl = gtk::Label::builder()
@@ -438,7 +438,7 @@ pub(super) fn build_scrollable_terminal_output(
         .css_classes(["terminal-output-header"])
         .build();
 
-    let term_icon = gtk::Image::from_icon_name("utilities-terminal-symbolic");
+    let term_icon = gtk::Image::from_icon_name("agy-terminal-symbolic");
     term_icon.add_css_class("dim-label");
 
     let lbl = gtk::Label::builder()
@@ -468,7 +468,7 @@ pub(super) fn build_scrollable_terminal_output(
     }
 
     let copy_btn = gtk::Button::builder()
-        .icon_name("edit-copy-symbolic")
+        .icon_name("agy-copy-symbolic")
         .tooltip_text("Скопировать вывод")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -486,7 +486,7 @@ pub(super) fn build_scrollable_terminal_output(
 
     if let Some(open_cb) = on_open_full {
         let full_btn = gtk::Button::builder()
-            .icon_name("view-reveal-symbolic")
+            .icon_name("agy-eye-symbolic")
             .tooltip_text("Открыть полный вывод в панели")
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])

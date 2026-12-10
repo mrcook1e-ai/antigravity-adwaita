@@ -50,7 +50,7 @@ pub(super) fn build_git_header(event_handler: &PreviewEventHandler) -> GitHeader
         .build();
 
     let fetch_btn = gtk::Button::builder()
-        .icon_name("emblem-synchronizing-symbolic")
+        .icon_name("agy-cloud-download-symbolic")
         .tooltip_text("Fetch (git fetch --prune)")
         .focus_on_click(false)
         .sensitive(false)
@@ -58,7 +58,7 @@ pub(super) fn build_git_header(event_handler: &PreviewEventHandler) -> GitHeader
         .build();
 
     let pull_btn = gtk::Button::builder()
-        .icon_name("go-down-symbolic")
+        .icon_name("agy-arrow-down-symbolic")
         .tooltip_text("Pull (git pull --ff-only)")
         .focus_on_click(false)
         .sensitive(false)
@@ -66,7 +66,7 @@ pub(super) fn build_git_header(event_handler: &PreviewEventHandler) -> GitHeader
         .build();
 
     let push_btn = gtk::Button::builder()
-        .icon_name("go-up-symbolic")
+        .icon_name("agy-arrow-up-symbolic")
         .tooltip_text("Push (git push)")
         .focus_on_click(false)
         .sensitive(false)
@@ -141,7 +141,7 @@ pub(super) fn build_git_header(event_handler: &PreviewEventHandler) -> GitHeader
         .build();
 
     let stash_btn = gtk::MenuButton::builder()
-        .icon_name("document-save-symbolic")
+        .icon_name("agy-save-symbolic")
         .popover(&stash_popover)
         .tooltip_text("Stash: сохранить или применить отложенные изменения")
         .focus_on_click(false)
@@ -150,7 +150,7 @@ pub(super) fn build_git_header(event_handler: &PreviewEventHandler) -> GitHeader
         .build();
 
     let attach_btn = gtk::Button::builder()
-        .icon_name("mail-attachment-symbolic")
+        .icon_name("agy-paperclip-symbolic")
         .tooltip_text("Прикрепить git diff к следующему сообщению")
         .focus_on_click(false)
         .sensitive(false)
@@ -158,7 +158,7 @@ pub(super) fn build_git_header(event_handler: &PreviewEventHandler) -> GitHeader
         .build();
 
     let refresh_btn = gtk::Button::builder()
-        .icon_name("view-refresh-symbolic")
+        .icon_name("agy-refresh-symbolic")
         .tooltip_text("Обновить git status")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -397,7 +397,7 @@ impl GitHeaderWidgets {
             );
 
             let apply_btn = gtk::Button::builder()
-                .icon_name("emblem-ok-symbolic")
+                .icon_name("agy-circle-check-symbolic")
                 .tooltip_text("Применить stash (apply)")
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -413,7 +413,7 @@ impl GitHeaderWidgets {
             }
 
             let drop_btn = gtk::Button::builder()
-                .icon_name("user-trash-symbolic")
+                .icon_name("agy-trash-symbolic")
                 .tooltip_text("Удалить stash (drop)")
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "capsule-mini-btn", "destructive-action"])

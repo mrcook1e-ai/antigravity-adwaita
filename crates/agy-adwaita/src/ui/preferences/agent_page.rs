@@ -83,7 +83,7 @@ pub(super) fn build_agent_page(
     let agent_page = adw::PreferencesPage::builder()
         .name("agent")
         .title("Агент и права")
-        .icon_name("security-high-symbolic")
+        .icon_name("agy-sandbox-symbolic")
         .build();
 
     let policy_group = adw::PreferencesGroup::builder()
@@ -291,7 +291,7 @@ pub(super) fn build_agent_page(
         .text(format_comma_list(&current.additional_dirs))
         .build();
     let add_dir_pick_btn = gtk::Button::builder()
-        .icon_name("folder-new-symbolic")
+        .icon_name("agy-folder-plus-symbolic")
         .tooltip_text("Выбрать и добавить папку")
         .valign(gtk::Align::Center)
         .css_classes(["flat", "circular"])

@@ -66,7 +66,7 @@ pub(super) fn build_network_page(current: &AppSettings, status_escaped: &str) ->
     let net_page = adw::PreferencesPage::builder()
         .name("network")
         .title("Сеть и прокси")
-        .icon_name("network-server-symbolic")
+        .icon_name("agy-server-symbolic")
         .build();
 
     let proxy_group = adw::PreferencesGroup::builder()

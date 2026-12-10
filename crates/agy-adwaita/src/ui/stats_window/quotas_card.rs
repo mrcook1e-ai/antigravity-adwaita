@@ -18,7 +18,7 @@ pub(super) fn render_quotas(quotas_box: &gtk::Box, data: &StatsDashboardData) {
             .spacing(10)
             .css_classes(["error-card"])
             .build();
-        let ic = gtk::Image::from_icon_name("dialog-warning-symbolic");
+        let ic = gtk::Image::from_icon_name("agy-alert-triangle-symbolic");
         let lbl = gtk::Label::builder()
             .label(format!("Не удалось загрузить лимиты: {err}"))
             .halign(gtk::Align::Start)

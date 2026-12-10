@@ -195,7 +195,7 @@ mod tests {
             id: id.to_string(),
             title: title.to_string(),
             subtitle: None,
-            icon_name: "text-x-generic-symbolic",
+            icon_name: "agy-file-text-symbolic",
             badge: Some("rs".to_string()),
             kind: PreviewObjectKind::Code {
                 lang: "rust".to_string(),

@@ -25,7 +25,7 @@ pub(super) fn build_extensions_page(
     let ext_page = adw::PreferencesPage::builder()
         .name("extensions")
         .title("MCP и навыки")
-        .icon_name("application-x-addon-symbolic")
+        .icon_name("agy-puzzle-symbolic")
         .build();
 
     let workspace_owned = workspace_cwd.cloned();
@@ -131,7 +131,7 @@ fn build_mcp_group(
                         });
 
                         let del_btn = gtk::Button::builder()
-                            .icon_name("user-trash-symbolic")
+                            .icon_name("agy-trash-symbolic")
                             .tooltip_text("Удалить MCP-сервер из конфига")
                             .valign(gtk::Align::Center)
                             .css_classes(["flat", "circular"])
@@ -285,7 +285,7 @@ fn build_skills_group(
                 .build();
 
             let preview_btn = gtk::Button::builder()
-                .icon_name("view-reveal-symbolic")
+                .icon_name("agy-eye-symbolic")
                 .tooltip_text("Просмотреть SKILL.md в панели предпросмотра")
                 .valign(gtk::Align::Center)
                 .css_classes(["flat", "circular"])

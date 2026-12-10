@@ -201,7 +201,7 @@ impl Composer {
             chip.append(&lbl);
 
             let rm_btn = gtk::Button::builder()
-                .icon_name("window-close-symbolic")
+                .icon_name("agy-x-symbolic")
                 .tooltip_text("Убрать вложение")
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "composer-chip-close"])

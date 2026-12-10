@@ -693,7 +693,7 @@ fn build_header_widgets() -> HeaderWidgets {
         .build();
 
     let send_sel_btn = gtk::Button::builder()
-        .icon_name("insert-text-symbolic")
+        .icon_name("agy-file-import-symbolic")
         .tooltip_text("Отправить выделение в чат")
         .focus_on_click(false)
         .sensitive(false)
@@ -701,7 +701,7 @@ fn build_header_widgets() -> HeaderWidgets {
         .build();
 
     let send_tail_btn = gtk::Button::builder()
-        .icon_name("document-send-symbolic")
+        .icon_name("agy-send-symbolic")
         .tooltip_text("Отправить последние 40 строк в чат")
         .focus_on_click(false)
         .sensitive(false)
@@ -709,7 +709,7 @@ fn build_header_widgets() -> HeaderWidgets {
         .build();
 
     let search_toggle_btn = gtk::ToggleButton::builder()
-        .icon_name("system-search-symbolic")
+        .icon_name("agy-search-symbolic")
         .tooltip_text("Найти в буфере (Ctrl+Shift+F)")
         .focus_on_click(false)
         .sensitive(false)
@@ -717,7 +717,7 @@ fn build_header_widgets() -> HeaderWidgets {
         .build();
 
     let clear_btn = gtk::Button::builder()
-        .icon_name("edit-clear-all-symbolic")
+        .icon_name("agy-clear-all-symbolic")
         .tooltip_text("Очистить буфер терминала")
         .focus_on_click(false)
         .sensitive(false)
@@ -725,7 +725,7 @@ fn build_header_widgets() -> HeaderWidgets {
         .build();
 
     let drawer_close_btn = gtk::Button::builder()
-        .icon_name("window-close-symbolic")
+        .icon_name("agy-x-symbolic")
         .tooltip_text("Скрыть терминал (Ctrl+`)")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -824,19 +824,19 @@ fn build_search_widgets() -> SearchWidgets {
         .css_classes(["flat", "caption", "capsule-mini-btn"])
         .build();
     let prev_btn = gtk::Button::builder()
-        .icon_name("go-up-symbolic")
+        .icon_name("agy-arrow-up-symbolic")
         .tooltip_text("Предыдущее совпадение (Shift+Enter)")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let next_btn = gtk::Button::builder()
-        .icon_name("go-down-symbolic")
+        .icon_name("agy-arrow-down-symbolic")
         .tooltip_text("Следующее совпадение (Enter)")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let close_btn = gtk::Button::builder()
-        .icon_name("window-close-symbolic")
+        .icon_name("agy-x-symbolic")
         .tooltip_text("Закрыть поиск (Esc)")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -879,7 +879,7 @@ fn build_tab_bar_widgets() -> TabBarWidgets {
     tab_view.set_hexpand(true);
 
     let new_tab_btn = gtk::Button::builder()
-        .icon_name("list-add-symbolic")
+        .icon_name("agy-plus-symbolic")
         .tooltip_text("Новый терминал")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])

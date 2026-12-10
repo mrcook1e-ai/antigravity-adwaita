@@ -534,12 +534,12 @@ pub fn icon_name_for_path(
 ) -> &'static str {
     if is_dir {
         if is_additional_root {
-            return "folder-remote-symbolic";
+            return "agy-folder-symlink-symbolic";
         }
         return if is_expanded {
-            "folder-open-symbolic"
+            "agy-folder-open-symbolic"
         } else {
-            "folder-symbolic"
+            "agy-folder-symbolic"
         };
     }
 
@@ -550,19 +550,23 @@ pub fn icon_name_for_path(
         .to_ascii_lowercase();
 
     match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "ico" => {
-            "image-x-generic-symbolic"
-        }
-        "mp3" | "wav" | "ogg" | "flac" | "m4a" | "opus" => "audio-x-generic-symbolic",
-        "mp4" | "mkv" | "webm" | "mov" | "avi" => "video-x-generic-symbolic",
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "ico" => "agy-photo-symbolic",
+        "mp3" | "wav" | "ogg" | "flac" | "m4a" | "opus" => "agy-music-symbolic",
+        "mp4" | "mkv" | "webm" | "mov" | "avi" => "agy-video-symbolic",
         "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar" | "rpm" | "deb" => {
-            "package-x-generic-symbolic"
+            "agy-package-symbolic"
         }
-        "ttf" | "otf" | "woff" | "woff2" => "font-x-generic-symbolic",
-        "md" | "markdown" | "txt" | "rst" | "adoc" | "pdf" | "doc" | "docx" => {
-            "x-office-document-symbolic"
+        "ttf" | "otf" | "woff" | "woff2" => "agy-typography-symbolic",
+        "pdf" => "agy-file-pdf-symbolic",
+        "csv" | "tsv" => "agy-table-symbolic",
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "c" | "h" | "cpp"
+        | "cc" | "hpp" | "java" | "kt" | "swift" | "rb" | "php" | "sh" | "bash" | "zsh"
+        | "fish" | "lua" | "zig" | "toml" | "yaml" | "yml" | "json" | "jsonc" | "xml" | "html"
+        | "htm" | "css" | "scss" | "sql" | "nix" | "dockerfile" => "agy-file-code-symbolic",
+        "md" | "markdown" | "txt" | "rst" | "adoc" | "doc" | "docx" => {
+            "agy-file-description-symbolic"
         }
-        _ => "text-x-generic-symbolic",
+        _ => "agy-file-text-symbolic",
     }
 }
 

@@ -638,7 +638,7 @@ pub(in crate::ui::preview_pane) fn build_image_viewer(
 ) {
     if !path.is_file() {
         container.append(&build_empty_placeholder(
-            "image-missing-symbolic",
+            "agy-photo-off-symbolic",
             "Файл не найден",
             &compact_path(path),
         ));
@@ -654,7 +654,7 @@ pub(in crate::ui::preview_pane) fn build_image_viewer(
                 PreviewEvent::Toast(format!("Не удалось открыть изображение: {err}")),
             );
             container.append(&build_empty_placeholder(
-                "image-missing-symbolic",
+                "agy-photo-off-symbolic",
                 "Ошибка декодирования изображения",
                 &format!("{err}"),
             ));
@@ -675,7 +675,7 @@ pub(in crate::ui::preview_pane) fn build_image_viewer(
     meta_bar.append(&dim_badge);
 
     let copy_img_btn = gtk::Button::builder()
-        .icon_name("edit-copy-symbolic")
+        .icon_name("agy-copy-symbolic")
         .tooltip_text("Копировать изображение в буфер")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -719,7 +719,7 @@ pub(in crate::ui::preview_pane) fn build_inline_image_viewer(
                 PreviewEvent::Toast(format!("Не удалось декодировать изображение: {err}")),
             );
             container.append(&build_empty_placeholder(
-                "image-missing-symbolic",
+                "agy-photo-off-symbolic",
                 "Ошибка декодирования изображения",
                 &format!("{err}"),
             ));
@@ -743,7 +743,7 @@ pub(in crate::ui::preview_pane) fn build_inline_image_viewer(
     meta_bar.append(&dim_badge);
 
     let copy_img_btn = gtk::Button::builder()
-        .icon_name("edit-copy-symbolic")
+        .icon_name("agy-copy-symbolic")
         .tooltip_text("Копировать изображение в буфер")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -821,7 +821,7 @@ pub(in crate::ui::preview_pane) fn build_svg_viewer(
         Ok(c) => c,
         Err(FileLoadError::Missing) => {
             container.append(&build_empty_placeholder(
-                "dialog-warning-symbolic",
+                "agy-alert-triangle-symbolic",
                 "Файл недоступен",
                 &format!("Не найден на диске: {}", compact_path(path)),
             ));
@@ -830,7 +830,7 @@ pub(in crate::ui::preview_pane) fn build_svg_viewer(
         Err(FileLoadError::TooLarge(meta_size)) => {
             let limit_kb = MAX_PREVIEW_FILE_BYTES / 1024;
             container.append(&build_empty_placeholder(
-                "image-x-generic-symbolic",
+                "agy-photo-symbolic",
                 "Слишком большой SVG-файл",
                 &format!(
                     "Размер {:.1} KB (лимит {limit_kb} KB).",
@@ -841,7 +841,7 @@ pub(in crate::ui::preview_pane) fn build_svg_viewer(
         }
         Err(FileLoadError::ReadFailed) => {
             container.append(&build_empty_placeholder(
-                "dialog-error-symbolic",
+                "agy-alert-circle-symbolic",
                 "Ошибка чтения файла",
                 &compact_path(path),
             ));
@@ -849,7 +849,7 @@ pub(in crate::ui::preview_pane) fn build_svg_viewer(
         }
         Err(FileLoadError::Binary) => {
             container.append(&build_empty_placeholder(
-                "image-x-generic-symbolic",
+                "agy-photo-symbolic",
                 "Некорректный SVG-файл",
                 "Обнаружены бинарные данные.",
             ));
@@ -899,7 +899,7 @@ pub(in crate::ui::preview_pane) fn build_svg_viewer(
         .visible(false)
         .css_classes(["error-card", "media-error-banner"])
         .build();
-    let err_icon = gtk::Image::from_icon_name("dialog-error-symbolic");
+    let err_icon = gtk::Image::from_icon_name("agy-alert-circle-symbolic");
     err_icon.add_css_class("tool-status-fail");
     let err_label = gtk::Label::builder()
         .label("")
@@ -1023,7 +1023,7 @@ pub(in crate::ui::preview_pane) fn build_svg_viewer(
 pub(in crate::ui::preview_pane) fn build_video_viewer(container: &gtk::Box, path: &Path) {
     if !path.is_file() {
         container.append(&build_empty_placeholder(
-            "video-x-generic-symbolic",
+            "agy-video-symbolic",
             "Файл не найден",
             &compact_path(path),
         ));
@@ -1069,7 +1069,7 @@ pub(in crate::ui::preview_pane) fn build_pdf_viewer(
 ) {
     if !path.is_file() {
         container.append(&build_empty_placeholder(
-            "application-pdf-symbolic",
+            "agy-file-pdf-symbolic",
             "Файл не найден",
             &compact_path(path),
         ));
@@ -1086,7 +1086,7 @@ pub(in crate::ui::preview_pane) fn build_pdf_viewer(
         .valign(gtk::Align::Center)
         .build();
     let prev_btn = gtk::Button::builder()
-        .icon_name("go-previous-symbolic")
+        .icon_name("agy-arrow-left-symbolic")
         .tooltip_text("Предыдущая страница")
         .focus_on_click(false)
         .sensitive(false)
@@ -1099,7 +1099,7 @@ pub(in crate::ui::preview_pane) fn build_pdf_viewer(
         .css_classes(["caption", "monospace", "media-pdf-page-label"])
         .build();
     let next_btn = gtk::Button::builder()
-        .icon_name("go-next-symbolic")
+        .icon_name("agy-arrow-right-symbolic")
         .tooltip_text("Следующая страница")
         .focus_on_click(false)
         .sensitive(false)
@@ -1143,7 +1143,7 @@ pub(in crate::ui::preview_pane) fn build_pdf_viewer(
         .hexpand(true)
         .build();
     let (ph_box, _, ph_desc) = build_empty_placeholder_parts(
-        "application-pdf-symbolic",
+        "agy-file-pdf-symbolic",
         "Предпросмотр PDF недоступен",
         "Установите poppler-utils (pdfinfo и pdftoppm) или откройте документ во внешнем приложении.",
     );

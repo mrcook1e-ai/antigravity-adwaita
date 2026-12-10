@@ -1771,7 +1771,7 @@ pub(in crate::ui::preview_pane) fn build_json_yaml_viewer(
         .visible(false)
         .css_classes(["error-card"])
         .build();
-    let err_icon = gtk::Image::from_icon_name("dialog-error-symbolic");
+    let err_icon = gtk::Image::from_icon_name("agy-alert-circle-symbolic");
     err_icon.add_css_class("tool-status-fail");
     let err_label = gtk::Label::builder()
         .label("")
@@ -1920,7 +1920,7 @@ pub(in crate::ui::preview_pane) fn build_json_yaml_viewer(
         expand_all_btn.connect_clicked(move |_| {
             for t in toggles.borrow().iter() {
                 t.revealer.set_reveal_child(true);
-                t.chevron.set_icon_name(Some("pan-down-symbolic"));
+                t.chevron.set_icon_name(Some("agy-chevron-down-symbolic"));
             }
         });
     }
@@ -1929,7 +1929,7 @@ pub(in crate::ui::preview_pane) fn build_json_yaml_viewer(
         collapse_all_btn.connect_clicked(move |_| {
             for t in toggles.borrow().iter() {
                 t.revealer.set_reveal_child(false);
-                t.chevron.set_icon_name(Some("pan-end-symbolic"));
+                t.chevron.set_icon_name(Some("agy-chevron-right-symbolic"));
             }
         });
     }
@@ -2091,12 +2091,12 @@ fn build_tree_node_widget(
 
     let chevron_img = if has_children {
         gtk::Image::from_icon_name(if expanded_initially {
-            "pan-down-symbolic"
+            "agy-chevron-down-symbolic"
         } else {
-            "pan-end-symbolic"
+            "agy-chevron-right-symbolic"
         })
     } else {
-        gtk::Image::from_icon_name("pan-end-symbolic")
+        gtk::Image::from_icon_name("agy-chevron-right-symbolic")
     };
     if !has_children {
         chevron_img.set_opacity(0.0);
@@ -2131,7 +2131,7 @@ fn build_tree_node_widget(
     row.append(&val_lbl);
 
     let copy_val_btn = gtk::Button::builder()
-        .icon_name("edit-copy-symbolic")
+        .icon_name("agy-copy-symbolic")
         .tooltip_text("Копировать значение")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn", "structured-row-action"])
@@ -2210,9 +2210,9 @@ fn build_tree_node_widget(
                 let next = !rev.reveals_child();
                 rev.set_reveal_child(next);
                 img.set_icon_name(Some(if next {
-                    "pan-down-symbolic"
+                    "agy-chevron-down-symbolic"
                 } else {
-                    "pan-end-symbolic"
+                    "agy-chevron-right-symbolic"
                 }));
             }
         };

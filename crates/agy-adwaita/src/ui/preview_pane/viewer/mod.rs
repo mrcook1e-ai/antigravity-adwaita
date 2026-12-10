@@ -599,7 +599,7 @@ impl PreviewPane {
             && path.exists()
         {
             let open_btn = gtk::Button::builder()
-                .icon_name("document-open-symbolic")
+                .icon_name("agy-external-link-symbolic")
                 .tooltip_text("Открыть в системном приложении")
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -625,7 +625,7 @@ impl PreviewPane {
     ) -> (Option<EditableTabHandle>, Option<SearchBarHandle>) {
         if !path.is_file() {
             let empty = build_empty_placeholder(
-                "dialog-warning-symbolic",
+                "agy-alert-triangle-symbolic",
                 "Файл недоступен",
                 &format!("Не найден на диске: {}", compact_path(path)),
             );
@@ -685,7 +685,7 @@ impl PreviewPane {
             }
             Err(FileLoadError::Missing) => {
                 container.append(&build_empty_placeholder(
-                    "dialog-warning-symbolic",
+                    "agy-alert-triangle-symbolic",
                     "Файл недоступен",
                     &format!("Не найден на диске: {}", compact_path(path)),
                 ));
@@ -694,7 +694,7 @@ impl PreviewPane {
             Err(FileLoadError::TooLarge(meta_size)) => {
                 let limit_kb = MAX_PREVIEW_FILE_BYTES / 1024;
                 container.append(&build_empty_placeholder(
-                    "text-x-generic-symbolic",
+                    "agy-file-text-symbolic",
                     "Слишком большой файл для предпросмотра",
                     &format!(
                         "Размер {:.1} КБ (лимит {limit_kb} КБ). Используйте кнопку «Открыть» выше.",
@@ -705,7 +705,7 @@ impl PreviewPane {
             }
             Err(FileLoadError::ReadFailed) => {
                 container.append(&build_empty_placeholder(
-                    "dialog-error-symbolic",
+                    "agy-alert-circle-symbolic",
                     "Ошибка чтения файла",
                     &compact_path(path),
                 ));
@@ -713,7 +713,7 @@ impl PreviewPane {
             }
             Err(FileLoadError::Binary) => {
                 container.append(&build_empty_placeholder(
-                    "text-x-generic-symbolic",
+                    "agy-file-text-symbolic",
                     "Бинарный файл",
                     "Используйте кнопку «Открыть» в шапке панели для запуска в системном приложении.",
                 ));

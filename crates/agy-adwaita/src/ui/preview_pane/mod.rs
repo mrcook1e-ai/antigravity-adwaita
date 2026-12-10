@@ -368,7 +368,7 @@ impl PreviewPane {
             id: format!("web:{normalized}"),
             title,
             subtitle: Some(normalized.clone()),
-            icon_name: "web-browser-symbolic",
+            icon_name: "agy-world-symbolic",
             badge: Some("web".to_string()),
             kind: PreviewObjectKind::WebPreview {
                 url: Some(normalized),

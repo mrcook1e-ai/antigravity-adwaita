@@ -46,7 +46,7 @@ impl FilesPanel {
                     .build();
 
                 let icon = gtk::Image::builder()
-                    .icon_name("text-x-generic-symbolic")
+                    .icon_name("agy-file-text-symbolic")
                     .css_classes(["sidebar-nav-icon"])
                     .build();
 

@@ -136,7 +136,7 @@ impl CodeBlockWidget {
                     .orientation(gtk::Orientation::Horizontal)
                     .spacing(5)
                     .build();
-                inner.append(&gtk::Image::from_icon_name("view-reveal-symbolic"));
+                inner.append(&gtk::Image::from_icon_name("agy-eye-symbolic"));
                 inner.append(
                     &gtk::Label::builder()
                         .label("Диаграмма")
@@ -151,7 +151,7 @@ impl CodeBlockWidget {
                     .build()
             } else {
                 gtk::Button::builder()
-                    .icon_name("view-reveal-symbolic")
+                    .icon_name("agy-eye-symbolic")
                     .tooltip_text("Открыть в панели предпросмотра")
                     .focus_on_click(false)
                     .css_classes(["flat", "code-copy-btn"])
@@ -172,7 +172,7 @@ impl CodeBlockWidget {
                         id: format!("mermaid:{}:{}", code_txt.len(), line_cnt),
                         title: "Диаграмма Mermaid".to_string(),
                         subtitle: Some(format!("{line_cnt} строк")),
-                        icon_name: "view-reveal-symbolic",
+                        icon_name: "agy-eye-symbolic",
                         badge: Some("mermaid".to_string()),
                         kind: PreviewObjectKind::Mermaid {
                             source: code_txt,
@@ -184,7 +184,7 @@ impl CodeBlockWidget {
                         id: format!("latex:{}:{}", code_txt.len(), line_cnt),
                         title: "Формула LaTeX".to_string(),
                         subtitle: Some(format!("{line_cnt} строк")),
-                        icon_name: "accessories-calculator-symbolic",
+                        icon_name: "agy-math-symbolic",
                         badge: Some("LaTeX".to_string()),
                         kind: PreviewObjectKind::Latex { source: code_txt },
                     });
@@ -193,7 +193,7 @@ impl CodeBlockWidget {
                         id: format!("code:{}:{}:{}", disp_lang, code_txt.len(), line_cnt),
                         title: format!("Код ({disp_lang})"),
                         subtitle: Some(format!("{line_cnt} строк")),
-                        icon_name: "text-x-generic-symbolic",
+                        icon_name: "agy-file-text-symbolic",
                         badge: Some(disp_lang.clone()),
                         kind: PreviewObjectKind::Code {
                             lang: raw_info,
@@ -209,7 +209,7 @@ impl CodeBlockWidget {
             .orientation(gtk::Orientation::Horizontal)
             .spacing(5)
             .build();
-        let copy_icon = gtk::Image::from_icon_name("edit-copy-symbolic");
+        let copy_icon = gtk::Image::from_icon_name("agy-copy-symbolic");
         let copy_text = gtk::Label::builder()
             .label("Копировать")
             .css_classes(["caption"])
@@ -243,7 +243,7 @@ impl CodeBlockWidget {
             on_toast("Код скопирован");
 
             copy_lbl_clone.set_label("Скопировано");
-            copy_icon_clone.set_icon_name(Some("emblem-ok-symbolic"));
+            copy_icon_clone.set_icon_name(Some("agy-circle-check-symbolic"));
             let lbl_weak = copy_lbl_clone.downgrade();
             let ic_weak = copy_icon_clone.downgrade();
             glib::timeout_add_local_once(Duration::from_millis(1400), move || {
@@ -251,7 +251,7 @@ impl CodeBlockWidget {
                     lbl.set_label("Копировать");
                 }
                 if let Some(ic) = ic_weak.upgrade() {
-                    ic.set_icon_name(Some("edit-copy-symbolic"));
+                    ic.set_icon_name(Some("agy-copy-symbolic"));
                 }
             });
         });

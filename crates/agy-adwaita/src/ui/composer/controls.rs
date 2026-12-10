@@ -38,7 +38,7 @@ pub(super) fn build_action_row() -> ActionRowWidgets {
         .build();
 
     let plus_btn = gtk::MenuButton::builder()
-        .icon_name("list-add-symbolic")
+        .icon_name("agy-plus-symbolic")
         .popover(&plus_popover)
         .tooltip_text("Добавить контекст, файл, изображение или команду (+)")
         .focus_on_click(false)
@@ -54,7 +54,7 @@ pub(super) fn build_action_row() -> ActionRowWidgets {
     let spacer = gtk::Box::builder().hexpand(true).build();
 
     let action_btn = gtk::Button::builder()
-        .icon_name("go-up-symbolic")
+        .icon_name("agy-arrow-up-symbolic")
         .tooltip_text("Отправить (Enter)")
         .focus_on_click(false)
         .css_classes(["circular", "composer-send-btn", "composer-send-idle"])
@@ -228,7 +228,7 @@ impl Composer {
 
         // 1. `@` Mention files/rules/skills
         let b_at = add_item(
-            "mail-attachment-symbolic",
+            "agy-paperclip-symbolic",
             "Упомянуть контекст (@)",
             "Файлы проекта, правила и навыки",
         );
@@ -244,7 +244,7 @@ impl Composer {
 
         // 2. `/` Slash command
         let b_slash = add_item(
-            "application-x-addon-symbolic",
+            "agy-puzzle-symbolic",
             "Команды и навыки (/)",
             "Slash-команды агента и быстрые действия",
         );
@@ -267,7 +267,7 @@ impl Composer {
 
         // 3. `!` Shell command mode
         let b_bang = add_item(
-            "utilities-terminal-symbolic",
+            "agy-terminal-symbolic",
             "Команда терминала (!)",
             "Выполнить локально и показать вывод в чате",
         );
@@ -285,7 +285,7 @@ impl Composer {
 
         // 4. Attach file from disk
         let b_file = add_item(
-            "document-open-symbolic",
+            "agy-file-plus-symbolic",
             "Прикрепить файл…",
             "Вложить текст или код в контекст",
         );
@@ -300,7 +300,7 @@ impl Composer {
 
         // 5. Attach image from disk
         let b_img = add_item(
-            "insert-image-symbolic",
+            "agy-photo-plus-symbolic",
             "Прикрепить изображение…",
             "PNG/JPG/WebP (также Ctrl+V или перетаскивание)",
         );
@@ -315,7 +315,7 @@ impl Composer {
 
         // 6. Attach Git diff
         let b_diff = add_item(
-            "document-edit-symbolic",
+            "agy-edit-symbolic",
             "Прикрепить Git diff",
             "Добавить текущие изменения репозитория",
         );
@@ -337,19 +337,19 @@ impl Composer {
     pub(super) fn apply_action_button_icon(&self) {
         if self.is_streaming.get() {
             self.action_btn
-                .set_icon_name("media-playback-stop-symbolic");
+                .set_icon_name("agy-player-stop-symbolic");
             self.action_btn
                 .set_tooltip_text(Some("Остановить генерацию (Esc)"));
             self.action_btn.remove_css_class("suggested-action");
             self.action_btn.remove_css_class("composer-send-idle");
             self.action_btn.add_css_class("destructive-action");
         } else if self.shell_mode.get() {
-            self.action_btn.set_icon_name("utilities-terminal-symbolic");
+            self.action_btn.set_icon_name("agy-terminal-symbolic");
             self.action_btn
                 .set_tooltip_text(Some("Выполнить команду в терминале (Enter)"));
             self.action_btn.remove_css_class("destructive-action");
         } else {
-            self.action_btn.set_icon_name("go-up-symbolic");
+            self.action_btn.set_icon_name("agy-arrow-up-symbolic");
             let tip = match self.send_key.get() {
                 SendKeyPref::Enter => "Отправить (Enter, перенос — Shift+Enter)",
                 SendKeyPref::CtrlEnter => "Отправить (Ctrl+Enter)",

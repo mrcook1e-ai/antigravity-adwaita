@@ -17,7 +17,7 @@ pub(super) fn build_interface_page(
     let ui_page = adw::PreferencesPage::builder()
         .name("interface")
         .title("Чат и интерфейс")
-        .icon_name("preferences-desktop-appearance-symbolic")
+        .icon_name("agy-palette-symbolic")
         .build();
 
     let theme_group = adw::PreferencesGroup::builder()

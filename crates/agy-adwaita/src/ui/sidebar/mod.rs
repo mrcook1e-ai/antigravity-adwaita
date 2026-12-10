@@ -407,7 +407,7 @@ impl Sidebar {
         if selected_in_other && !self.other_revealer.reveals_child() {
             self.other_revealer.set_reveal_child(true);
             self.other_header_chevron
-                .set_icon_name(Some("pan-down-symbolic"));
+                .set_icon_name(Some("agy-chevron-down-symbolic"));
         }
         if let Some(proj) = selected_project {
             if let Some(sec) = self.project_sections.borrow().get(&proj) {
@@ -492,7 +492,7 @@ impl Sidebar {
             if !q.is_empty() {
                 self.other_revealer.set_reveal_child(true);
                 self.other_header_chevron
-                    .set_icon_name(Some("pan-down-symbolic"));
+                    .set_icon_name(Some("agy-chevron-down-symbolic"));
             }
         }
     }
@@ -508,7 +508,7 @@ fn build_header_bar(event_handler: &SidebarEventHandler) -> (adw::HeaderBar, gtk
         .build();
 
     let hide_sb_btn = gtk::Button::builder()
-        .icon_name("sidebar-show-symbolic")
+        .icon_name("agy-sidebar-left-symbolic")
         .tooltip_text("Скрыть боковую панель (Ctrl+B)")
         .focus_on_click(false)
         .css_classes(["flat"])
@@ -519,7 +519,7 @@ fn build_header_bar(event_handler: &SidebarEventHandler) -> (adw::HeaderBar, gtk
 
     // Compact header: [hide sidebar] [search …] [new chat]
     let new_btn = gtk::Button::builder()
-        .icon_name("list-add-symbolic")
+        .icon_name("agy-plus-symbolic")
         .tooltip_text("Новый чат (Ctrl+N)")
         .focus_on_click(false)
         .css_classes(["flat"])
@@ -559,7 +559,7 @@ fn build_projects_header(event_handler: &SidebarEventHandler) -> (gtk::Box, gtk:
         .build();
 
     let add_proj_btn = gtk::Button::builder()
-        .icon_name("folder-new-symbolic")
+        .icon_name("agy-folder-plus-symbolic")
         .tooltip_text("Добавить папку проекта")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "sidebar-header-icon-btn"])
@@ -606,7 +606,7 @@ fn build_other_section() -> OtherSectionWidgets {
         .halign(gtk::Align::Start)
         .hexpand(true)
         .build();
-    let header_chevron = gtk::Image::from_icon_name("pan-end-symbolic");
+    let header_chevron = gtk::Image::from_icon_name("agy-chevron-right-symbolic");
     header_chevron.add_css_class("sidebar-chevron");
     hdr_inner.append(&header_chevron);
     hdr_inner.append(&header_label);
@@ -650,9 +650,9 @@ fn build_other_section() -> OtherSectionWidgets {
         let next = !rev_other.reveals_child();
         rev_other.set_reveal_child(next);
         chev_other.set_icon_name(Some(if next {
-            "pan-down-symbolic"
+            "agy-chevron-down-symbolic"
         } else {
-            "pan-end-symbolic"
+            "agy-chevron-right-symbolic"
         }));
     });
 

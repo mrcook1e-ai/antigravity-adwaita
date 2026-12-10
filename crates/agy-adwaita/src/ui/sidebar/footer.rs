@@ -63,9 +63,9 @@ pub(super) fn build_footer() -> FooterWidgets {
             .css_classes(["flat", "sidebar-footer-icon-btn"])
             .build()
     };
-    let settings_btn = make_footer_icon("emblem-system-symbolic", "Настройки (Ctrl+,)");
+    let settings_btn = make_footer_icon("agy-settings-symbolic", "Настройки (Ctrl+,)");
     let stats_btn = make_footer_icon(
-        "power-profile-performance-symbolic",
+        "agy-gauge-symbolic",
         "Лимиты аккаунта и статистика (Ctrl+Shift+U)",
     );
     let ext_btn = make_footer_icon("agy-mcp-symbolic", "MCP-серверы, навыки и плагины");

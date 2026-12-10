@@ -138,7 +138,7 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
     toolbar.append(&auto_toggle);
 
     let refresh_btn = gtk::Button::builder()
-        .icon_name("view-refresh-symbolic")
+        .icon_name("agy-refresh-symbolic")
         .tooltip_text("Обновить транскрипт")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -146,7 +146,7 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
     toolbar.append(&refresh_btn);
 
     let copy_md_btn = gtk::Button::builder()
-        .icon_name("edit-copy-symbolic")
+        .icon_name("agy-copy-symbolic")
         .tooltip_text("Копировать полный транскрипт как Markdown")
         .focus_on_click(false)
         .visible(false)
@@ -631,7 +631,7 @@ fn build_entry_widget(
                 .spacing(6)
                 .valign(gtk::Align::Center)
                 .build();
-            let bulb = gtk::Image::from_icon_name("dialog-information-symbolic");
+            let bulb = gtk::Image::from_icon_name("agy-info-circle-symbolic");
             bulb.add_css_class("capsule-icon");
             inner_hdr.append(&bulb);
             inner_hdr.append(
@@ -641,7 +641,7 @@ fn build_entry_widget(
                     .css_classes(["caption", "dim-label"])
                     .build(),
             );
-            let chev = gtk::Image::from_icon_name("pan-end-symbolic");
+            let chev = gtk::Image::from_icon_name("agy-chevron-right-symbolic");
             chev.add_css_class("dim-label");
             inner_hdr.append(&chev);
 
@@ -675,9 +675,9 @@ fn build_entry_widget(
                 let next = !rev_c.reveals_child();
                 rev_c.set_reveal_child(next);
                 chev_c.set_icon_name(Some(if next {
-                    "pan-down-symbolic"
+                    "agy-chevron-down-symbolic"
                 } else {
-                    "pan-end-symbolic"
+                    "agy-chevron-right-symbolic"
                 }));
             });
 
@@ -722,7 +722,7 @@ fn build_entry_widget(
             );
 
             if let Some(args) = args_preview {
-                let chev = gtk::Image::from_icon_name("pan-end-symbolic");
+                let chev = gtk::Image::from_icon_name("agy-chevron-right-symbolic");
                 chev.add_css_class("dim-label");
                 let toggle = gtk::Button::builder()
                     .child(&chev)
@@ -755,9 +755,9 @@ fn build_entry_widget(
                     let next = !rev_c.reveals_child();
                     rev_c.set_reveal_child(next);
                     chev_c.set_icon_name(Some(if next {
-                        "pan-down-symbolic"
+                        "agy-chevron-down-symbolic"
                     } else {
-                        "pan-end-symbolic"
+                        "agy-chevron-right-symbolic"
                     }));
                 });
 
@@ -791,9 +791,9 @@ fn build_entry_widget(
                 .build();
 
             let ic = gtk::Image::from_icon_name(if *failed {
-                "dialog-error-symbolic"
+                "agy-alert-circle-symbolic"
             } else {
-                "emblem-ok-symbolic"
+                "agy-circle-check-symbolic"
             });
             ic.add_css_class(if *failed {
                 "tool-status-fail"
@@ -814,7 +814,7 @@ fn build_entry_widget(
             );
 
             if is_expandable {
-                let chev = gtk::Image::from_icon_name("pan-end-symbolic");
+                let chev = gtk::Image::from_icon_name("agy-chevron-right-symbolic");
                 chev.add_css_class("dim-label");
                 let toggle = gtk::Button::builder()
                     .child(&chev)
@@ -847,9 +847,9 @@ fn build_entry_widget(
                     let next = !rev_c.reveals_child();
                     rev_c.set_reveal_child(next);
                     chev_c.set_icon_name(Some(if next {
-                        "pan-down-symbolic"
+                        "agy-chevron-down-symbolic"
                     } else {
-                        "pan-end-symbolic"
+                        "agy-chevron-right-symbolic"
                     }));
                 });
 
@@ -882,7 +882,7 @@ fn build_entry_widget(
                 .halign(gtk::Align::Start)
                 .css_classes(["quiet-disclosure-btn"])
                 .build();
-            row.append(&gtk::Image::from_icon_name("view-list-symbolic"));
+            row.append(&gtk::Image::from_icon_name("agy-layout-rows-symbolic"));
             row.append(
                 &gtk::Label::builder()
                     .label(format!("Обновлён план: {done}/{} выполнено", steps.len()))
@@ -994,19 +994,19 @@ fn tool_icon_for_name(name: &str) -> &'static str {
     let lower = name.trim().to_ascii_lowercase();
     match lower.as_str() {
         "read_file" | "view_file" | "view_file_outline" | "view_code_item" => {
-            "text-x-generic-symbolic"
+            "agy-file-text-symbolic"
         }
         "edit_file"
         | "write_file"
         | "replace_file_content"
         | "multi_replace_file_content"
-        | "write_to_file" => "document-edit-symbolic",
-        "run_command" | "bash" | "execute" | "command" => "utilities-terminal-symbolic",
-        "grep_search" | "find_by_name" | "list_dir" | "search_files" => "system-search-symbolic",
-        "search_web" | "read_url_content" | "fetch" => "web-browser-symbolic",
+        | "write_to_file" => "agy-edit-symbolic",
+        "run_command" | "bash" | "execute" | "command" => "agy-terminal-symbolic",
+        "grep_search" | "find_by_name" | "list_dir" | "search_files" => "agy-search-symbolic",
+        "search_web" | "read_url_content" | "fetch" => "agy-world-symbolic",
         "swarm" | "invoke_subagent" | "spawn_agent" | "post_message" | "read_board" | "swarm_wait" => {
             "agy-subagent-symbolic"
         }
-        _ => "system-run-symbolic",
+        _ => "agy-tool-symbolic",
     }
 }

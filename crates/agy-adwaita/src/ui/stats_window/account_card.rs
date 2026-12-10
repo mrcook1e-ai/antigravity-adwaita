@@ -35,7 +35,7 @@ pub(super) fn render_account_card(
         .css_classes(["account-avatar-circle"])
         .build();
     let avatar_ic = gtk::Image::builder()
-        .icon_name("avatar-default-symbolic")
+        .icon_name("agy-user-symbolic")
         .pixel_size(20)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
@@ -195,7 +195,7 @@ pub(super) fn render_account_card(
     }
 
     let prefs_btn = gtk::Button::builder()
-        .icon_name("emblem-system-symbolic")
+        .icon_name("agy-settings-symbolic")
         .tooltip_text("Настройки подключения, прокси и CLI")
         .focus_on_click(false)
         .css_classes(["flat", "circular"])

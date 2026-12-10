@@ -47,7 +47,7 @@ impl ThoughtBlockWidget {
         let spinner = adw::Spinner::new();
         spinner.set_visible(!replayed);
 
-        let thought_icon = gtk::Image::from_icon_name("emoji-objects-symbolic");
+        let thought_icon = gtk::Image::from_icon_name("agy-bulb-symbolic");
         thought_icon.add_css_class("capsule-icon");
         thought_icon.set_visible(replayed);
 
@@ -60,7 +60,7 @@ impl ThoughtBlockWidget {
             .halign(gtk::Align::Start)
             .css_classes(["caption"])
             .build();
-        let disclosure_icon = gtk::Image::from_icon_name("pan-end-symbolic");
+        let disclosure_icon = gtk::Image::from_icon_name("agy-chevron-right-symbolic");
         disclosure_icon.set_visible(replayed);
 
         header_row.append(&spinner);
@@ -91,9 +91,9 @@ impl ThoughtBlockWidget {
             let next = !rev_clone.reveals_child();
             rev_clone.set_reveal_child(next);
             icon_clone.set_icon_name(Some(if next {
-                "pan-down-symbolic"
+                "agy-chevron-down-symbolic"
             } else {
-                "pan-end-symbolic"
+                "agy-chevron-right-symbolic"
             }));
         });
 
@@ -155,7 +155,7 @@ impl ThoughtBlockWidget {
         self.spinner.set_visible(false);
         self.thought_icon.set_visible(true);
         self.disclosure_icon.set_visible(true);
-        self.disclosure_icon.set_icon_name(Some("pan-end-symbolic"));
+        self.disclosure_icon.set_icon_name(Some("agy-chevron-right-symbolic"));
         self.revealer.set_reveal_child(false);
         let secs = self.started_at.elapsed().as_secs_f32();
         self.header_label.set_label(&format!("Думал {secs:.1}с"));

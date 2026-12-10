@@ -250,7 +250,7 @@ impl MainWindow {
                 kind: MentionKind::GitDiff,
                 label: "git-diff".to_string(),
                 subtitle: "Прикрепить текущие изменения git diff".to_string(),
-                icon_name: "document-edit-symbolic",
+                icon_name: "agy-edit-symbolic",
                 path: None,
             });
         }
@@ -261,7 +261,7 @@ impl MainWindow {
                     kind: MentionKind::Rule,
                     label: rule_rel.to_string(),
                     subtitle: "Правила проекта".to_string(),
-                    icon_name: "document-open-symbolic",
+                    icon_name: "agy-book-symbolic",
                     path: Some(p),
                 });
             }
@@ -272,7 +272,7 @@ impl MainWindow {
                     kind: MentionKind::Skill,
                     label: skill.name.clone(),
                     subtitle: format!("Навык · {}", skill.description),
-                    icon_name: "application-x-addon-symbolic",
+                    icon_name: "agy-puzzle-symbolic",
                     path: Some(skill.skill_md_path.clone()),
                 });
             }
@@ -283,7 +283,7 @@ impl MainWindow {
                 kind: MentionKind::File,
                 label: rel,
                 subtitle: folder_display_name(&cwd),
-                icon_name: "text-x-generic-symbolic",
+                icon_name: "agy-file-text-symbolic",
                 path: Some(full),
             });
         }

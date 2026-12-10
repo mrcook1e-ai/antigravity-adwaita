@@ -48,9 +48,9 @@ pub(super) fn build_project_section(
 
     let chevron_btn = gtk::Button::builder()
         .icon_name(if collapsed {
-            "pan-end-symbolic"
+            "agy-chevron-right-symbolic"
         } else {
-            "pan-down-symbolic"
+            "agy-chevron-down-symbolic"
         })
         .focus_on_click(false)
         .valign(gtk::Align::Center)
@@ -64,9 +64,9 @@ pub(super) fn build_project_section(
         .valign(gtk::Align::Center)
         .build();
     let folder_icon = gtk::Image::from_icon_name(if collapsed {
-        "folder-symbolic"
+        "agy-folder-symbolic"
     } else {
-        "folder-open-symbolic"
+        "agy-folder-open-symbolic"
     });
     folder_icon.add_css_class("sidebar-nav-icon");
     folder_icon.add_css_class("sidebar-project-icon");
@@ -118,14 +118,14 @@ pub(super) fn build_project_section(
         .build();
 
     let new_in_proj_btn = gtk::Button::builder()
-        .icon_name("list-add-symbolic")
+        .icon_name("agy-plus-symbolic")
         .tooltip_text(format!("Новый чат в {}", folder_display_name(path)))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "sidebar-row-action-btn"])
         .build();
 
     let menu_btn = gtk::Button::builder()
-        .icon_name("view-more-symbolic")
+        .icon_name("agy-dots-symbolic")
         .tooltip_text("Действия с проектом")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "sidebar-row-action-btn"])
@@ -352,7 +352,7 @@ pub(super) fn show_project_menu(
         btn
     };
 
-    let new_btn = add_item("list-add-symbolic", "Новый чат в проекте", false);
+    let new_btn = add_item("agy-plus-symbolic", "Новый чат в проекте", false);
     {
         let eh = Rc::clone(&sidebar.event_handler);
         let p = path.to_path_buf();
@@ -369,7 +369,7 @@ pub(super) fn show_project_menu(
         ("agy-files-symbolic", "Открыть в «Файлах»", ProjectAction::OpenFiles),
         ("agy-terminal-symbolic", "Открыть терминал здесь", ProjectAction::OpenTerminal),
         (
-            "document-open-symbolic",
+            "agy-external-link-symbolic",
             "Открыть в файловом менеджере",
             ProjectAction::OpenExternal,
         ),
@@ -384,7 +384,7 @@ pub(super) fn show_project_menu(
         });
     }
 
-    let copy_btn = add_item("edit-copy-symbolic", "Копировать путь", false);
+    let copy_btn = add_item("agy-copy-symbolic", "Копировать путь", false);
     {
         let p = path.to_path_buf();
         let pop = popover.clone();
@@ -398,9 +398,9 @@ pub(super) fn show_project_menu(
 
     let collapse_btn = add_item(
         if is_collapsed {
-            "pan-down-symbolic"
+            "agy-chevron-down-symbolic"
         } else {
-            "pan-end-symbolic"
+            "agy-chevron-right-symbolic"
         },
         if is_collapsed {
             "Развернуть чаты"
@@ -421,7 +421,7 @@ pub(super) fn show_project_menu(
 
     menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
-    let remove_btn = add_item("list-remove-symbolic", "Убрать из списка…", true);
+    let remove_btn = add_item("agy-minus-symbolic", "Убрать из списка…", true);
     remove_btn.set_sensitive(can_remove);
     if !can_remove {
         remove_btn.set_tooltip_text(Some("Нельзя убрать единственный проект"));
@@ -479,14 +479,14 @@ pub(super) fn sync_project_header_controls(sec: &ProjectSectionWidgets, filterin
     let hovered = sec.hovered.get();
 
     sec.chevron_btn.set_icon_name(if is_collapsed {
-        "pan-end-symbolic"
+        "agy-chevron-right-symbolic"
     } else {
-        "pan-down-symbolic"
+        "agy-chevron-down-symbolic"
     });
     sec.folder_icon.set_icon_name(Some(if is_collapsed {
-        "folder-symbolic"
+        "agy-folder-symbolic"
     } else {
-        "folder-open-symbolic"
+        "agy-folder-open-symbolic"
     }));
     sec.actions_box.set_visible(hovered);
     sec.branch_label

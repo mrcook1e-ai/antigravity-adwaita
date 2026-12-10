@@ -49,7 +49,7 @@ pub(super) fn build_inbox() -> InboxWidgets {
         .css_classes(["caption", "sidebar-inbox-badge"])
         .build();
     let spacer = gtk::Box::builder().hexpand(true).build();
-    let chevron = gtk::Image::from_icon_name("pan-down-symbolic");
+    let chevron = gtk::Image::from_icon_name("agy-chevron-down-symbolic");
     chevron.add_css_class("dim-label");
     hdr_inner.append(&icon);
     hdr_inner.append(&lbl);
@@ -66,7 +66,7 @@ pub(super) fn build_inbox() -> InboxWidgets {
         .build();
 
     let clear_btn = gtk::Button::builder()
-        .icon_name("edit-clear-all-symbolic")
+        .icon_name("agy-clear-all-symbolic")
         .tooltip_text("Отметить всё прочитанным")
         .focus_on_click(false)
         .valign(gtk::Align::Center)
@@ -94,9 +94,9 @@ pub(super) fn build_inbox() -> InboxWidgets {
             let next = !rev.reveals_child();
             rev.set_reveal_child(next);
             chev.set_icon_name(Some(if next {
-                "pan-down-symbolic"
+                "agy-chevron-down-symbolic"
             } else {
-                "pan-end-symbolic"
+                "agy-chevron-right-symbolic"
             }));
         });
     }
@@ -210,7 +210,7 @@ pub(super) fn set_inbox(
 
         if entry.kind.is_dismissable() {
             let dismiss_btn = gtk::Button::builder()
-                .icon_name("window-close-symbolic")
+                .icon_name("agy-x-symbolic")
                 .tooltip_text("Убрать из входящих")
                 .focus_on_click(false)
                 .valign(gtk::Align::Center)

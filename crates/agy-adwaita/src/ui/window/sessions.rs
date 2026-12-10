@@ -503,7 +503,7 @@ impl MainWindow {
                 .spacing(8)
                 .valign(gtk::Align::Center)
                 .build();
-            let ic = gtk::Image::from_icon_name("folder-symbolic");
+            let ic = gtk::Image::from_icon_name("agy-folder-symbolic");
             ic.add_css_class("dim-label");
 
             let col = gtk::Box::builder()
@@ -529,7 +529,7 @@ impl MainWindow {
             row.append(&col);
 
             if entry.path == active_cwd {
-                let check = gtk::Image::from_icon_name("object-select-symbolic");
+                let check = gtk::Image::from_icon_name("agy-check-symbolic");
                 row.append(&check);
             }
 
@@ -560,7 +560,7 @@ impl MainWindow {
             .spacing(8)
             .valign(gtk::Align::Center)
             .build();
-        add_row.append(&gtk::Image::from_icon_name("folder-new-symbolic"));
+        add_row.append(&gtk::Image::from_icon_name("agy-folder-plus-symbolic"));
         add_row.append(
             &gtk::Label::builder()
                 .label("Добавить папку проекта…")

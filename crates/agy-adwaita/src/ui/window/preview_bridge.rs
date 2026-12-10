@@ -123,7 +123,7 @@ impl MainWindow {
             self.todo_strip_clamp.set_visible(false);
             self.todo_strip_revealer.set_reveal_child(false);
             self.todo_strip_chevron
-                .set_icon_name(Some("pan-end-symbolic"));
+                .set_icon_name(Some("agy-chevron-right-symbolic"));
             return;
         }
 
@@ -206,14 +206,14 @@ impl MainWindow {
         });
         let icon_name = match ext.as_deref() {
             Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" | "avif" | "svg") => {
-                "image-x-generic-symbolic"
+                "agy-photo-symbolic"
             }
-            Some("mp4" | "webm" | "mkv" | "mov" | "ogv" | "avi") => "video-x-generic-symbolic",
-            Some("pdf") => "application-pdf-symbolic",
-            Some("html" | "htm") => "web-browser-symbolic",
-            Some("mmd" | "mermaid") => "view-reveal-symbolic",
-            Some("csv" | "tsv") => "x-office-spreadsheet-symbolic",
-            _ => "text-x-generic-symbolic",
+            Some("mp4" | "webm" | "mkv" | "mov" | "ogv" | "avi") => "agy-video-symbolic",
+            Some("pdf") => "agy-file-pdf-symbolic",
+            Some("html" | "htm") => "agy-world-symbolic",
+            Some("mmd" | "mermaid") => "agy-eye-symbolic",
+            Some("csv" | "tsv") => "agy-table-symbolic",
+            _ => "agy-file-text-symbolic",
         };
         let item = PreviewItem {
             id: format!("file:{}", path.display()),

@@ -224,27 +224,27 @@ pub(super) fn build_editable_file_view(
     let search = SearchBarHandle::new(view.clone(), buffer.clone());
 
     let undo_btn = gtk::Button::builder()
-        .icon_name("edit-undo-symbolic")
+        .icon_name("agy-undo-symbolic")
         .tooltip_text("Отменить (Ctrl+Z)")
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let redo_btn = gtk::Button::builder()
-        .icon_name("edit-redo-symbolic")
+        .icon_name("agy-redo-symbolic")
         .tooltip_text("Повторить (Ctrl+Shift+Z)")
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let search_btn = gtk::Button::builder()
-        .icon_name("system-search-symbolic")
+        .icon_name("agy-search-symbolic")
         .tooltip_text("Поиск в файле (Ctrl+F)")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let save_btn = gtk::Button::builder()
-        .icon_name("document-save-symbolic")
+        .icon_name("agy-save-symbolic")
         .tooltip_text("Сохранить (Ctrl+S)")
         .focus_on_click(false)
         .sensitive(false)

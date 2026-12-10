@@ -616,7 +616,7 @@ impl DiffViewerState {
             .build();
 
         let del_btn = gtk::Button::builder()
-            .icon_name("window-close-symbolic")
+            .icon_name("agy-x-symbolic")
             .tooltip_text("Удалить замечание")
             .valign(gtk::Align::Start)
             .focus_on_click(false)

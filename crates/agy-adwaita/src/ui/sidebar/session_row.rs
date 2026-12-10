@@ -53,7 +53,7 @@ pub(super) fn build_session_row(
         .build();
 
     let pin_icon = gtk::Image::builder()
-        .icon_name("view-pin-symbolic")
+        .icon_name("agy-pin-symbolic")
         .pixel_size(12)
         .visible(item.pinned)
         .css_classes(["dim-label"])
@@ -103,7 +103,7 @@ pub(super) fn build_session_row(
         "Скрыть из списка"
     };
     let close_btn = gtk::Button::builder()
-        .icon_name("window-close-symbolic")
+        .icon_name("agy-x-symbolic")
         .tooltip_text(close_tooltip)
         .halign(gtk::Align::End)
         .valign(gtk::Align::Center)
@@ -173,12 +173,12 @@ pub(super) fn build_session_row(
     };
 
     let (pin_btn, ctx_pin_label) = mk_ctx_btn(
-        "view-pin-symbolic",
+        "agy-pin-symbolic",
         if item.pinned { "Открепить" } else { "Закрепить" },
     );
-    let (rename_btn, _) = mk_ctx_btn("document-edit-symbolic", "Переименовать…");
-    let (fork_btn, _) = mk_ctx_btn("edit-copy-symbolic", "Ответвить чат (Fork)");
-    let (ctx_close_btn, ctx_close_label) = mk_ctx_btn("window-close-symbolic", close_tooltip);
+    let (rename_btn, _) = mk_ctx_btn("agy-edit-symbolic", "Переименовать…");
+    let (fork_btn, _) = mk_ctx_btn("agy-copy-symbolic", "Ответвить чат (Fork)");
+    let (ctx_close_btn, ctx_close_label) = mk_ctx_btn("agy-x-symbolic", close_tooltip);
     ctx_box.append(&pin_btn);
     ctx_box.append(&rename_btn);
     ctx_box.append(&fork_btn);

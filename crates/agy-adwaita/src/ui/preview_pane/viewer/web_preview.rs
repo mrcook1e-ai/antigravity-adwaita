@@ -1061,20 +1061,20 @@ fn append_viewport_and_browser_controls(
         .css_classes(["linked", "preview-mode-switch", "web-viewport-switcher"])
         .build();
     let vp_desktop = gtk::ToggleButton::builder()
-        .icon_name("computer-symbolic")
+        .icon_name("agy-device-desktop-symbolic")
         .active(true)
         .focus_on_click(false)
         .tooltip_text("Desktop (полная ширина)")
         .css_classes(["caption", "preview-mode-btn"])
         .build();
     let vp_tablet = gtk::ToggleButton::builder()
-        .icon_name("tablet-symbolic")
+        .icon_name("agy-device-tablet-symbolic")
         .focus_on_click(false)
         .tooltip_text("Tablet (768 px)")
         .css_classes(["caption", "preview-mode-btn"])
         .build();
     let vp_mobile = gtk::ToggleButton::builder()
-        .icon_name("phone-symbolic")
+        .icon_name("agy-device-mobile-symbolic")
         .focus_on_click(false)
         .tooltip_text("Mobile (390 px)")
         .css_classes(["caption", "preview-mode-btn"])
@@ -1087,7 +1087,7 @@ fn append_viewport_and_browser_controls(
     meta_bar.append(&vp_box);
 
     let open_browser_btn = gtk::Button::builder()
-        .icon_name("web-browser-symbolic")
+        .icon_name("agy-world-symbolic")
         .tooltip_text("Открыть во внешнем браузере")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -1107,21 +1107,21 @@ fn build_web_nav_bar(initial_uri: &str, is_live_buffer: bool) -> BuiltNavBar {
         .build();
 
     let back_btn = gtk::Button::builder()
-        .icon_name("go-previous-symbolic")
+        .icon_name("agy-arrow-left-symbolic")
         .tooltip_text("Назад")
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let forward_btn = gtk::Button::builder()
-        .icon_name("go-next-symbolic")
+        .icon_name("agy-arrow-right-symbolic")
         .tooltip_text("Вперёд")
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let reload_btn = gtk::Button::builder()
-        .icon_name("view-refresh-symbolic")
+        .icon_name("agy-refresh-symbolic")
         .tooltip_text("Обновить страницу")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -1134,7 +1134,7 @@ fn build_web_nav_bar(initial_uri: &str, is_live_buffer: bool) -> BuiltNavBar {
         .css_classes(["web-preview-url-entry"])
         .build();
     let devtools_btn = gtk::Button::builder()
-        .icon_name("preferences-system-symbolic")
+        .icon_name("agy-adjustments-symbolic")
         .tooltip_text("Открыть WebKit DevTools (Inspector)")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -1150,7 +1150,7 @@ fn build_web_nav_bar(initial_uri: &str, is_live_buffer: bool) -> BuiltNavBar {
         .visible(false)
         .css_classes(["caption", "web-console-error-badge"])
         .build();
-    console_inner.append(&gtk::Image::from_icon_name("utilities-terminal-symbolic"));
+    console_inner.append(&gtk::Image::from_icon_name("agy-terminal-symbolic"));
     console_inner.append(&console_badge);
 
     let console_toggle_btn = gtk::ToggleButton::builder()
@@ -1209,12 +1209,12 @@ fn build_feedback_bar() -> (gtk::Box, gtk::Button, gtk::Button, gtk::Label) {
     };
 
     let screenshot_btn = make_btn(
-        "camera-photo-symbolic",
+        "agy-camera-symbolic",
         "Скриншот → в чат",
         "Сделать PNG-снимок видимой области и прикрепить в чат агенту",
     );
     let errors_btn = make_btn(
-        "dialog-warning-symbolic",
+        "agy-alert-triangle-symbolic",
         "Ошибки консоли → в чат",
         "Собрать ошибки и логи консоли в чат агенту",
     );
@@ -1259,13 +1259,13 @@ fn build_console_drawer() -> ConsoleDrawerWidgets {
         .css_classes(["flat", "caption", "web-console-filter-btn"])
         .build();
     let clear_btn = gtk::Button::builder()
-        .icon_name("edit-clear-all-symbolic")
+        .icon_name("agy-clear-all-symbolic")
         .tooltip_text("Очистить консоль")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let close_btn = gtk::Button::builder()
-        .icon_name("window-close-symbolic")
+        .icon_name("agy-x-symbolic")
         .tooltip_text("Свернуть консоль")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -1865,7 +1865,7 @@ fn build_fallback_web_preview(
     };
 
     let open_btn = gtk::Button::builder()
-        .icon_name("web-browser-symbolic")
+        .icon_name("agy-world-symbolic")
         .tooltip_text("Открыть в браузере")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -1887,7 +1887,7 @@ fn build_fallback_web_preview(
         .css_classes(["web-fallback-card"])
         .build();
     card.append(&build_empty_placeholder(
-        "web-browser-symbolic",
+        "agy-world-symbolic",
         "Встроенный WebKit-предпросмотр отключён",
         &format!("Приложение собрано без feature «preview-webkit».\nЦель: {target_label}"),
     ));
@@ -1944,7 +1944,7 @@ fn build_fallback_html_file_preview(
         .build();
 
     card.append(&build_empty_placeholder(
-        "web-browser-symbolic",
+        "agy-world-symbolic",
         "Встроенный HTML-рендеринг недоступен",
         &format!(
             "Сборка без feature «preview-webkit». Вы можете открыть «{}» во внешнем браузере или редактировать исходный код.",

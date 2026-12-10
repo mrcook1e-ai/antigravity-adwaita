@@ -202,7 +202,7 @@ pub(super) fn build_changes_tab(
         .child(&review_pop_wrap)
         .build();
     let review_inspect_btn = gtk::MenuButton::builder()
-        .icon_name("view-list-symbolic")
+        .icon_name("agy-layout-rows-symbolic")
         .popover(&review_popover)
         .tooltip_text("Просмотреть или удалить замечания")
         .focus_on_click(false)
@@ -639,7 +639,7 @@ impl ChangesTabWidgets {
             );
 
             let del_btn = gtk::Button::builder()
-                .icon_name("window-close-symbolic")
+                .icon_name("agy-x-symbolic")
                 .tooltip_text("Удалить замечание")
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -814,9 +814,9 @@ impl ChangesTabWidgets {
 
         let stage_btn = gtk::Button::builder()
             .icon_name(if ch.staged {
-                "list-remove-symbolic"
+                "agy-minus-symbolic"
             } else {
-                "list-add-symbolic"
+                "agy-plus-symbolic"
             })
             .tooltip_text(if ch.staged {
                 "Убрать из индекса (git reset)"
@@ -842,7 +842,7 @@ impl ChangesTabWidgets {
         }
 
         let revert_btn = gtk::Button::builder()
-            .icon_name("edit-undo-symbolic")
+            .icon_name("agy-undo-symbolic")
             .tooltip_text(if ch.untracked {
                 "Удалить неотслеживаемый файл"
             } else {

@@ -205,7 +205,7 @@ impl TaskActivityModel {
                         id: format!("tool:{}", info.tool_call_id),
                         title: display_name,
                         subtitle: Some(compact),
-                        icon_name: "document-edit-symbolic",
+                        icon_name: "agy-edit-symbolic",
                         badge: None,
                         kind: PreviewObjectKind::File { path: p },
                     }),
@@ -615,7 +615,7 @@ impl TaskActivityCard {
         let header_spinner = adw::Spinner::new();
         header_spinner.set_visible(!replaying);
 
-        let header_icon = gtk::Image::from_icon_name("emblem-ok-symbolic");
+        let header_icon = gtk::Image::from_icon_name("agy-circle-check-symbolic");
         header_icon.add_css_class("tool-status-ok");
         header_icon.set_visible(replaying);
 
@@ -647,7 +647,7 @@ impl TaskActivityCard {
             .label("Подробности")
             .css_classes(["caption"])
             .build();
-        let details_chevron = gtk::Image::from_icon_name("pan-end-symbolic");
+        let details_chevron = gtk::Image::from_icon_name("agy-chevron-right-symbolic");
         details_chevron.add_css_class("dim-label");
         details_inner.append(&details_label);
         details_inner.append(&details_chevron);
@@ -747,9 +747,9 @@ impl TaskActivityCard {
                 rev.set_reveal_child(next);
                 pinned.set(next);
                 chev.set_icon_name(Some(if next {
-                    "pan-down-symbolic"
+                    "agy-chevron-down-symbolic"
                 } else {
-                    "pan-end-symbolic"
+                    "agy-chevron-right-symbolic"
                 }));
             });
         }
@@ -865,7 +865,7 @@ impl TaskActivityCard {
         }
         if !self.user_pinned_open.get() {
             self.details_revealer.set_reveal_child(false);
-            self.details_chevron.set_icon_name(Some("pan-end-symbolic"));
+            self.details_chevron.set_icon_name(Some("agy-chevron-right-symbolic"));
         }
         self.refresh_steps_ui();
         self.refresh_header();
@@ -937,10 +937,10 @@ impl TaskActivityCard {
         if !running {
             if self.model.stats.failed > 0 {
                 self.header_icon
-                    .set_icon_name(Some("dialog-warning-symbolic"));
+                    .set_icon_name(Some("agy-alert-triangle-symbolic"));
                 self.header_icon.add_css_class("tool-status-fail");
             } else {
-                self.header_icon.set_icon_name(Some("emblem-ok-symbolic"));
+                self.header_icon.set_icon_name(Some("agy-circle-check-symbolic"));
                 self.header_icon.add_css_class("tool-status-ok");
             }
         }
@@ -1089,7 +1089,7 @@ impl TaskActivityCard {
                 .valign(gtk::Align::Center)
                 .build();
 
-            let icon = gtk::Image::from_icon_name("document-edit-symbolic");
+            let icon = gtk::Image::from_icon_name("agy-edit-symbolic");
             icon.add_css_class("capsule-icon");
             chip_inner.append(&icon);
 
@@ -1122,7 +1122,7 @@ impl TaskActivityCard {
                     id: format!("file:{}", file.path),
                     title: file.display_name.clone(),
                     subtitle: Some(compact_path(&p)),
-                    icon_name: "text-x-generic-symbolic",
+                    icon_name: "agy-file-text-symbolic",
                     badge: None,
                     kind: PreviewObjectKind::File { path: p },
                 })
@@ -1230,7 +1230,7 @@ fn extract_action_diffs(tool_call_id: &str, items: &[ToolCallContent]) -> Vec<Ac
                 id: format!("diff:{tool_call_id}:{path}"),
                 title: display_name.clone(),
                 subtitle: Some(compact),
-                icon_name: "document-edit-symbolic",
+                icon_name: "agy-edit-symbolic",
                 badge: format_diff_badge(added, removed),
                 kind: PreviewObjectKind::Diff {
                     path: path.clone(),

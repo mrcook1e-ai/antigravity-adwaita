@@ -214,7 +214,7 @@ impl MainWindow {
                         icon_name: if is_commit {
                             "agy-git-branch-symbolic"
                         } else {
-                            "document-edit-symbolic"
+                            "agy-edit-symbolic"
                         },
                         badge: Some(if is_commit { "commit" } else { "diff" }.to_string()),
                         kind: PreviewObjectKind::RawDiff {
@@ -234,7 +234,7 @@ impl MainWindow {
                         id: format!("file:{}", full_path.display()),
                         title: folder_display_name(&full_path),
                         subtitle: Some(compact_path(&full_path)),
-                        icon_name: "text-x-generic-symbolic",
+                        icon_name: "agy-file-text-symbolic",
                         badge: ext,
                         kind: PreviewObjectKind::File { path: full_path },
                     };
@@ -367,7 +367,7 @@ impl MainWindow {
                         id: format!("shell:{}:{}", command, output.len()),
                         title: format!("$ {}", crate::state::truncate_chars(&command, 42)),
                         subtitle: Some(format!("{} строк вывода", output.lines().count())),
-                        icon_name: "utilities-terminal-symbolic",
+                        icon_name: "agy-terminal-symbolic",
                         badge: Some(if failed { "err".into() } else { "ok".into() }),
                         kind: PreviewObjectKind::CommandOutput {
                             command,

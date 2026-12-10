@@ -113,7 +113,7 @@ pub(super) fn build_shell_chrome(event_handler: &PreviewEventHandler) -> ShellWi
         .build();
 
     let mode_btn = gtk::Button::builder()
-        .icon_name("view-list-symbolic")
+        .icon_name("agy-layout-rows-symbolic")
         .tooltip_text("Многопанельный стек (сейчас: Рабочая область)")
         .focus_on_click(false)
         .css_classes(["flat", "circular"])
@@ -131,7 +131,7 @@ pub(super) fn build_shell_chrome(event_handler: &PreviewEventHandler) -> ShellWi
         .child(&modules_menu_box)
         .build();
     let modules_menu_btn = gtk::MenuButton::builder()
-        .icon_name("open-menu-symbolic")
+        .icon_name("agy-menu-symbolic")
         .popover(&modules_popover)
         .tooltip_text("Настроить модули правой панели")
         .focus_on_click(false)
@@ -139,7 +139,7 @@ pub(super) fn build_shell_chrome(event_handler: &PreviewEventHandler) -> ShellWi
         .build();
 
     let close_btn = gtk::Button::builder()
-        .icon_name("window-close-symbolic")
+        .icon_name("agy-x-symbolic")
         .tooltip_text("Скрыть правую панель (Ctrl+Shift+I)")
         .focus_on_click(false)
         .css_classes(["flat", "circular"])
@@ -224,7 +224,7 @@ pub(super) fn build_module_panel(
         .css_classes(["workspace-card-header"])
         .build();
 
-    let chevron = gtk::Image::from_icon_name("pan-down-symbolic");
+    let chevron = gtk::Image::from_icon_name("agy-chevron-down-symbolic");
     chevron.add_css_class("dim-label");
     let icon = gtk::Image::from_icon_name(id.icon_name());
     icon.add_css_class("sidebar-nav-icon");
@@ -259,7 +259,7 @@ pub(super) fn build_module_panel(
         .build();
 
     let focus_btn = gtk::Button::builder()
-        .icon_name("view-fullscreen-symbolic")
+        .icon_name("agy-maximize-symbolic")
         .tooltip_text("Открыть в режиме рабочей области")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -298,9 +298,9 @@ pub(super) fn build_module_panel(
             .build()
     };
 
-    let up_btn = make_action_row("go-up-symbolic", "Переместить выше");
-    let down_btn = make_action_row("go-down-symbolic", "Переместить ниже");
-    let hide_btn = make_action_row("window-close-symbolic", "Скрыть модуль");
+    let up_btn = make_action_row("agy-arrow-up-symbolic", "Переместить выше");
+    let down_btn = make_action_row("agy-arrow-down-symbolic", "Переместить ниже");
+    let hide_btn = make_action_row("agy-x-symbolic", "Скрыть модуль");
     menu_box.append(&up_btn);
     menu_box.append(&down_btn);
     menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -313,7 +313,7 @@ pub(super) fn build_module_panel(
         .child(&menu_box)
         .build();
     let menu_btn = gtk::MenuButton::builder()
-        .icon_name("view-more-symbolic")
+        .icon_name("agy-dots-symbolic")
         .popover(&menu_popover)
         .tooltip_text("Действия с модулем")
         .focus_on_click(false)

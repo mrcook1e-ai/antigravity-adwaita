@@ -223,11 +223,11 @@ impl PreviewPane {
 
         // Update header mode icon
         if lay.is_stacked() {
-            self.mode_btn.set_icon_name("view-paged-symbolic");
+            self.mode_btn.set_icon_name("agy-layout-columns-symbolic");
             self.mode_btn
                 .set_tooltip_text(Some("Режим рабочей области (сейчас: Многопанельный стек)"));
         } else {
-            self.mode_btn.set_icon_name("view-list-symbolic");
+            self.mode_btn.set_icon_name("agy-layout-rows-symbolic");
             self.mode_btn
                 .set_tooltip_text(Some("Многопанельный стек (сейчас: Рабочая область)"));
         }
@@ -313,9 +313,9 @@ impl PreviewPane {
                     panel.frame.remove_css_class("workspace-card-collapsed");
                 }
                 panel.chevron.set_icon_name(Some(if collapsed {
-                    "pan-end-symbolic"
+                    "agy-chevron-right-symbolic"
                 } else {
-                    "pan-down-symbolic"
+                    "agy-chevron-down-symbolic"
                 }));
                 panel.up_btn.set_sensitive(idx > 0);
                 panel.down_btn.set_sensitive(idx + 1 < vis_len);

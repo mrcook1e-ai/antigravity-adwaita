@@ -127,7 +127,7 @@ pub(in crate::ui::preview_pane) fn append_version_selector(
         row.append(&title_lbl);
 
         if ver.version == current_ver {
-            let check = gtk::Image::from_icon_name("object-select-symbolic");
+            let check = gtk::Image::from_icon_name("agy-check-symbolic");
             check.add_css_class("accent");
             row.append(&check);
         }
@@ -160,7 +160,7 @@ pub(in crate::ui::preview_pane) fn append_version_selector(
             .css_classes(["caption", "monospace"])
             .build(),
     );
-    btn_inner.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
+    btn_inner.append(&gtk::Image::from_icon_name("agy-chevron-down-symbolic"));
 
     let menu_btn = gtk::MenuButton::builder()
         .child(&btn_inner)
@@ -334,7 +334,7 @@ pub(in crate::ui::preview_pane) fn append_save_as_button(
     event_handler: &PreviewEventHandler,
 ) {
     let save_as_btn = gtk::Button::builder()
-        .icon_name("document-save-as-symbolic")
+        .icon_name("agy-download-symbolic")
         .tooltip_text("Сохранить как…")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -424,7 +424,7 @@ mod tests {
             id: id.to_string(),
             title: "main.rs".to_string(),
             subtitle: None,
-            icon_name: "text-x-generic-symbolic",
+            icon_name: "agy-file-text-symbolic",
             badge: Some("rs".to_string()),
             kind: PreviewObjectKind::Code {
                 lang: "rs".to_string(),
@@ -483,7 +483,7 @@ mod tests {
             id: "f1".into(),
             title: "source.txt".into(),
             subtitle: None,
-            icon_name: "text-x-generic-symbolic",
+            icon_name: "agy-file-text-symbolic",
             badge: None,
             kind: PreviewObjectKind::File {
                 path: PathBuf::from(&src),

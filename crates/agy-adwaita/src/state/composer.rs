@@ -42,11 +42,11 @@ impl ComposerAttachment {
 
     pub fn icon_name(&self) -> &'static str {
         match self {
-            Self::File { .. } => "text-x-generic-symbolic",
+            Self::File { .. } => "agy-file-text-symbolic",
             Self::Skill { .. } => "agy-mcp-symbolic",
             Self::GitDiff { .. } => "agy-git-diff-symbolic",
             Self::ShellOutput { .. } => "agy-terminal-symbolic",
-            Self::Image { .. } => "insert-image-symbolic",
+            Self::Image { .. } => "agy-photo-plus-symbolic",
         }
     }
 }

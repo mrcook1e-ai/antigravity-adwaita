@@ -200,7 +200,7 @@ pub(super) fn build_clarification_card(
         .spacing(8)
         .valign(gtk::Align::Center)
         .build();
-    let icon = gtk::Image::from_icon_name("dialog-question-symbolic");
+    let icon = gtk::Image::from_icon_name("agy-help-circle-symbolic");
     icon.add_css_class("accent");
     let title = gtk::Label::builder()
         .label(if questions.len() > 1 {

@@ -338,9 +338,9 @@ fn build_autocomplete_row(item: &AutocompleteItem) -> gtk::ListBoxRow {
         AutocompleteItem::Mention(m) => (m.icon_name, m.label.clone(), m.subtitle.clone()),
         AutocompleteItem::Slash(c) => (
             if c.is_local {
-                "emblem-system-symbolic"
+                "agy-settings-symbolic"
             } else {
-                "application-x-addon-symbolic"
+                "agy-puzzle-symbolic"
             },
             format!("/{}", c.name),
             c.description.clone(),

@@ -467,22 +467,22 @@ impl PreviewPane {
                 top_row.append(&adw::Spinner::new());
             }
             SubagentStatus::Waiting => {
-                let ic = gtk::Image::from_icon_name("media-playback-pause-symbolic");
+                let ic = gtk::Image::from_icon_name("agy-player-pause-symbolic");
                 ic.add_css_class("warning");
                 top_row.append(&ic);
             }
             SubagentStatus::Failed => {
-                let ic = gtk::Image::from_icon_name("dialog-error-symbolic");
+                let ic = gtk::Image::from_icon_name("agy-alert-circle-symbolic");
                 ic.add_css_class("tool-status-fail");
                 top_row.append(&ic);
             }
             SubagentStatus::Killed => {
-                let ic = gtk::Image::from_icon_name("process-stop-symbolic");
+                let ic = gtk::Image::from_icon_name("agy-circle-x-symbolic");
                 ic.add_css_class("dim-label");
                 top_row.append(&ic);
             }
             SubagentStatus::Completed => {
-                let ic = gtk::Image::from_icon_name("emblem-ok-symbolic");
+                let ic = gtk::Image::from_icon_name("agy-circle-check-symbolic");
                 ic.add_css_class("tool-status-ok");
                 top_row.append(&ic);
             }

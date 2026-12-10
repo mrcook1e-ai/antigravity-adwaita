@@ -90,7 +90,7 @@ impl StatsWindow {
         refresh_spinner.set_visible(false);
 
         let refresh_btn = gtk::Button::builder()
-            .icon_name("view-refresh-symbolic")
+            .icon_name("agy-refresh-symbolic")
             .tooltip_text("Обновить лимиты (agy usage)")
             .build();
         let on_refresh_rc = Rc::new(on_refresh_quota);
@@ -163,7 +163,7 @@ impl StatsWindow {
         scope_box.append(&btn_all);
 
         let reset_btn = gtk::Button::builder()
-            .icon_name("user-trash-symbolic")
+            .icon_name("agy-trash-symbolic")
             .tooltip_text("Сбросить накопленную статистику")
             .css_classes(["flat"])
             .build();

@@ -118,7 +118,7 @@ impl InlineSwarmCard {
             .css_classes(["caption", "subagent-type-pill", "swarm-progress-pill"])
             .build();
 
-        let chevron = gtk::Image::from_icon_name("pan-down-symbolic");
+        let chevron = gtk::Image::from_icon_name("agy-chevron-down-symbolic");
         chevron.add_css_class("dim-label");
 
         toggle_inner.append(&spinner);
@@ -172,9 +172,9 @@ impl InlineSwarmCard {
                 rev.set_reveal_child(next);
                 uc.set(!next);
                 chev.set_icon_name(Some(if next {
-                    "pan-down-symbolic"
+                    "agy-chevron-down-symbolic"
                 } else {
-                    "pan-end-symbolic"
+                    "agy-chevron-right-symbolic"
                 }));
             });
         }
@@ -312,7 +312,7 @@ impl InlineSwarmCard {
         self.status_icon.remove_css_class("tool-status-fail");
         if active_count == 0 {
             if failed_count > 0 {
-                self.status_icon.set_icon_name(Some("dialog-error-symbolic"));
+                self.status_icon.set_icon_name(Some("agy-alert-circle-symbolic"));
                 self.status_icon.add_css_class("tool-status-fail");
             } else {
                 self.status_icon.set_icon_name(Some("agy-subagent-symbolic"));
@@ -322,7 +322,7 @@ impl InlineSwarmCard {
 
         if !self.user_collapsed.get() {
             self.revealer.set_reveal_child(true);
-            self.chevron.set_icon_name(Some("pan-down-symbolic"));
+            self.chevron.set_icon_name(Some("agy-chevron-down-symbolic"));
         }
 
         // Group workers by SwarmPlan threads when available, otherwise flat list.
@@ -450,22 +450,22 @@ impl InlineSwarmCard {
                 row.append(&adw::Spinner::new());
             }
             SubagentStatus::Waiting => {
-                let ic = gtk::Image::from_icon_name("media-playback-pause-symbolic");
+                let ic = gtk::Image::from_icon_name("agy-player-pause-symbolic");
                 ic.add_css_class("warning");
                 row.append(&ic);
             }
             SubagentStatus::Failed => {
-                let ic = gtk::Image::from_icon_name("dialog-error-symbolic");
+                let ic = gtk::Image::from_icon_name("agy-alert-circle-symbolic");
                 ic.add_css_class("tool-status-fail");
                 row.append(&ic);
             }
             SubagentStatus::Killed => {
-                let ic = gtk::Image::from_icon_name("process-stop-symbolic");
+                let ic = gtk::Image::from_icon_name("agy-circle-x-symbolic");
                 ic.add_css_class("dim-label");
                 row.append(&ic);
             }
             SubagentStatus::Completed => {
-                let ic = gtk::Image::from_icon_name("emblem-ok-symbolic");
+                let ic = gtk::Image::from_icon_name("agy-circle-check-symbolic");
                 ic.add_css_class("tool-status-ok");
                 row.append(&ic);
             }
@@ -607,7 +607,7 @@ impl InlineSwarmCard {
                 .spacing(4)
                 .valign(gtk::Align::Center)
                 .build();
-            log_inner.append(&gtk::Image::from_icon_name("view-reveal-symbolic"));
+            log_inner.append(&gtk::Image::from_icon_name("agy-eye-symbolic"));
             log_inner.append(
                 &gtk::Label::builder()
                     .label("Лог")

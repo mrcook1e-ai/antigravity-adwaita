@@ -8,7 +8,7 @@
 - **Терминал:** подключаем нативный `vte4` (`vte-2.91-gtk4` уже установлен в системе: `0.84.1`).
 - **Универсальный Preview:** подключаем изолированный `webkit6` (`webkitgtk-6.0`, опциональный Cargo feature для вкладки Preview — **лента чата остаётся 100% нативной на GTK4 без WebView**).
 - **Компоновка правой рабочей области:** развиваем текущий `adw::OverlaySplitView`, добавляя **Tab Bar (вкладки открытых файлов/артефактов)** и **сохранение позиций сплиттеров (`gtk::Paned`)** (без миграции на `libpanel`).
-- **Система иконок (гибрид GNOME + Tabler Icons):** базовые системные действия — нативные GNOME Adwaita `*-symbolic`; для недостающих dev/AI/Git/MCP/файловых иконок — курируемый набор из [Tabler Icons](https://github.com/tabler/tabler-icons) (MIT, outline, `stroke-width="2.25"`, нейминг `agy-*-symbolic.svg`), встроенный прямо в бинарник через `gio::Resource` + `IconTheme::add_resource_path` (чтобы авто-перекраска под Light/Dark/Accent работала в релизном бинарнике/RPM/Flatpak).
+- **Система иконок (100% покрытие Tabler Icons):** все 94 символические иконки интерфейса взяты из [Tabler Icons](https://github.com/tabler/tabler-icons) (MIT, outline, `stroke-width="2.25"`, сконвертированы в `<path fill="#222222">`, нейминг `agy-*-symbolic.svg`) и встроены прямо в бинарник через `gio::Resource` + `IconTheme::add_resource_path`. Приложение не зависит от системных тем иконок (нет «битых» и разнородных системных глифов), авто-перекраска под Light/Dark/Accent работает нативно, а юнит-тест в `icons.rs` гарантирует 100% покрытие.
 
 ### Легенда статусов в текущей кодовой базе
 - `✅` — реализовано

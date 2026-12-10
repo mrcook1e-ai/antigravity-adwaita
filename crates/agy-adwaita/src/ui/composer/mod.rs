@@ -130,7 +130,7 @@ impl Composer {
             .visible(false)
             .css_classes(["composer-shell-badge"])
             .build();
-        shell_badge.append(&gtk::Image::from_icon_name("utilities-terminal-symbolic"));
+        shell_badge.append(&gtk::Image::from_icon_name("agy-terminal-symbolic"));
         shell_badge.append(
             &gtk::Label::builder()
                 .label("!")

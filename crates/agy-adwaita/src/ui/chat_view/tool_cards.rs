@@ -109,7 +109,7 @@ impl StandaloneToolCard {
             .build();
 
         let kind_icon_name = if is_web_tool(info) {
-            "web-browser-symbolic"
+            "agy-world-symbolic"
         } else {
             tool_kind_icon(info.kind.as_ref(), &info.title)
         };
@@ -152,7 +152,7 @@ impl StandaloneToolCard {
             .visible(false)
             .build();
 
-        let chevron = gtk::Image::from_icon_name("pan-end-symbolic");
+        let chevron = gtk::Image::from_icon_name("agy-chevron-right-symbolic");
         chevron.add_css_class("dim-label");
         chevron.set_visible(false);
 
@@ -173,7 +173,7 @@ impl StandaloneToolCard {
             .build();
 
         let preview_btn = gtk::Button::builder()
-            .icon_name("view-reveal-symbolic")
+            .icon_name("agy-eye-symbolic")
             .tooltip_text("Открыть полностью в панели предпросмотра")
             .focus_on_click(false)
             .visible(false)
@@ -210,9 +210,9 @@ impl StandaloneToolCard {
             let next = !rev_clone.reveals_child();
             rev_clone.set_reveal_child(next);
             chev_clone.set_icon_name(Some(if next {
-                "pan-down-symbolic"
+                "agy-chevron-down-symbolic"
             } else {
-                "pan-end-symbolic"
+                "agy-chevron-right-symbolic"
             }));
         });
 
@@ -312,7 +312,7 @@ impl StandaloneToolCard {
                 self.is_failed.set(true);
                 self.spinner.set_visible(false);
                 self.status_icon
-                    .set_icon_name(Some("dialog-error-symbolic"));
+                    .set_icon_name(Some("agy-alert-circle-symbolic"));
                 self.status_icon.remove_css_class("tool-kind-icon");
                 self.status_icon.remove_css_class("tool-status-ok");
                 self.status_icon.add_css_class("tool-status-fail");
@@ -351,7 +351,7 @@ impl StandaloneToolCard {
             id: format!("out:{}", self.tool_call_id),
             title: truncate_chars(&cmd, 46),
             subtitle: Some(format!("{lines} строк вывода")),
-            icon_name: "utilities-terminal-symbolic",
+            icon_name: "agy-terminal-symbolic",
             badge: Some(format!("{lines}L")),
             kind: PreviewObjectKind::CommandOutput {
                 command: cmd.clone(),
@@ -422,7 +422,7 @@ impl StandaloneToolCard {
                         id: format!("diff:{}:{path}", self.tool_call_id),
                         title: base_name,
                         subtitle: Some(compact),
-                        icon_name: "document-edit-symbolic",
+                        icon_name: "agy-edit-symbolic",
                         badge,
                         kind: PreviewObjectKind::Diff {
                             path: path.clone(),
@@ -609,7 +609,7 @@ impl StandaloneToolCard {
                 title,
                 subtitle: Some(format!("{lines} строк вывода")),
                 icon_name: if matches!(self.kind, Some(ToolKind::Execute)) {
-                    "utilities-terminal-symbolic"
+                    "agy-terminal-symbolic"
                 } else {
                     self.kind_icon_name
                 },
@@ -824,17 +824,17 @@ pub(super) fn permission_preview_text(req: &PermissionRequest) -> Option<String>
 pub(super) fn tool_kind_icon(kind: Option<&ToolKind>, title: &str) -> &'static str {
     let lower = title.to_ascii_lowercase();
     if lower.contains("search_web") || lower.contains("google") || lower.contains("fetch") {
-        return "web-browser-symbolic";
+        return "agy-world-symbolic";
     }
     match kind {
-        Some(ToolKind::Read) => "document-open-symbolic",
-        Some(ToolKind::Edit) => "document-edit-symbolic",
-        Some(ToolKind::Delete) => "user-trash-symbolic",
-        Some(ToolKind::Move) => "edit-cut-symbolic",
-        Some(ToolKind::Search) => "system-search-symbolic",
-        Some(ToolKind::Execute) => "utilities-terminal-symbolic",
-        Some(ToolKind::Fetch) => "web-browser-symbolic",
-        Some(ToolKind::Think) => "emoji-objects-symbolic",
-        _ => "system-run-symbolic",
+        Some(ToolKind::Read) => "agy-file-text-symbolic",
+        Some(ToolKind::Edit) => "agy-edit-symbolic",
+        Some(ToolKind::Delete) => "agy-trash-symbolic",
+        Some(ToolKind::Move) => "agy-scissors-symbolic",
+        Some(ToolKind::Search) => "agy-search-symbolic",
+        Some(ToolKind::Execute) => "agy-terminal-symbolic",
+        Some(ToolKind::Fetch) => "agy-world-symbolic",
+        Some(ToolKind::Think) => "agy-bulb-symbolic",
+        _ => "agy-tool-symbolic",
     }
 }

@@ -140,9 +140,9 @@ pub(super) fn build_recap_card(
         .build();
 
     let status_icon = gtk::Image::from_icon_name(if data.commands_failed > 0 {
-        "dialog-warning-symbolic"
+        "agy-alert-triangle-symbolic"
     } else {
-        "emblem-ok-symbolic"
+        "agy-circle-check-symbolic"
     });
     status_icon.add_css_class(if data.commands_failed > 0 {
         "tool-status-fail"
@@ -194,14 +194,14 @@ pub(super) fn build_recap_card(
             id: format!("recap:{}:{}:{}", data.files.len(), total_added, total_removed),
             title: "Итоги правок".to_string(),
             subtitle: Some(data.summary_line()),
-            icon_name: "emblem-ok-symbolic",
+            icon_name: "agy-circle-check-symbolic",
             badge: Some(format!("+{total_added} -{total_removed}")),
             kind: PreviewObjectKind::MarkdownText {
                 markdown: md_summary,
             },
         };
         let open_summary_btn = gtk::Button::builder()
-            .icon_name("view-reveal-symbolic")
+            .icon_name("agy-eye-symbolic")
             .tooltip_text("Открыть сводку в панели предпросмотра")
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -264,7 +264,7 @@ fn build_recap_file_row(
         .valign(gtk::Align::Center)
         .build();
 
-    let icon = gtk::Image::from_icon_name("document-edit-symbolic");
+    let icon = gtk::Image::from_icon_name("agy-edit-symbolic");
     icon.add_css_class("capsule-icon");
 
     let name_lbl = gtk::Label::builder()
@@ -312,14 +312,14 @@ fn build_recap_file_row(
             id: format!("file:{}", file.path),
             title: file.display_name.clone(),
             subtitle: Some(compact.clone()),
-            icon_name: "text-x-generic-symbolic",
+            icon_name: "agy-file-text-symbolic",
             badge: None,
             kind: PreviewObjectKind::File { path: p },
         })
     });
 
     if let (Some(item), Some(cb)) = (preview_target, on_open_preview) {
-        let open_ic = gtk::Image::from_icon_name("view-reveal-symbolic");
+        let open_ic = gtk::Image::from_icon_name("agy-eye-symbolic");
         open_ic.add_css_class("dim-label");
         row.append(&open_ic);
 

@@ -22,9 +22,9 @@ impl InboxKind {
 
     pub fn icon_name(self) -> &'static str {
         match self {
-            Self::AwaitingPermission => "dialog-question-symbolic",
-            Self::Error => "dialog-error-symbolic",
-            Self::Done => "object-select-symbolic",
+            Self::AwaitingPermission => "agy-help-circle-symbolic",
+            Self::Error => "agy-alert-circle-symbolic",
+            Self::Done => "agy-check-symbolic",
         }
     }
 

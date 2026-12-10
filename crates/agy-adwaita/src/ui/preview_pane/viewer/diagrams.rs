@@ -1434,7 +1434,7 @@ pub(in crate::ui::preview_pane) fn build_inline_diagram_card(
 
         // Open in dedicated tab (for Export SVG/PNG & Screenshot to chat)
         let open_tab_btn = gtk::Button::builder()
-            .icon_name("view-reveal-symbolic")
+            .icon_name("agy-eye-symbolic")
             .tooltip_text("Открыть в отдельной вкладке (экспорт SVG/PNG)")
             .focus_on_click(false)
             .css_classes(["flat", "code-copy-btn"])
@@ -1449,7 +1449,7 @@ pub(in crate::ui::preview_pane) fn build_inline_diagram_card(
                         id: format!("mermaid:{}:{}", src.len(), line_cnt),
                         title: "Диаграмма Mermaid".to_string(),
                         subtitle: Some(format!("{line_cnt} строк")),
-                        icon_name: "view-reveal-symbolic",
+                        icon_name: "agy-eye-symbolic",
                         badge: Some("mermaid".to_string()),
                         kind: crate::state::PreviewObjectKind::Mermaid {
                             source: src.clone(),
@@ -1460,7 +1460,7 @@ pub(in crate::ui::preview_pane) fn build_inline_diagram_card(
                         id: format!("latex:{}:{}", src.len(), line_cnt),
                         title: "Формула LaTeX".to_string(),
                         subtitle: Some(format!("{line_cnt} строк")),
-                        icon_name: "accessories-calculator-symbolic",
+                        icon_name: "agy-math-symbolic",
                         badge: Some("LaTeX".to_string()),
                         kind: crate::state::PreviewObjectKind::Latex {
                             source: src.clone(),
@@ -1473,7 +1473,7 @@ pub(in crate::ui::preview_pane) fn build_inline_diagram_card(
         header.append(&open_tab_btn);
 
         let copy_btn = gtk::Button::builder()
-            .icon_name("edit-copy-symbolic")
+            .icon_name("agy-copy-symbolic")
             .tooltip_text("Скопировать исходный код")
             .focus_on_click(false)
             .css_classes(["flat", "code-copy-btn"])
@@ -1776,7 +1776,7 @@ fn build_diagram_shell(
         let (sv_view, sv_buf) = build_source_view(lang_hint, source, true);
         let search = SearchBarHandle::new(sv_view.clone(), sv_buf);
         let search_btn = gtk::Button::builder()
-            .icon_name("system-search-symbolic")
+            .icon_name("agy-search-symbolic")
             .tooltip_text("Поиск (Ctrl+F)")
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -1982,17 +1982,17 @@ fn build_webkit_diagram_view(
     };
 
     let export_svg_btn = make_btn(
-        "document-save-symbolic",
+        "agy-save-symbolic",
         "Экспорт SVG",
         "Сохранить векторный файл SVG",
     );
     let export_png_btn = make_btn(
-        "image-x-generic-symbolic",
+        "agy-photo-symbolic",
         "Экспорт PNG",
         "Сохранить растровый снимок PNG",
     );
     let screenshot_btn = make_btn(
-        "camera-photo-symbolic",
+        "agy-camera-symbolic",
         "Скриншот → в чат",
         "Сделать PNG-снимок и прикрепить к сообщению агенту",
     );

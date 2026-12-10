@@ -272,7 +272,7 @@ where
         .valign(gtk::Align::Center)
         .build();
 
-    let warn_icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
+    let warn_icon = gtk::Image::from_icon_name("agy-alert-triangle-symbolic");
     warn_icon.add_css_class("warning");
 
     let title_text = req

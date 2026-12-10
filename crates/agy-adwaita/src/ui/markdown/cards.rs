@@ -216,11 +216,11 @@ pub(super) fn render_table(
 
 pub(super) fn build_alert_card(kind: BlockQuoteKind, children: Vec<gtk::Widget>) -> gtk::Box {
     let (icon_name, title, style_class) = match kind {
-        BlockQuoteKind::Note => ("dialog-information-symbolic", "Примечание", "md-alert-note"),
-        BlockQuoteKind::Tip => ("emoji-objects-symbolic", "Совет", "md-alert-tip"),
-        BlockQuoteKind::Important => ("emblem-important-symbolic", "Важно", "md-alert-important"),
-        BlockQuoteKind::Warning => ("dialog-warning-symbolic", "Внимание", "md-alert-warning"),
-        BlockQuoteKind::Caution => ("dialog-error-symbolic", "Осторожно", "md-alert-caution"),
+        BlockQuoteKind::Note => ("agy-info-circle-symbolic", "Примечание", "md-alert-note"),
+        BlockQuoteKind::Tip => ("agy-bulb-symbolic", "Совет", "md-alert-tip"),
+        BlockQuoteKind::Important => ("agy-alert-circle-symbolic", "Важно", "md-alert-important"),
+        BlockQuoteKind::Warning => ("agy-alert-triangle-symbolic", "Внимание", "md-alert-warning"),
+        BlockQuoteKind::Caution => ("agy-alert-circle-symbolic", "Осторожно", "md-alert-caution"),
     };
 
     let card = gtk::Box::builder()
@@ -279,7 +279,7 @@ pub(super) fn build_math_block(tex: &str, callbacks: &MarkdownCallbacks) -> gtk:
 
     if let Some(preview_cb) = callbacks.on_preview.clone() {
         let btn = gtk::Button::builder()
-            .icon_name("view-reveal-symbolic")
+            .icon_name("agy-eye-symbolic")
             .tooltip_text("Открыть рендер формулы LaTeX/KaTeX в панели предпросмотра")
             .focus_on_click(false)
             .valign(gtk::Align::Center)
@@ -291,7 +291,7 @@ pub(super) fn build_math_block(tex: &str, callbacks: &MarkdownCallbacks) -> gtk:
                 id: format!("latex:{}:{}", trimmed.len(), line_cnt),
                 title: "Формула LaTeX".to_string(),
                 subtitle: Some(format!("{line_cnt} строк")),
-                icon_name: "accessories-calculator-symbolic",
+                icon_name: "agy-math-symbolic",
                 badge: Some("LaTeX".to_string()),
                 kind: PreviewObjectKind::Latex {
                     source: trimmed.clone(),
@@ -316,7 +316,7 @@ pub(super) fn build_details_card(summary: &str, children: Vec<gtk::Widget>) -> g
         .spacing(6)
         .valign(gtk::Align::Center)
         .build();
-    let chev = gtk::Image::from_icon_name("pan-end-symbolic");
+    let chev = gtk::Image::from_icon_name("agy-chevron-right-symbolic");
     chev.add_css_class("dim-label");
     let lbl = gtk::Label::builder()
         .label(summary)
@@ -357,9 +357,9 @@ pub(super) fn build_details_card(summary: &str, children: Vec<gtk::Widget>) -> g
         let next = !rev_clone.reveals_child();
         rev_clone.set_reveal_child(next);
         chev_clone.set_icon_name(Some(if next {
-            "pan-down-symbolic"
+            "agy-chevron-down-symbolic"
         } else {
-            "pan-end-symbolic"
+            "agy-chevron-right-symbolic"
         }));
     });
 
@@ -453,7 +453,7 @@ pub(super) fn build_image_preview_card(
         .margin_end(8)
         .margin_bottom(6)
         .build();
-    let ic = gtk::Image::from_icon_name("image-x-generic-symbolic");
+    let ic = gtk::Image::from_icon_name("agy-photo-symbolic");
     ic.add_css_class("dim-label");
     let caption = if alt.trim().is_empty() {
         folder_display_name(path)
@@ -485,7 +485,7 @@ pub(super) fn build_image_preview_card(
                 id: format!("img:{}", path_owned.display()),
                 title: title_owned.clone(),
                 subtitle: Some(path_owned.display().to_string()),
-                icon_name: "image-x-generic-symbolic",
+                icon_name: "agy-photo-symbolic",
                 badge: Some("IMG".to_string()),
                 kind: PreviewObjectKind::Image {
                     path: path_owned.clone(),

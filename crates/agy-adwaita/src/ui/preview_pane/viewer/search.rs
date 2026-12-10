@@ -67,7 +67,7 @@ impl SearchBarHandle {
             .build();
 
         let prev_btn = gtk::Button::builder()
-            .icon_name("go-up-symbolic")
+            .icon_name("agy-arrow-up-symbolic")
             .tooltip_text("Предыдущее совпадение (Shift+Enter)")
             .focus_on_click(false)
             .sensitive(false)
@@ -75,7 +75,7 @@ impl SearchBarHandle {
             .build();
 
         let next_btn = gtk::Button::builder()
-            .icon_name("go-down-symbolic")
+            .icon_name("agy-arrow-down-symbolic")
             .tooltip_text("Следующее совпадение (Enter)")
             .focus_on_click(false)
             .sensitive(false)
@@ -90,7 +90,7 @@ impl SearchBarHandle {
             .build();
 
         let close_btn = gtk::Button::builder()
-            .icon_name("window-close-symbolic")
+            .icon_name("agy-x-symbolic")
             .tooltip_text("Закрыть поиск (Esc)")
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])

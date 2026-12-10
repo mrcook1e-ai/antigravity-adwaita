@@ -92,9 +92,9 @@ pub(super) fn build_preview_tabs_panel() -> PreviewTabsWidgets {
     };
 
     let menu_close_active_btn =
-        make_menu_btn("window-close-symbolic", "Закрыть вкладку (Ctrl+W)");
-    let menu_close_others_btn = make_menu_btn("edit-clear-symbolic", "Закрыть другие");
-    let menu_close_all_btn = make_menu_btn("edit-clear-all-symbolic", "Закрыть все");
+        make_menu_btn("agy-x-symbolic", "Закрыть вкладку (Ctrl+W)");
+    let menu_close_others_btn = make_menu_btn("agy-circle-x-symbolic", "Закрыть другие");
+    let menu_close_all_btn = make_menu_btn("agy-clear-all-symbolic", "Закрыть все");
     menu_close_others_btn.set_sensitive(false);
 
     menu_box.append(&menu_close_active_btn);
@@ -109,7 +109,7 @@ pub(super) fn build_preview_tabs_panel() -> PreviewTabsWidgets {
         .build();
 
     let menu_btn = gtk::MenuButton::builder()
-        .icon_name("view-more-symbolic")
+        .icon_name("agy-dots-symbolic")
         .popover(&menu_popover)
         .tooltip_text("Действия со вкладками")
         .focus_on_click(false)

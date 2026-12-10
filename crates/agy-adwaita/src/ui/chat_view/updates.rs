@@ -436,7 +436,7 @@ impl ChatView {
                             .build();
                         let shared_text = Rc::new(RefCell::new(text.clone()));
                         let copy_btn = gtk::Button::builder()
-                            .icon_name("edit-copy-symbolic")
+                            .icon_name("agy-copy-symbolic")
                             .tooltip_text("Скопировать сообщение")
                             .valign(gtk::Align::Start)
                             .focus_on_click(false)
@@ -606,7 +606,7 @@ impl ChatView {
 
             if !turn_md.is_empty() {
                 let copy_btn = gtk::Button::builder()
-                    .icon_name("edit-copy-symbolic")
+                    .icon_name("agy-copy-symbolic")
                     .tooltip_text("Скопировать ответ (Markdown)")
                     .focus_on_click(false)
                     .css_classes(["flat", "turn-copy-btn"])
@@ -655,7 +655,7 @@ impl ChatView {
             .spacing(8)
             .valign(gtk::Align::Center)
             .build();
-        let ic = gtk::Image::from_icon_name("dialog-error-symbolic");
+        let ic = gtk::Image::from_icon_name("agy-alert-circle-symbolic");
         ic.add_css_class("error");
         let lbl = gtk::Label::builder()
             .label(message)

@@ -162,7 +162,7 @@ impl ChatView {
             .build();
 
         let scroll_down_btn = gtk::Button::builder()
-            .icon_name("go-down-symbolic")
+            .icon_name("agy-arrow-down-symbolic")
             .tooltip_text("Прокрутить вниз")
             .halign(gtk::Align::Center)
             .valign(gtk::Align::End)
@@ -383,7 +383,7 @@ impl ChatView {
                             id: format!("img:{}", p.display()),
                             title: name.clone(),
                             subtitle: Some(compact_path(p)),
-                            icon_name: "insert-image-symbolic",
+                            icon_name: "agy-photo-plus-symbolic",
                             badge: Some("img".into()),
                             kind: PreviewObjectKind::Image { path: p.clone() },
                         };
@@ -405,7 +405,7 @@ impl ChatView {
                             id: format!("file:{}", path.display()),
                             title: folder_display_name(path),
                             subtitle: Some(compact_path(path)),
-                            icon_name: "text-x-generic-symbolic",
+                            icon_name: "agy-file-text-symbolic",
                             badge: path
                                 .extension()
                                 .and_then(|e| e.to_str())
@@ -449,7 +449,7 @@ impl ChatView {
                 .selectable(true)
                 .build();
             let copy_btn = gtk::Button::builder()
-                .icon_name("edit-copy-symbolic")
+                .icon_name("agy-copy-symbolic")
                 .tooltip_text("Скопировать сообщение")
                 .valign(gtk::Align::Start)
                 .focus_on_click(false)
@@ -507,9 +507,9 @@ impl ChatView {
             .build();
 
         let ic = gtk::Image::from_icon_name(if failed {
-            "dialog-error-symbolic"
+            "agy-alert-circle-symbolic"
         } else {
-            "utilities-terminal-symbolic"
+            "agy-terminal-symbolic"
         });
         ic.add_css_class(if failed {
             "tool-status-fail"
@@ -545,7 +545,7 @@ impl ChatView {
             id: format!("shell:{}:{}", command, output.len()),
             title: format!("$ {}", truncate_chars(command, 42)),
             subtitle: Some(format!("{lines} строк вывода")),
-            icon_name: "utilities-terminal-symbolic",
+            icon_name: "agy-terminal-symbolic",
             badge: Some(format!("{lines}L")),
             kind: PreviewObjectKind::CommandOutput {
                 command: command.to_string(),
@@ -561,7 +561,7 @@ impl ChatView {
 
         if let Some(open_cb) = self.md_callbacks.on_preview.clone() {
             let eye = gtk::Button::builder()
-                .icon_name("view-reveal-symbolic")
+                .icon_name("agy-eye-symbolic")
                 .tooltip_text("Открыть полный вывод в панели предпросмотра")
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "capsule-mini-btn"])

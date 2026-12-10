@@ -94,7 +94,7 @@ impl Composer {
             .spacing(5)
             .valign(gtk::Align::Center)
             .build();
-        let wt_icon = gtk::Image::from_icon_name("computer-symbolic");
+        let wt_icon = gtk::Image::from_icon_name("agy-device-desktop-symbolic");
         wt_icon.add_css_class("dim-label");
         let wt_lbl = gtk::Label::builder()
             .label(wt_label_text)
@@ -250,7 +250,7 @@ impl Composer {
                 .css_classes(["caption"])
                 .build(),
         );
-        let chev = gtk::Image::from_icon_name("pan-down-symbolic");
+        let chev = gtk::Image::from_icon_name("agy-chevron-down-symbolic");
         chev.add_css_class("dim-label");
         br_btn_inner.append(&chev);
 
@@ -325,7 +325,7 @@ fn build_popover_check_row(label: &str, is_active: bool) -> gtk::Button {
         .build();
     row.append(&lbl);
     if is_active {
-        row.append(&gtk::Image::from_icon_name("object-select-symbolic"));
+        row.append(&gtk::Image::from_icon_name("agy-check-symbolic"));
     }
     gtk::Button::builder()
         .child(&row)
@@ -350,7 +350,7 @@ fn append_create_entry_row(
         .hexpand(true)
         .build();
     let add_btn = gtk::Button::builder()
-        .icon_name("list-add-symbolic")
+        .icon_name("agy-plus-symbolic")
         .tooltip_text(tooltip)
         .css_classes(["flat"])
         .build();

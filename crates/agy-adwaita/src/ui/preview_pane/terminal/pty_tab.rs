@@ -193,7 +193,7 @@ impl PtyTab {
             .valign(gtk::Align::Center)
             .css_classes(["terminal-exit-bar"])
             .build();
-        let exit_icon = gtk::Image::from_icon_name("dialog-information-symbolic");
+        let exit_icon = gtk::Image::from_icon_name("agy-info-circle-symbolic");
         exit_icon.add_css_class("dim-label");
         let exit_label = gtk::Label::builder()
             .label("Shell завершился")

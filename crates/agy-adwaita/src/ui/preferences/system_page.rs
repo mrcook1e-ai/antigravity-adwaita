@@ -31,7 +31,7 @@ pub(super) fn build_system_page(
     let sys_page = adw::PreferencesPage::builder()
         .name("system")
         .title("Система и данные")
-        .icon_name("emblem-system-symbolic")
+        .icon_name("agy-settings-symbolic")
         .build();
 
     let gnome_group = adw::PreferencesGroup::builder()

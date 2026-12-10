@@ -50,9 +50,9 @@ impl FilesPanel {
             .margin_end(4)
             .build();
 
-        let new_file_btn = make_ctx_menu_button("document-new-symbolic", "Новый файл…", false);
-        let new_dir_btn = make_ctx_menu_button("folder-new-symbolic", "Новая папка…", false);
-        let refresh_btn = make_ctx_menu_button("view-refresh-symbolic", "Обновить дерево", false);
+        let new_file_btn = make_ctx_menu_button("agy-file-plus-symbolic", "Новый файл…", false);
+        let new_dir_btn = make_ctx_menu_button("agy-folder-plus-symbolic", "Новая папка…", false);
+        let refresh_btn = make_ctx_menu_button("agy-refresh-symbolic", "Обновить дерево", false);
 
         {
             let p = self.clone();
@@ -117,7 +117,7 @@ impl FilesPanel {
 
         {
             let mention_btn =
-                make_ctx_menu_button("insert-text-symbolic", "Добавить @ в чат", false);
+                make_ctx_menu_button("agy-file-import-symbolic", "Добавить @ в чат", false);
             let p = self.clone();
             let path = data.path.clone();
             mention_btn.connect_clicked(move |_| {
@@ -143,7 +143,7 @@ impl FilesPanel {
             } else {
                 "Новый файл рядом…"
             };
-            let btn = make_ctx_menu_button("document-new-symbolic", new_file_lbl, false);
+            let btn = make_ctx_menu_button("agy-file-plus-symbolic", new_file_lbl, false);
             let p = self.clone();
             let dir = create_parent.clone();
             btn.connect_clicked(move |_| {
@@ -158,7 +158,7 @@ impl FilesPanel {
             } else {
                 "Новая папка рядом…"
             };
-            let btn = make_ctx_menu_button("folder-new-symbolic", new_dir_lbl, false);
+            let btn = make_ctx_menu_button("agy-folder-plus-symbolic", new_dir_lbl, false);
             let p = self.clone();
             let dir = create_parent;
             btn.connect_clicked(move |_| {
@@ -170,7 +170,7 @@ impl FilesPanel {
 
         if !data.is_root_section {
             let rename_btn =
-                make_ctx_menu_button("document-edit-symbolic", "Переименовать…", false);
+                make_ctx_menu_button("agy-edit-symbolic", "Переименовать…", false);
             {
                 let p = self.clone();
                 let path = data.path.clone();
@@ -187,7 +187,7 @@ impl FilesPanel {
             } else {
                 "Удалить файл…"
             };
-            let del_btn = make_ctx_menu_button("edit-delete-symbolic", del_lbl, true);
+            let del_btn = make_ctx_menu_button("agy-trash-symbolic", del_lbl, true);
             {
                 let p = self.clone();
                 let path = data.path.clone();
@@ -204,7 +204,7 @@ impl FilesPanel {
 
         {
             let copy_rel_btn =
-                make_ctx_menu_button("edit-copy-symbolic", "Копировать относительный путь", false);
+                make_ctx_menu_button("agy-copy-symbolic", "Копировать относительный путь", false);
             let p = self.clone();
             let path = data.path.clone();
             copy_rel_btn.connect_clicked(move |_| {
@@ -217,7 +217,7 @@ impl FilesPanel {
         }
         {
             let copy_abs_btn =
-                make_ctx_menu_button("edit-copy-symbolic", "Копировать полный путь", false);
+                make_ctx_menu_button("agy-copy-symbolic", "Копировать полный путь", false);
             let p = self.clone();
             let path = data.path.clone();
             copy_abs_btn.connect_clicked(move |_| {
@@ -229,7 +229,7 @@ impl FilesPanel {
         }
         {
             let ext_btn =
-                make_ctx_menu_button("document-open-symbolic", "Открыть в системе", false);
+                make_ctx_menu_button("agy-external-link-symbolic", "Открыть в системе", false);
             let p = self.clone();
             let path = data.path;
             ext_btn.connect_clicked(move |_| {

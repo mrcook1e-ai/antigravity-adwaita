@@ -54,35 +54,35 @@ pub(super) fn build_header_widgets() -> FilesPanelHeaderWidgets {
         .build();
 
     let new_file_btn = gtk::Button::builder()
-        .icon_name("document-new-symbolic")
+        .icon_name("agy-file-plus-symbolic")
         .tooltip_text("Новый файл в корне проекта")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
 
     let new_dir_btn = gtk::Button::builder()
-        .icon_name("folder-new-symbolic")
+        .icon_name("agy-folder-plus-symbolic")
         .tooltip_text("Новая папка в корне проекта")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
 
     let hidden_btn = gtk::ToggleButton::builder()
-        .icon_name("view-reveal-symbolic")
+        .icon_name("agy-eye-symbolic")
         .tooltip_text("Показать скрытые и игнорируемые (.gitignore) файлы")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
 
     let collapse_btn = gtk::Button::builder()
-        .icon_name("view-restore-symbolic")
+        .icon_name("agy-fold-symbolic")
         .tooltip_text("Свернуть все папки")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
 
     let refresh_btn = gtk::Button::builder()
-        .icon_name("view-refresh-symbolic")
+        .icon_name("agy-refresh-symbolic")
         .tooltip_text("Обновить дерево файлов")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -194,7 +194,7 @@ pub(super) fn build_panel_views(
         "Создайте файл или папку кнопками выше, либо включите показ скрытых файлов.",
     );
     let empty_filter = build_empty_placeholder(
-        "system-search-symbolic",
+        "agy-search-symbolic",
         "Файлы не найдены",
         "Попробуйте другой запрос или включите показ скрытых файлов.",
     );
@@ -322,9 +322,9 @@ impl FilesPanel {
             hdr.hidden_btn.connect_toggled(move |btn| {
                 let show = btn.is_active();
                 btn.set_icon_name(if show {
-                    "view-conceal-symbolic"
+                    "agy-eye-off-symbolic"
                 } else {
-                    "view-reveal-symbolic"
+                    "agy-eye-symbolic"
                 });
                 p.show_hidden.set(show);
                 p.rebuild_tree();

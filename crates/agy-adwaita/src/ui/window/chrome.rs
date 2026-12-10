@@ -40,7 +40,7 @@ pub(super) fn build_header_bar() -> HeaderWidgets {
         .build();
 
     let show_sidebar_btn = gtk::Button::builder()
-        .icon_name("sidebar-show-symbolic")
+        .icon_name("agy-sidebar-left-symbolic")
         .tooltip_text("Показать боковую панель (Ctrl+B)")
         .focus_on_click(false)
         .css_classes(["flat"])
@@ -52,7 +52,7 @@ pub(super) fn build_header_bar() -> HeaderWidgets {
         .spacing(4)
         .valign(gtk::Align::Center)
         .build();
-    back_inner.append(&gtk::Image::from_icon_name("go-previous-symbolic"));
+    back_inner.append(&gtk::Image::from_icon_name("agy-arrow-left-symbolic"));
     let back_to_parent_label = gtk::Label::builder()
         .label("Родительский чат")
         .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -77,7 +77,7 @@ pub(super) fn build_header_bar() -> HeaderWidgets {
     header.set_title_widget(Some(&header_title_label));
 
     let preview_toggle_btn = gtk::Button::builder()
-        .icon_name("sidebar-show-right-symbolic")
+        .icon_name("agy-sidebar-right-symbolic")
         .tooltip_text("Рабочая панель: Просмотр, Файлы, Git, Терминал (Ctrl+Shift+I)")
         .focus_on_click(false)
         .css_classes(["flat"])
@@ -113,10 +113,10 @@ pub(super) fn build_start_project_widgets(active_cwd: &Path) -> StartProjectWidg
         .spacing(6)
         .valign(gtk::Align::Center)
         .build();
-    let proj_icon = gtk::Image::from_icon_name("folder-symbolic");
+    let proj_icon = gtk::Image::from_icon_name("agy-folder-symbolic");
     proj_icon.add_css_class("dim-label");
     let label = gtk::Label::new(Some(&folder_display_name(active_cwd)));
-    let proj_down = gtk::Image::from_icon_name("pan-down-symbolic");
+    let proj_down = gtk::Image::from_icon_name("agy-chevron-down-symbolic");
     proj_down.add_css_class("dim-label");
     proj_inner.append(&proj_icon);
     proj_inner.append(&label);
@@ -178,7 +178,7 @@ pub(super) fn build_todo_strip_widgets() -> TodoStripWidgets {
         .spacing(7)
         .valign(gtk::Align::Center)
         .build();
-    let todo_icon = gtk::Image::from_icon_name("checkbox-checked-symbolic");
+    let todo_icon = gtk::Image::from_icon_name("agy-checkbox-symbolic");
     todo_icon.add_css_class("dim-label");
     let label = gtk::Label::builder()
         .label("")
@@ -187,7 +187,7 @@ pub(super) fn build_todo_strip_widgets() -> TodoStripWidgets {
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .css_classes(["caption"])
         .build();
-    let chevron = gtk::Image::from_icon_name("pan-end-symbolic");
+    let chevron = gtk::Image::from_icon_name("agy-chevron-right-symbolic");
     chevron.add_css_class("dim-label");
     hdr_row.append(&todo_icon);
     hdr_row.append(&label);
@@ -222,9 +222,9 @@ pub(super) fn build_todo_strip_widgets() -> TodoStripWidgets {
             let next = !rev.reveals_child();
             rev.set_reveal_child(next);
             chev.set_icon_name(Some(if next {
-                "pan-down-symbolic"
+                "agy-chevron-down-symbolic"
             } else {
-                "pan-end-symbolic"
+                "agy-chevron-right-symbolic"
             }));
         });
     }

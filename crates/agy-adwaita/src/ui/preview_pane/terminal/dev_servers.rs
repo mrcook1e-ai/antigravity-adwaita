@@ -443,7 +443,7 @@ impl DevServersPanel {
             .css_classes(["workspace-sub-bar", "dev-servers-header"])
             .build();
 
-        let icon = gtk::Image::from_icon_name("network-server-symbolic");
+        let icon = gtk::Image::from_icon_name("agy-server-symbolic");
         icon.add_css_class("sidebar-nav-icon");
         let title_lbl = gtk::Label::builder()
             .label("Dev-серверы")
@@ -457,7 +457,7 @@ impl DevServersPanel {
             .build();
         let spacer = gtk::Box::builder().hexpand(true).build();
         let refresh_btn = gtk::Button::builder()
-            .icon_name("view-refresh-symbolic")
+            .icon_name("agy-refresh-symbolic")
             .tooltip_text("Обновить список портов")
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -494,7 +494,7 @@ impl DevServersPanel {
             .margin_end(18)
             .build();
         let empty_ic = gtk::Image::builder()
-            .icon_name("network-server-symbolic")
+            .icon_name("agy-server-symbolic")
             .pixel_size(24)
             .css_classes(["dim-label"])
             .build();
@@ -719,7 +719,7 @@ impl DevServersPanel {
         let url = format!("http://localhost:{}", entry.port);
 
         let preview_btn = gtk::Button::builder()
-            .icon_name("web-browser-symbolic")
+            .icon_name("agy-world-symbolic")
             .tooltip_text(format!("Preview ({url})"))
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -733,7 +733,7 @@ impl DevServersPanel {
         }
 
         let browser_btn = gtk::Button::builder()
-            .icon_name("document-open-symbolic")
+            .icon_name("agy-external-link-symbolic")
             .tooltip_text(format!("Открыть в браузере ({url})"))
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -747,7 +747,7 @@ impl DevServersPanel {
         }
 
         let copy_btn = gtk::Button::builder()
-            .icon_name("edit-copy-symbolic")
+            .icon_name("agy-copy-symbolic")
             .tooltip_text(format!("Копировать URL ({url})"))
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -764,7 +764,7 @@ impl DevServersPanel {
         }
 
         let stop_btn = gtk::Button::builder()
-            .icon_name("process-stop-symbolic")
+            .icon_name("agy-circle-x-symbolic")
             .tooltip_text(format!("Остановить процесс (PID {})", entry.pid))
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn", "dev-server-stop-btn"])

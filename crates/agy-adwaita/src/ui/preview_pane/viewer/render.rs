@@ -39,7 +39,7 @@ pub(super) fn read_editable_text_file(path: &Path) -> Result<String, FileLoadErr
 
 pub(super) fn append_search_toggle_button(meta_bar: &gtk::Box, search: &SearchBarHandle) {
     let search_btn = gtk::Button::builder()
-        .icon_name("system-search-symbolic")
+        .icon_name("agy-search-symbolic")
         .tooltip_text("Поиск (Ctrl+F)")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -55,7 +55,7 @@ pub(super) fn append_copy_button<F: Fn() -> String + 'static>(
     get_text: F,
 ) {
     let copy_btn = gtk::Button::builder()
-        .icon_name("edit-copy-symbolic")
+        .icon_name("agy-copy-symbolic")
         .tooltip_text("Копировать содержимое")
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])

@@ -371,7 +371,7 @@ impl MainWindow {
                         id: format!("file:{}", path.display()),
                         title: folder_display_name(&path),
                         subtitle: Some(compact_path(&path)),
-                        icon_name: "text-x-generic-symbolic",
+                        icon_name: "agy-file-text-symbolic",
                         badge: path
                             .extension()
                             .and_then(|e| e.to_str())
