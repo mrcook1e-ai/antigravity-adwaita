@@ -1,6 +1,12 @@
+pub(in crate::ui::preview_pane) mod diagrams;
+pub(in crate::ui::preview_pane) mod diff_view;
 mod editor;
+pub(in crate::ui::preview_pane) mod media;
 mod render;
 mod search;
+pub(in crate::ui::preview_pane) mod structured;
+pub(in crate::ui::preview_pane) mod versions;
+pub(in crate::ui::preview_pane) mod web_preview;
 
 use std::path::Path;
 use std::rc::Rc;

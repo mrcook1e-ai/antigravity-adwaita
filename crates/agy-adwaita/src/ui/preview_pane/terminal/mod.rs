@@ -1,3 +1,4 @@
+pub(in crate::ui::preview_pane) mod dev_servers;
 mod links;
 mod palette;
 mod pty_tab;
