@@ -1,0 +1,250 @@
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+/// Returns `~/.config/agy-adwaita` (respecting `XDG_CONFIG_HOME`).
+pub(super) fn app_config_dir() -> Option<PathBuf> {
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| PathBuf::from(h).join(".config"))
+        })?;
+    Some(base.join("agy-adwaita"))
+}
+
+/// Returns `~/.local/share/agy-adwaita` (respecting `XDG_DATA_HOME`).
+pub(super) fn app_data_dir() -> Option<PathBuf> {
+    let base = std::env::var("XDG_DATA_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| PathBuf::from(h).join(".local/share"))
+        })?;
+    Some(base.join("agy-adwaita"))
+}
+
+/// Returns `~/.cache/agy-adwaita` (respecting `XDG_CACHE_HOME`, falling back to temp dir).
+pub(super) fn app_cache_dir() -> PathBuf {
+    std::env::var("XDG_CACHE_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| PathBuf::from(h).join(".cache"))
+        })
+        .unwrap_or_else(std::env::temp_dir)
+        .join("agy-adwaita")
+}
+
+/// Atomically writes `value` as pretty JSON to `path` via a sibling `.json.tmp` file.
+pub(super) fn write_json_atomic<T: Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let content = serde_json::to_string_pretty(value).map_err(std::io::Error::other)?;
+    std::fs::write(&tmp, content)?;
+    std::fs::rename(tmp, path)?;
+    Ok(())
+}
+
+/// Expands a leading `~` or `~/` against `$HOME` if set.
+pub(super) fn expand_tilde_str(raw: &str) -> Option<PathBuf> {
+    if raw == "~" || raw.starts_with("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            let tail = raw.strip_prefix("~/").unwrap_or("");
+            return Some(if tail.is_empty() {
+                PathBuf::from(home)
+            } else {
+                PathBuf::from(home).join(tail)
+            });
+        }
+    }
+    None
+}
+
+pub fn normalize_dir_path(path: &Path) -> PathBuf {
+    let expanded = path
+        .to_str()
+        .and_then(expand_tilde_str)
+        .unwrap_or_else(|| path.to_path_buf());
+    std::fs::canonicalize(&expanded).unwrap_or(expanded)
+}
+
+/// Short human-friendly folder display name (e.g. `agy-adwaita`).
+pub fn folder_display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+/// Formats path with `~` prefix when inside `$HOME`.
+pub fn compact_path(path: &Path) -> String {
+    if let Ok(home) = std::env::var("HOME") {
+        if let Ok(stripped) = path.strip_prefix(&home) {
+            if stripped.as_os_str().is_empty() {
+                return "~".to_string();
+            }
+            return format!("~/{}", stripped.display());
+        }
+    }
+    path.display().to_string()
+}
+
+pub fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
+/// Formats token counts compactly (`850` -> `"850"`, `10424` -> `"10.4k"`, `1048576` -> `"1.0M"`).
+pub fn format_tokens(count: u64) -> String {
+    if count >= 1_000_000 {
+        format!("{:.1}M", count as f64 / 1_000_000.0)
+    } else if count >= 10_000 {
+        format!("{:.1}k", count as f64 / 1_000.0)
+    } else if count >= 1_000 {
+        format!("{:.2}k", count as f64 / 1_000.0)
+    } else {
+        count.to_string()
+    }
+}
+
+/// Formats integer token counts with thin space thousands separators (`142850` -> `"142 850"`).
+pub fn format_number_spaced(count: u64) -> String {
+    let s = count.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (idx, ch) in s.chars().rev().enumerate() {
+        if idx > 0 && idx % 3 == 0 {
+            out.push('\u{2009}');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
+fn current_unix_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub(super) fn current_unix_iso() -> String {
+    format!("unix:{}", current_unix_secs())
+}
+
+/// Parses an ISO-8601 / RFC-3339 timestamp (or internal `unix:<secs>`) into Unix seconds.
+pub fn parse_iso_to_unix(input: &str) -> Option<i64> {
+    let s = input.trim();
+    if let Some(raw_secs) = s.strip_prefix("unix:") {
+        return raw_secs.parse::<i64>().ok();
+    }
+    if s.len() < 19 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' || (bytes[10] != b'T' && bytes[10] != b' ') {
+        return None;
+    }
+    let year: i64 = s.get(0..4)?.parse().ok()?;
+    let month: u32 = s.get(5..7)?.parse().ok()?;
+    let day: u32 = s.get(8..10)?.parse().ok()?;
+    let hour: i64 = s.get(11..13)?.parse().ok()?;
+    let min: i64 = s.get(14..16)?.parse().ok()?;
+    let sec: i64 = s.get(17..19)?.parse().ok()?;
+
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+
+    // Parse optional fractional seconds and timezone offset (`Z` or `+HH:MM` / `-HH:MM`)
+    let mut rest = &s[19..];
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits = after_dot.bytes().take_while(|b| b.is_ascii_digit()).count();
+        rest = &after_dot[digits..];
+    }
+    let tz_offset_secs: i64 = if rest.is_empty() || rest.eq_ignore_ascii_case("z") {
+        0
+    } else if (rest.starts_with('+') || rest.starts_with('-')) && rest.len() >= 6 {
+        let sign: i64 = if rest.starts_with('+') { 1 } else { -1 };
+        let tz_h: i64 = rest.get(1..3)?.parse().ok()?;
+        let tz_m: i64 = rest.get(4..6)?.parse().ok()?;
+        sign * (tz_h * 3600 + tz_m * 60)
+    } else {
+        0
+    };
+
+    let days = days_from_civil(year, month, day);
+    Some(days * 86_400 + hour * 3_600 + min * 60 + sec - tz_offset_secs)
+}
+
+/// Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = m as u64;
+    let d = d as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// Formats an ISO-8601 timestamp into a compact relative label (`сейчас`, `5м`, `2ч`, `3д`, `2н`).
+pub fn format_relative_iso(ts: &str) -> Option<String> {
+    let then = parse_iso_to_unix(ts)?;
+    Some(format_relative_delta(current_unix_secs().saturating_sub(then)))
+}
+
+pub fn format_relative_delta(delta_secs: i64) -> String {
+    let secs = delta_secs.max(0);
+    if secs < 90 {
+        "сейчас".to_string()
+    } else if secs < 3_600 {
+        format!("{}м", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}ч", secs / 3_600)
+    } else if secs < 86_400 * 14 {
+        format!("{}д", secs / 86_400)
+    } else if secs < 86_400 * 60 {
+        format!("{}н", secs / (86_400 * 7))
+    } else {
+        format!("{}мес", secs / (86_400 * 30))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_relative_delta, parse_iso_to_unix};
+
+    #[test]
+    fn parses_rfc3339_and_formats_relative_time() {
+        assert_eq!(parse_iso_to_unix("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            parse_iso_to_unix("2026-12-08T14:00:00+03:00"),
+            parse_iso_to_unix("2026-12-08T11:00:00.500Z")
+        );
+        assert_eq!(format_relative_delta(20), "сейчас");
+        assert_eq!(format_relative_delta(300), "5м");
+        assert_eq!(format_relative_delta(7_200), "2ч");
+        assert_eq!(format_relative_delta(86_400 * 3), "3д");
+    }
+}
