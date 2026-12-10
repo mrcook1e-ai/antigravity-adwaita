@@ -1,7 +1,13 @@
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
-use crate::state::{GitFileChange, GitRepoInfo, GitWorktreeEntry, normalize_dir_path};
+use tokio::io::AsyncWriteExt;
+
+use crate::state::{
+    GitCommitEntry, GitFileChange, GitHunkAction, GitRepoInfo, GitStashAction, GitStashEntry,
+    GitSyncAction, GitWorktreeEntry, normalize_dir_path,
+};
 
 pub(super) async fn run_git(
     cwd: &Path,
@@ -14,12 +20,47 @@ pub(super) async fn run_git(
             .arg("-C")
             .arg(cwd)
             .env("LC_ALL", "C")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
             .args(args)
             .output(),
     )
     .await
     .ok()?
     .ok()
+}
+
+async fn run_git_res(
+    cwd: &Path,
+    args: &[&str],
+    timeout_secs: u64,
+    timeout_label: &str,
+) -> Result<std::process::Output, String> {
+    tokio::time::timeout(
+        Duration::from_secs(timeout_secs),
+        tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .env("LC_ALL", "C")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .args(args)
+            .output(),
+    )
+    .await
+    .map_err(|_| format!("Таймаут {timeout_label}"))?
+    .map_err(|e| format!("Не удалось запустить git: {e}"))
+}
+
+fn extract_git_error(out: &std::process::Output, fallback: &str) -> String {
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    match (stderr.is_empty(), stdout.is_empty()) {
+        (false, true) => stderr,
+        (true, false) => stdout,
+        (false, false) => format!("{stderr}\n{stdout}"),
+        (true, true) => fallback.to_string(),
+    }
 }
 
 pub async fn resolve_git_info(cwd: &Path) -> Option<GitRepoInfo> {
@@ -247,28 +288,101 @@ pub fn parse_git_worktrees(raw: &str, current_root: &Path) -> Vec<GitWorktreeEnt
     entries
 }
 
-pub(super) async fn checkout_git_branch_async(cwd: &Path, branch: &str) -> Result<(), String> {
-    let out = tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(cwd)
-            .args(["checkout", branch])
-            .output(),
-    )
-    .await
-    .map_err(|_| "Таймаут git checkout".to_string())?
-    .map_err(|e| format!("Не удалось запустить git: {e}"))?;
+pub fn parse_git_log(raw: &str) -> Vec<GitCommitEntry> {
+    let mut commits = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split('\x1f').collect();
+        if parts.len() < 5 {
+            continue;
+        }
+        let hash = parts[0].trim().to_string();
+        if hash.is_empty() {
+            continue;
+        }
+        let short_hash = parts[1].trim().to_string();
+        let subject = parts[2].trim().to_string();
+        let author = parts[3].trim().to_string();
+        let relative_time = parts[4].trim().to_string();
+        let refs = parts.get(5).map(|s| s.trim().to_string()).unwrap_or_default();
+        commits.push(GitCommitEntry {
+            hash,
+            short_hash,
+            subject,
+            author,
+            relative_time,
+            refs,
+        });
+    }
+    commits
+}
 
+pub fn parse_git_stashes(raw: &str) -> Vec<GitStashEntry> {
+    let mut stashes = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.trim().is_empty() {
+            continue;
+        }
+        let Some((idx, subject)) = trimmed.split_once('\x1f') else {
+            continue;
+        };
+        let index = idx.trim().to_string();
+        if index.is_empty() {
+            continue;
+        }
+        let subject = subject.trim();
+        let (branch, message) = if let Some(rest) = subject.strip_prefix("WIP on ") {
+            if let Some((br, msg)) = rest.split_once(": ") {
+                (br.trim().to_string(), format!("WIP: {}", msg.trim()))
+            } else {
+                (String::new(), subject.to_string())
+            }
+        } else if let Some(rest) = subject.strip_prefix("On ") {
+            if let Some((br, msg)) = rest.split_once(": ") {
+                (br.trim().to_string(), msg.trim().to_string())
+            } else {
+                (String::new(), subject.to_string())
+            }
+        } else {
+            (String::new(), subject.to_string())
+        };
+        stashes.push(GitStashEntry {
+            index,
+            branch,
+            message,
+        });
+    }
+    stashes
+}
+
+pub fn extract_first_http_url(raw: &str) -> Option<String> {
+    for token in raw.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| {
+            matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';')
+        });
+        let cleaned = cleaned.trim_end_matches('.');
+        if (cleaned.starts_with("https://") || cleaned.starts_with("http://"))
+            && cleaned.len() > "https://".len()
+        {
+            return Some(cleaned.to_string());
+        }
+    }
+    None
+}
+
+pub(super) async fn checkout_git_branch_async(cwd: &Path, branch: &str) -> Result<(), String> {
+    let out = run_git_res(cwd, &["checkout", branch], 5, "git checkout").await?;
     if out.status.success() {
         Ok(())
     } else {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(if stderr.is_empty() {
-            format!("git checkout {branch} завершился с ошибкой")
-        } else {
-            stderr
-        })
+        Err(extract_git_error(
+            &out,
+            &format!("git checkout {branch} завершился с ошибкой"),
+        ))
     }
 }
 
@@ -277,27 +391,14 @@ pub(super) async fn create_git_branch_async(cwd: &Path, branch: &str) -> Result<
     if clean.is_empty() {
         return Err("Имя ветки не может быть пустым".into());
     }
-    let out = tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::process::Command::new("git")
-            .arg("-C")
-            .arg(cwd)
-            .args(["checkout", "-b", clean])
-            .output(),
-    )
-    .await
-    .map_err(|_| "Таймаут git checkout -b".to_string())?
-    .map_err(|e| format!("Не удалось запустить git: {e}"))?;
-
+    let out = run_git_res(cwd, &["checkout", "-b", clean], 5, "git checkout -b").await?;
     if out.status.success() {
         Ok(())
     } else {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(if stderr.is_empty() {
-            format!("Не удалось создать ветку {clean}")
-        } else {
-            stderr
-        })
+        Err(extract_git_error(
+            &out,
+            &format!("Не удалось создать ветку {clean}"),
+        ))
     }
 }
 
@@ -350,12 +451,10 @@ pub(super) async fn create_git_worktree_async(cwd: &Path, branch: &str) -> Resul
     if out.status.success() {
         Ok(normalize_dir_path(&target_dir))
     } else {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(if stderr.is_empty() {
-            "git worktree add завершился с ошибкой".into()
-        } else {
-            stderr
-        })
+        Err(extract_git_error(
+            &out,
+            "git worktree add завершился с ошибкой",
+        ))
     }
 }
 
@@ -367,8 +466,21 @@ pub(super) async fn load_git_diff_async(
     if untracked {
         return Ok(None);
     }
-    // Try diff against HEAD first; fall back to `--cached` / plain diff for unborn repos.
-    if let Some(out) = run_git(cwd, &["diff", "HEAD", "--", rel_path], 4).await
+    // Try diff against HEAD first so both staged and unstaged edits are included cleanly.
+    if let Some(out) = run_git(
+        cwd,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "HEAD",
+            "--",
+            rel_path,
+        ],
+        4,
+    )
+    .await
         && out.status.success()
     {
         let txt = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -376,30 +488,564 @@ pub(super) async fn load_git_diff_async(
             return Ok(Some(txt));
         }
     }
-    if let Some(out) = run_git(cwd, &["diff", "--cached", "--", rel_path], 4).await
-        && out.status.success()
-    {
-        let txt = String::from_utf8_lossy(&out.stdout).into_owned();
-        if !txt.trim().is_empty() {
-            return Ok(Some(txt));
+
+    let cached = run_git(
+        cwd,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--cached",
+            "--",
+            rel_path,
+        ],
+        4,
+    )
+    .await
+    .filter(|o| o.status.success())
+    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    .filter(|s| !s.trim().is_empty());
+
+    let unstaged = run_git(
+        cwd,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--",
+            rel_path,
+        ],
+        4,
+    )
+    .await
+    .filter(|o| o.status.success())
+    .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    .filter(|s| !s.trim().is_empty());
+
+    match (cached, unstaged) {
+        (Some(mut c), Some(u)) => {
+            if !c.ends_with('\n') {
+                c.push('\n');
+            }
+            c.push_str(&u);
+            Ok(Some(c))
+        }
+        (Some(c), None) => Ok(Some(c)),
+        (None, Some(u)) => Ok(Some(u)),
+        (None, None) => Ok(None),
+    }
+}
+
+pub(super) async fn apply_git_hunk_async(
+    cwd: &Path,
+    rel_path: &str,
+    patch: &str,
+    action: GitHunkAction,
+) -> Result<String, String> {
+    if patch.trim().is_empty() {
+        return Err("Пустой патч фрагмента".into());
+    }
+
+    let mut payload = patch.to_string();
+    if !payload.ends_with('\n') {
+        payload.push('\n');
+    }
+
+    let args: &[&str] = match action {
+        GitHunkAction::Stage => &["apply", "--cached", "--unidiff-zero", "-"],
+        GitHunkAction::Unstage => &["apply", "--cached", "-R", "--unidiff-zero", "-"],
+        GitHunkAction::Revert => &["apply", "-R", "--unidiff-zero", "-"],
+    };
+
+    let mut child = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Не удалось запустить git apply: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(payload.as_bytes())
+            .await
+            .map_err(|e| format!("Не удалось передать патч в git apply: {e}"))?;
+        let _ = stdin.shutdown().await;
+    }
+
+    let out = tokio::time::timeout(Duration::from_secs(6), child.wait_with_output())
+        .await
+        .map_err(|_| "Таймаут git apply".to_string())?
+        .map_err(|e| format!("Ошибка ожидания git apply: {e}"))?;
+
+    if out.status.success() {
+        let msg = match action {
+            GitHunkAction::Stage => format!("Фрагмент добавлен в индекс: {rel_path}"),
+            GitHunkAction::Unstage => format!("Фрагмент убран из индекса: {rel_path}"),
+            GitHunkAction::Revert => format!("Фрагмент отменён: {rel_path}"),
+        };
+        Ok(msg)
+    } else {
+        Err(extract_git_error(&out, "git apply завершился с ошибкой"))
+    }
+}
+
+pub(super) async fn commit_git_async(
+    cwd: &Path,
+    message: &str,
+    amend: bool,
+) -> Result<String, String> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        return Err("Введите сообщение коммита".into());
+    }
+
+    let mut args = vec!["commit"];
+    if amend {
+        args.push("--amend");
+    }
+    args.push("-m");
+    args.push(trimmed);
+
+    let out = run_git_res(cwd, &args, 10, "git commit").await?;
+    if out.status.success() {
+        Ok(if amend {
+            "Коммит обновлён (amend)".to_string()
+        } else {
+            "Коммит создан".to_string()
+        })
+    } else {
+        Err(extract_git_error(&out, "git commit завершился с ошибкой"))
+    }
+}
+
+pub(super) async fn git_sync_async(cwd: &Path, action: GitSyncAction) -> Result<String, String> {
+    match action {
+        GitSyncAction::Fetch => {
+            let out = run_git_res(cwd, &["fetch", "--prune"], 30, "git fetch").await?;
+            if out.status.success() {
+                Ok("Remote обновлён (git fetch --prune)".into())
+            } else {
+                Err(extract_git_error(&out, "git fetch завершился с ошибкой"))
+            }
+        }
+        GitSyncAction::Pull => {
+            let out = run_git_res(cwd, &["pull", "--ff-only"], 30, "git pull").await?;
+            if out.status.success() {
+                Ok("Ветка обновлена (git pull --ff-only)".into())
+            } else {
+                let detail = extract_git_error(&out, "git pull --ff-only завершился с ошибкой");
+                let lower = detail.to_ascii_lowercase();
+                if lower.contains("not possible to fast-forward")
+                    || lower.contains("diverging")
+                    || lower.contains("divergent")
+                {
+                    Err(format!(
+                        "Ветки разошлись: fast-forward pull невозможен (выполните rebase или merge).\n{detail}"
+                    ))
+                } else {
+                    Err(detail)
+                }
+            }
+        }
+        GitSyncAction::Push => {
+            let has_upstream = run_git(
+                cwd,
+                &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+                3,
+            )
+            .await
+            .is_some_and(|o| o.status.success());
+
+            let out = if has_upstream {
+                run_git_res(cwd, &["push"], 30, "git push").await?
+            } else {
+                let branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"], 3)
+                    .await
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let remotes = run_git(cwd, &["remote"], 3)
+                    .await
+                    .filter(|o| o.status.success())
+                    .map(|o| {
+                        String::from_utf8_lossy(&o.stdout)
+                            .lines()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let target_remote = if remotes.iter().any(|r| r == "origin") {
+                    Some("origin".to_string())
+                } else {
+                    remotes.into_iter().next()
+                };
+
+                if let (Some(remote), Some(branch)) = (target_remote, branch) {
+                    run_git_res(
+                        cwd,
+                        &["push", "--set-upstream", &remote, &branch],
+                        30,
+                        "git push",
+                    )
+                    .await?
+                } else {
+                    run_git_res(cwd, &["push"], 30, "git push").await?
+                }
+            };
+
+            if out.status.success() {
+                Ok("Изменения отправлены (git push)".into())
+            } else {
+                Err(extract_git_error(&out, "git push завершился с ошибкой"))
+            }
         }
     }
-    if let Some(out) = run_git(cwd, &["diff", "--", rel_path], 4).await
-        && out.status.success()
-    {
-        let txt = String::from_utf8_lossy(&out.stdout).into_owned();
-        if !txt.trim().is_empty() {
-            return Ok(Some(txt));
+}
+
+pub(super) async fn git_stash_async(cwd: &Path, action: GitStashAction) -> Result<String, String> {
+    match action {
+        GitStashAction::Push { message } => {
+            let clean_msg = message
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let mut args = vec!["stash", "push", "-u"];
+            if let Some(ref m) = clean_msg {
+                args.push("-m");
+                args.push(m.as_str());
+            }
+            let out = run_git_res(cwd, &args, 10, "git stash push").await?;
+            if out.status.success() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if stdout.contains("No local changes to save") {
+                    Ok("Нет локальных изменений для сохранения в stash".into())
+                } else {
+                    Ok("Изменения сохранены в stash".into())
+                }
+            } else {
+                Err(extract_git_error(&out, "git stash push завершился с ошибкой"))
+            }
+        }
+        GitStashAction::Pop => {
+            let out = run_git_res(cwd, &["stash", "pop"], 10, "git stash pop").await?;
+            if out.status.success() {
+                Ok("Последний stash применён и удалён (pop)".into())
+            } else {
+                Err(extract_git_error(&out, "git stash pop завершился с ошибкой"))
+            }
+        }
+        GitStashAction::Apply(idx) => {
+            let clean = idx.trim();
+            if clean.is_empty() {
+                return Err("Не указан индекс stash".into());
+            }
+            let out = run_git_res(cwd, &["stash", "apply", clean], 10, "git stash apply").await?;
+            if out.status.success() {
+                Ok(format!("Stash применён: {clean}"))
+            } else {
+                Err(extract_git_error(
+                    &out,
+                    &format!("git stash apply {clean} завершился с ошибкой"),
+                ))
+            }
+        }
+        GitStashAction::Drop(idx) => {
+            let clean = idx.trim();
+            if clean.is_empty() {
+                return Err("Не указан индекс stash".into());
+            }
+            let out = run_git_res(cwd, &["stash", "drop", clean], 10, "git stash drop").await?;
+            if out.status.success() {
+                Ok(format!("Stash удалён: {clean}"))
+            } else {
+                Err(extract_git_error(
+                    &out,
+                    &format!("git stash drop {clean} завершился с ошибкой"),
+                ))
+            }
         }
     }
-    Ok(None)
+}
+
+pub(super) async fn load_git_log_async(
+    cwd: &Path,
+    limit: usize,
+) -> Result<Vec<GitCommitEntry>, String> {
+    let lim = limit.clamp(1, 500).to_string();
+    let out = run_git_res(
+        cwd,
+        &[
+            "log",
+            "-n",
+            &lim,
+            "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ar%x1f%D",
+        ],
+        6,
+        "git log",
+    )
+    .await?;
+
+    if out.status.success() {
+        Ok(parse_git_log(&String::from_utf8_lossy(&out.stdout)))
+    } else {
+        let detail = extract_git_error(&out, "git log завершился с ошибкой");
+        let lower = detail.to_ascii_lowercase();
+        if lower.contains("does not have any commits yet") || lower.contains("bad default revision")
+        {
+            Ok(Vec::new())
+        } else {
+            Err(detail)
+        }
+    }
+}
+
+pub(super) async fn load_git_commit_diff_async(cwd: &Path, hash: &str) -> Result<String, String> {
+    let clean = hash.trim();
+    if clean.is_empty() {
+        return Err("Не указан хеш коммита".into());
+    }
+    let out = run_git_res(
+        cwd,
+        &[
+            "show",
+            "--format=medium",
+            "--stat",
+            "--patch",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            clean,
+        ],
+        8,
+        "git show",
+    )
+    .await?;
+
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(extract_git_error(
+            &out,
+            &format!("Не удалось загрузить коммит {clean}"),
+        ))
+    }
+}
+
+pub(super) async fn load_branch_diff_async(
+    cwd: &Path,
+    base_branch: &str,
+) -> Result<(String, Option<String>), String> {
+    let base = base_branch.trim();
+    if base.is_empty() {
+        return Err("Не указана базовая ветка".into());
+    }
+
+    let current_branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"], 2)
+        .await
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| None);
+
+    let current = match current_branch {
+        Some(b) => b,
+        None => run_git(cwd, &["rev-parse", "--short", "HEAD"], 2)
+            .await
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "HEAD".to_string()),
+    };
+
+    let triple_dot = format!("{base}...HEAD");
+    let out = match run_git_res(
+        cwd,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            &triple_dot,
+        ],
+        10,
+        "git diff",
+    )
+    .await
+    {
+        Ok(o) if o.status.success() => o,
+        _ => {
+            let double_dot = format!("{base}..HEAD");
+            let fallback = run_git_res(
+                cwd,
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--src-prefix=a/",
+                    "--dst-prefix=b/",
+                    &double_dot,
+                ],
+                10,
+                "git diff",
+            )
+            .await?;
+            if !fallback.status.success() {
+                return Err(extract_git_error(
+                    &fallback,
+                    &format!("Не удалось получить diff между {base} и HEAD"),
+                ));
+            }
+            fallback
+        }
+    };
+
+    let txt = String::from_utf8_lossy(&out.stdout).into_owned();
+    if txt.trim().is_empty() {
+        Ok((current, None))
+    } else {
+        Ok((current, Some(txt)))
+    }
+}
+
+pub(super) async fn load_git_stashes_async(cwd: &Path) -> Vec<GitStashEntry> {
+    run_git(cwd, &["stash", "list", "--format=%gd%x1f%gs"], 4)
+        .await
+        .filter(|o| o.status.success())
+        .map(|o| parse_git_stashes(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default()
+}
+
+pub(super) async fn create_pull_request_async(
+    cwd: &Path,
+    base_branch: &str,
+) -> (Option<String>, String, bool) {
+    let base = base_branch.trim();
+    if base.is_empty() {
+        return (None, "Укажите базовую ветку для Pull Request".into(), true);
+    }
+
+    let prefer_glab = run_git(cwd, &["remote", "get-url", "origin"], 2)
+        .await
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase())
+        .is_some_and(|url| url.contains("gitlab"));
+
+    let candidates: [(&str, Vec<&str>); 2] = if prefer_glab {
+        [
+            ("glab", vec!["mr", "create", "--fill", "--target-branch", base]),
+            ("gh", vec!["pr", "create", "--fill", "--base", base]),
+        ]
+    } else {
+        [
+            ("gh", vec!["pr", "create", "--fill", "--base", base]),
+            ("glab", vec!["mr", "create", "--fill", "--target-branch", base]),
+        ]
+    };
+
+    let mut installed_any = false;
+    let mut last_error: Option<String> = None;
+
+    for (bin, args) in candidates {
+        let res = tokio::time::timeout(
+            Duration::from_secs(30),
+            tokio::process::Command::new(bin)
+                .current_dir(cwd)
+                .env("GH_PROMPT_DISABLED", "1")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(Stdio::null())
+                .args(&args)
+                .output(),
+        )
+        .await;
+
+        match res {
+            Ok(Ok(out)) => {
+                installed_any = true;
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let combined = match (stdout.is_empty(), stderr.is_empty()) {
+                    (false, true) => stdout,
+                    (true, false) => stderr,
+                    (false, false) => format!("{stdout}\n{stderr}"),
+                    (true, true) => String::new(),
+                };
+                if out.status.success() {
+                    let url = extract_first_http_url(&combined);
+                    let msg = match &url {
+                        Some(u) => format!("Pull Request создан: {u}"),
+                        None if !combined.is_empty() => combined,
+                        None => "Pull Request создан".to_string(),
+                    };
+                    return (url, msg, false);
+                }
+
+                let lower = combined.to_ascii_lowercase();
+                let friendly = if lower.contains("auth login")
+                    || lower.contains("not logged")
+                    || lower.contains("authentication")
+                {
+                    format!(
+                        "CLI «{bin}» не авторизован. Выполните `{bin} auth login` в терминале.\n{combined}"
+                    )
+                } else if combined.is_empty() {
+                    format!("{bin} завершился с ошибкой (код {:?})", out.status.code())
+                } else {
+                    combined
+                };
+                last_error = Some(friendly);
+                break;
+            }
+            Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {
+                continue;
+            }
+            Ok(Err(err)) => {
+                installed_any = true;
+                last_error = Some(format!("Ошибка запуска {bin}: {err}"));
+                break;
+            }
+            Err(_) => {
+                installed_any = true;
+                last_error = Some(format!("Таймаут выполнения {bin}"));
+                break;
+            }
+        }
+    }
+
+    if !installed_any {
+        return (
+            None,
+            "Не найден GitHub CLI (gh) или GitLab CLI (glab). Установите gh/glab и выполните вход (`gh auth login`).".into(),
+            true,
+        );
+    }
+
+    (
+        None,
+        last_error.unwrap_or_else(|| "Не удалось создать Pull Request".into()),
+        true,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
-    use super::{parse_git_porcelain_status, parse_git_worktrees, resolve_git_info};
+    use crate::state::{GitHunkAction, GitStashAction};
+
+    use super::{
+        apply_git_hunk_async, commit_git_async, extract_first_http_url, load_branch_diff_async,
+        load_git_commit_diff_async, load_git_diff_async, load_git_log_async,
+        load_git_stashes_async, parse_git_log, parse_git_porcelain_status, parse_git_stashes,
+        parse_git_worktrees, resolve_git_info,
+    };
 
     #[test]
     fn parses_git_porcelain_changes() {
@@ -433,6 +1079,53 @@ mod tests {
         assert_eq!(list[1].branch.as_deref(), Some("feat"));
     }
 
+    #[test]
+    fn parses_git_log_entries_and_refs() {
+        let raw = concat!(
+            "0123456789abcdef\x1f0123456\x1ffeat: git review 2.0\x1fAlice\x1f2 hours ago\x1fHEAD -> main, origin/main\n",
+            "fedcba9876543210\x1ffedcba9\x1fchore: cleanup\x1fBob\x1f3 days ago\x1f\n",
+        );
+        let commits = parse_git_log(raw);
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[0].hash, "0123456789abcdef");
+        assert_eq!(commits[0].short_hash, "0123456");
+        assert_eq!(commits[0].subject, "feat: git review 2.0");
+        assert_eq!(commits[0].author, "Alice");
+        assert_eq!(commits[0].relative_time, "2 hours ago");
+        assert_eq!(commits[0].refs, "HEAD -> main, origin/main");
+        assert_eq!(commits[1].refs, "");
+    }
+
+    #[test]
+    fn parses_git_stash_list_entries() {
+        let raw = concat!(
+            "stash@{0}\x1fWIP on main: abc1234 initial\n",
+            "stash@{1}\x1fOn feat/diff: save local tweaks\n",
+            "stash@{2}\x1fcustom stash entry\n",
+        );
+        let stashes = parse_git_stashes(raw);
+        assert_eq!(stashes.len(), 3);
+        assert_eq!(stashes[0].index, "stash@{0}");
+        assert_eq!(stashes[0].branch, "main");
+        assert_eq!(stashes[0].message, "WIP: abc1234 initial");
+        assert_eq!(stashes[1].index, "stash@{1}");
+        assert_eq!(stashes[1].branch, "feat/diff");
+        assert_eq!(stashes[1].message, "save local tweaks");
+        assert_eq!(stashes[2].index, "stash@{2}");
+        assert_eq!(stashes[2].branch, "");
+        assert_eq!(stashes[2].message, "custom stash entry");
+    }
+
+    #[test]
+    fn extracts_pr_url_from_cli_output() {
+        let out = "Creating pull request for feat into main\nhttps://github.com/org/repo/pull/42.\n";
+        assert_eq!(
+            extract_first_http_url(out).as_deref(),
+            Some("https://github.com/org/repo/pull/42")
+        );
+        assert_eq!(extract_first_http_url("no link here"), None);
+    }
+
     #[tokio::test]
     async fn resolves_unborn_git_repository_with_zero_commits() {
         let dir = std::env::temp_dir().join(format!(
@@ -462,6 +1155,180 @@ mod tests {
         assert!(info.changes.iter().any(|c| c.path == "hello.txt"));
         assert!(info.ignored_paths.iter().any(|p| p == "target"));
         assert!(info.ignored_paths.iter().any(|p| p == "debug.log"));
+
+        let empty_log = load_git_log_async(&dir, 20).await.unwrap();
+        assert!(empty_log.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn integration_commit_hunk_apply_log_and_branch_diff_in_temp_repo() {
+        let dir = std::env::temp_dir().join(format!(
+            "agy-adwaita-git-review-int-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let run = |args: &[&str]| {
+            let st = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .env("LC_ALL", "C")
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(st.success(), "git {:?} failed", args);
+        };
+
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "Test User"]);
+        run(&["config", "user.email", "test@example.com"]);
+
+        let initial_lines: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(dir.join("notes.txt"), &initial_lines).unwrap();
+        run(&["add", "notes.txt"]);
+
+        // Empty commit message rejected
+        assert!(commit_git_async(&dir, "   ", false).await.is_err());
+
+        // Real initial commit
+        commit_git_async(&dir, "init notes", false).await.unwrap();
+
+        // Create feature branch and edit two separated hunks
+        run(&["checkout", "-b", "feat/review"]);
+        let edited_lines: String = (1..=20)
+            .map(|i| match i {
+                2 => "line 2 edited\n".to_string(),
+                18 => "line 18 edited\n".to_string(),
+                _ => format!("line {i}\n"),
+            })
+            .collect();
+        std::fs::write(dir.join("notes.txt"), &edited_lines).unwrap();
+
+        let diff_txt = load_git_diff_async(&dir, "notes.txt", false)
+            .await
+            .unwrap()
+            .expect("diff should exist");
+
+        // Extract just the first hunk patch manually for backend integration check
+        let mut first_hunk_patch = String::new();
+        let mut hunk_count = 0;
+        for line in diff_txt.lines() {
+            if line.starts_with("@@") {
+                hunk_count += 1;
+                if hunk_count > 1 {
+                    break;
+                }
+            }
+            first_hunk_patch.push_str(line);
+            first_hunk_patch.push('\n');
+        }
+        assert_eq!(hunk_count, 2, "should produce 2 separate hunks");
+
+        // Stage only hunk 1 via ApplyGitHunk
+        apply_git_hunk_async(&dir, "notes.txt", &first_hunk_patch, GitHunkAction::Stage)
+            .await
+            .unwrap();
+
+        let info = resolve_git_info(&dir).await.unwrap();
+        let ch = info.changes.iter().find(|c| c.path == "notes.txt").unwrap();
+        assert!(ch.staged);
+        assert_eq!(ch.status, "M");
+
+        let cached_out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["diff", "--cached", "--", "notes.txt"])
+            .output()
+            .unwrap();
+        let cached_txt = String::from_utf8_lossy(&cached_out.stdout);
+        assert!(cached_txt.contains("line 2 edited"));
+        assert!(!cached_txt.contains("line 18 edited"));
+
+        let wt_out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["diff", "--", "notes.txt"])
+            .output()
+            .unwrap();
+        let wt_txt = String::from_utf8_lossy(&wt_out.stdout);
+        assert!(!wt_txt.contains("line 2 edited"));
+        assert!(wt_txt.contains("line 18 edited"));
+
+        // Unstage hunk 1 and re-stage it to verify Unstage path
+        apply_git_hunk_async(&dir, "notes.txt", &first_hunk_patch, GitHunkAction::Unstage)
+            .await
+            .unwrap();
+        let info_unstaged = resolve_git_info(&dir).await.unwrap();
+        assert!(!info_unstaged.changes[0].staged);
+        apply_git_hunk_async(&dir, "notes.txt", &first_hunk_patch, GitHunkAction::Stage)
+            .await
+            .unwrap();
+
+        // Commit staged hunk 1 and amend its message
+        commit_git_async(&dir, "stage hunk 1", false).await.unwrap();
+        commit_git_async(&dir, "stage hunk 1 amended", true)
+            .await
+            .unwrap();
+
+        // Revert remaining hunk 2 in working tree
+        let rem_diff = load_git_diff_async(&dir, "notes.txt", false)
+            .await
+            .unwrap()
+            .expect("hunk 2 should still be unstaged");
+        apply_git_hunk_async(&dir, "notes.txt", &rem_diff, GitHunkAction::Revert)
+            .await
+            .unwrap();
+        assert!(
+            load_git_diff_async(&dir, "notes.txt", false)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Verify git log + commit diff + branch diff
+        let commits = load_git_log_async(&dir, 10).await.unwrap();
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[0].subject, "stage hunk 1 amended");
+
+        let commit_diff = load_git_commit_diff_async(&dir, &commits[0].hash)
+            .await
+            .unwrap();
+        assert!(commit_diff.contains("stage hunk 1 amended"));
+        assert!(commit_diff.contains("+line 2 edited"));
+
+        let (curr_br, branch_diff) = load_branch_diff_async(&dir, "main").await.unwrap();
+        assert_eq!(curr_br, "feat/review");
+        assert!(branch_diff.unwrap().contains("+line 2 edited"));
+
+        // Verify stash Push -> List -> Apply -> Drop
+        std::fs::write(dir.join("notes.txt"), "dirty for stash\n").unwrap();
+        super::git_stash_async(
+            &dir,
+            GitStashAction::Push {
+                message: Some("save wip".into()),
+            },
+        )
+        .await
+        .unwrap();
+        let stashes = load_git_stashes_async(&dir).await;
+        assert_eq!(stashes.len(), 1);
+        assert_eq!(stashes[0].index, "stash@{0}");
+        assert!(stashes[0].message.contains("save wip"));
+
+        super::git_stash_async(&dir, GitStashAction::Apply("stash@{0}".into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("notes.txt")).unwrap(),
+            "dirty for stash\n"
+        );
+        super::git_stash_async(&dir, GitStashAction::Drop("stash@{0}".into()))
+            .await
+            .unwrap();
+        assert!(load_git_stashes_async(&dir).await.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

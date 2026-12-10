@@ -389,7 +389,6 @@ impl BackendController {
         });
     }
 
-    #[allow(dead_code)]
     pub fn apply_git_hunk(
         &self,
         cwd: PathBuf,
@@ -405,7 +404,6 @@ impl BackendController {
         });
     }
 
-    #[allow(dead_code)]
     pub fn commit_git(&self, cwd: PathBuf, message: String, amend: bool) {
         self.send(BackendCommand::CommitGit {
             cwd,
@@ -414,27 +412,22 @@ impl BackendController {
         });
     }
 
-    #[allow(dead_code)]
     pub fn git_sync(&self, cwd: PathBuf, action: GitSyncAction) {
         self.send(BackendCommand::GitSync { cwd, action });
     }
 
-    #[allow(dead_code)]
     pub fn git_stash(&self, cwd: PathBuf, action: GitStashAction) {
         self.send(BackendCommand::GitStash { cwd, action });
     }
 
-    #[allow(dead_code)]
     pub fn load_git_log(&self, cwd: PathBuf, limit: usize) {
         self.send(BackendCommand::LoadGitLog { cwd, limit });
     }
 
-    #[allow(dead_code)]
     pub fn load_git_commit_diff(&self, cwd: PathBuf, hash: String, subject: String) {
         self.send(BackendCommand::LoadGitCommitDiff { cwd, hash, subject });
     }
 
-    #[allow(dead_code)]
     pub fn load_branch_diff(&self, cwd: PathBuf, base_branch: String, for_agent_review: bool) {
         self.send(BackendCommand::LoadBranchDiff {
             cwd,
@@ -443,12 +436,10 @@ impl BackendController {
         });
     }
 
-    #[allow(dead_code)]
     pub fn create_pull_request(&self, cwd: PathBuf, base_branch: String) {
         self.send(BackendCommand::CreatePullRequest { cwd, base_branch });
     }
 
-    #[allow(dead_code)]
     pub fn load_git_stashes(&self, cwd: PathBuf) {
         self.send(BackendCommand::LoadGitStashes { cwd });
     }

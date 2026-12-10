@@ -12,8 +12,10 @@ use tracing::{debug, warn};
 
 use super::agent_client::{connect_agent, run_prompt_turn};
 use super::git::{
-    checkout_git_branch_async, create_git_branch_async, create_git_worktree_async,
-    load_git_diff_async, resolve_git_info, run_git,
+    apply_git_hunk_async, checkout_git_branch_async, commit_git_async, create_git_branch_async,
+    create_git_worktree_async, create_pull_request_async, git_stash_async, git_sync_async,
+    load_branch_diff_async, load_git_commit_diff_async, load_git_diff_async, load_git_log_async,
+    load_git_stashes_async, resolve_git_info, run_git,
 };
 use super::shell::run_local_shell_async;
 use super::workspace_fs::scan_workspace_files_async;
@@ -212,15 +214,254 @@ pub(super) async fn backend_loop(
                     let _ = tx.send(BackendEvent::GitInfoDetected { cwd, info }).await;
                 });
             }
-            BackendCommand::ApplyGitHunk { .. }
-            | BackendCommand::CommitGit { .. }
-            | BackendCommand::GitSync { .. }
-            | BackendCommand::GitStash { .. }
-            | BackendCommand::LoadGitLog { .. }
-            | BackendCommand::LoadGitCommitDiff { .. }
-            | BackendCommand::LoadBranchDiff { .. }
-            | BackendCommand::CreatePullRequest { .. }
-            | BackendCommand::LoadGitStashes { .. } => {}
+            BackendCommand::ApplyGitHunk {
+                cwd,
+                rel_path,
+                patch,
+                action,
+            } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let res = apply_git_hunk_async(&cwd, &rel_path, &patch, action).await;
+                    let (message, is_error) = match res {
+                        Ok(msg) => (msg, false),
+                        Err(err) => (err, true),
+                    };
+                    let _ = tx
+                        .send(BackendEvent::GitFileActionFinished { message, is_error })
+                        .await;
+                    let info = resolve_git_info(&cwd).await;
+                    let _ = tx
+                        .send(BackendEvent::GitInfoDetected {
+                            cwd: cwd.clone(),
+                            info,
+                        })
+                        .await;
+                    if !is_error {
+                        let full_path = cwd.join(&rel_path);
+                        match load_git_diff_async(&cwd, &rel_path, false).await {
+                            Ok(diff_opt) => {
+                                let _ = tx
+                                    .send(BackendEvent::GitDiffLoaded {
+                                        rel_path,
+                                        full_path,
+                                        diff_text: Some(diff_opt.unwrap_or_default()),
+                                        error: None,
+                                    })
+                                    .await;
+                            }
+                            Err(err) => {
+                                let _ = tx
+                                    .send(BackendEvent::GitDiffLoaded {
+                                        rel_path,
+                                        full_path,
+                                        diff_text: None,
+                                        error: Some(err),
+                                    })
+                                    .await;
+                            }
+                        }
+                    }
+                });
+            }
+            BackendCommand::CommitGit {
+                cwd,
+                message,
+                amend,
+            } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let res = commit_git_async(&cwd, &message, amend).await;
+                    let (msg, is_error) = match res {
+                        Ok(ok) => (ok, false),
+                        Err(err) => (err, true),
+                    };
+                    let _ = tx
+                        .send(BackendEvent::GitFileActionFinished {
+                            message: msg,
+                            is_error,
+                        })
+                        .await;
+                    let info = resolve_git_info(&cwd).await;
+                    let _ = tx
+                        .send(BackendEvent::GitInfoDetected {
+                            cwd: cwd.clone(),
+                            info,
+                        })
+                        .await;
+                    if !is_error {
+                        match load_git_log_async(&cwd, 50).await {
+                            Ok(commits) => {
+                                let _ = tx
+                                    .send(BackendEvent::GitLogLoaded {
+                                        cwd,
+                                        commits,
+                                        error: None,
+                                    })
+                                    .await;
+                            }
+                            Err(err) => {
+                                let _ = tx
+                                    .send(BackendEvent::GitLogLoaded {
+                                        cwd,
+                                        commits: Vec::new(),
+                                        error: Some(err),
+                                    })
+                                    .await;
+                            }
+                        }
+                    }
+                });
+            }
+            BackendCommand::GitSync { cwd, action } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let (message, is_error) = match git_sync_async(&cwd, action).await {
+                        Ok(ok) => (ok, false),
+                        Err(err) => (err, true),
+                    };
+                    let _ = tx
+                        .send(BackendEvent::GitFileActionFinished { message, is_error })
+                        .await;
+                    let info = resolve_git_info(&cwd).await;
+                    let _ = tx.send(BackendEvent::GitInfoDetected { cwd, info }).await;
+                });
+            }
+            BackendCommand::GitStash { cwd, action } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let (message, is_error) = match git_stash_async(&cwd, action).await {
+                        Ok(ok) => (ok, false),
+                        Err(err) => (err, true),
+                    };
+                    let _ = tx
+                        .send(BackendEvent::GitFileActionFinished { message, is_error })
+                        .await;
+                    let info = resolve_git_info(&cwd).await;
+                    let _ = tx
+                        .send(BackendEvent::GitInfoDetected {
+                            cwd: cwd.clone(),
+                            info,
+                        })
+                        .await;
+                    let stashes = load_git_stashes_async(&cwd).await;
+                    let _ = tx
+                        .send(BackendEvent::GitStashesLoaded { cwd, stashes })
+                        .await;
+                });
+            }
+            BackendCommand::LoadGitLog { cwd, limit } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    match load_git_log_async(&cwd, limit).await {
+                        Ok(commits) => {
+                            let _ = tx
+                                .send(BackendEvent::GitLogLoaded {
+                                    cwd,
+                                    commits,
+                                    error: None,
+                                })
+                                .await;
+                        }
+                        Err(err) => {
+                            let _ = tx
+                                .send(BackendEvent::GitLogLoaded {
+                                    cwd,
+                                    commits: Vec::new(),
+                                    error: Some(err),
+                                })
+                                .await;
+                        }
+                    }
+                });
+            }
+            BackendCommand::LoadGitCommitDiff { cwd, hash, subject } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let _ = subject;
+                    let short: String = hash.chars().take(7).collect();
+                    let rel_path = format!("commit:{short}");
+                    let full_path = cwd.clone();
+                    match load_git_commit_diff_async(&cwd, &hash).await {
+                        Ok(diff_text) => {
+                            let _ = tx
+                                .send(BackendEvent::GitDiffLoaded {
+                                    rel_path,
+                                    full_path,
+                                    diff_text: Some(diff_text),
+                                    error: None,
+                                })
+                                .await;
+                        }
+                        Err(err) => {
+                            let _ = tx
+                                .send(BackendEvent::GitDiffLoaded {
+                                    rel_path,
+                                    full_path,
+                                    diff_text: None,
+                                    error: Some(err),
+                                })
+                                .await;
+                        }
+                    }
+                });
+            }
+            BackendCommand::LoadBranchDiff {
+                cwd,
+                base_branch,
+                for_agent_review,
+            } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    match load_branch_diff_async(&cwd, &base_branch).await {
+                        Ok((current_branch, diff_text)) => {
+                            let _ = tx
+                                .send(BackendEvent::GitBranchDiffLoaded {
+                                    base_branch,
+                                    current_branch,
+                                    diff_text,
+                                    for_agent_review,
+                                    error: None,
+                                })
+                                .await;
+                        }
+                        Err(err) => {
+                            let _ = tx
+                                .send(BackendEvent::GitBranchDiffLoaded {
+                                    base_branch,
+                                    current_branch: "HEAD".to_string(),
+                                    diff_text: None,
+                                    for_agent_review,
+                                    error: Some(err),
+                                })
+                                .await;
+                        }
+                    }
+                });
+            }
+            BackendCommand::CreatePullRequest { cwd, base_branch } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let (url, message, is_error) =
+                        create_pull_request_async(&cwd, &base_branch).await;
+                    let _ = tx
+                        .send(BackendEvent::GitPullRequestCreated {
+                            url,
+                            message,
+                            is_error,
+                        })
+                        .await;
+                });
+            }
+            BackendCommand::LoadGitStashes { cwd } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let stashes = load_git_stashes_async(&cwd).await;
+                    let _ = tx
+                        .send(BackendEvent::GitStashesLoaded { cwd, stashes })
+                        .await;
+                });
+            }
             BackendCommand::ScanWorkspaceFiles { cwd } => {
                 let tx = event_tx.clone();
                 tokio::spawn(async move {
