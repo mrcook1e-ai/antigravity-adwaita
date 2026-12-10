@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agy-acp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -17,7 +17,7 @@ dependencies = [
 
 [[package]]
 name = "agy-adwaita"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "agy-acp",
  "anyhow",

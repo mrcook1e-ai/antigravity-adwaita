@@ -109,7 +109,7 @@ flowchart TB
 |---|---|---|---|
 | Нативный инкрементальный Markdown + 60 FPS сглаженный стриминг | Zed | `✅` | Заголовки, списки, таблицы, GFM Alerts, сноски, `<details>`, `file://` и `conversation://` |
 | Блоки кода (`GtkSourceView5`, 40+ языков, авто-тема, Copy, Open in Pane) | Claude Desktop, OpenCode | `✅` | Инкрементальное обновление без перехвата скролла |
-| **Визуальные диаграммы (Mermaid) и математика (LaTeX/KaTeX)** | Claude Desktop, Cherry Studio, Cursor | `⬜` | Сейчас сырой текст/код; рендер через изолированный превьюер или SVG |
+| **Визуальные диаграммы (Mermaid) и математика (LaTeX/KaTeX)** | Claude Desktop, Cherry Studio, Cursor | `✅` | Клик по `mermaid` или `$$...$$` открывает рендер в изолированном `Просмотр` + экспорт SVG/PNG (чат остаётся 100% без WebView) |
 | **Медиа от модели**: `ContentBlock::Image`, `Audio`, удалённые `http(s)`-картинки | Claude Desktop, Antigravity, Cherry Studio | `⬜` | Сейчас `Image`/`Audio` от модели отбрасываются в `content_to_display_text` |
 | **Artifact Cards в ленте** (рукопожатие чат ↔ правая панель + версии v1/v2) | Claude Artifacts, Antigravity Artifacts | `🟡` | Объекты попадают в правый список, но нет карточек артефактов с версионированием |
 
@@ -200,12 +200,12 @@ flowchart TB
 | Фича / подмодуль | Референсы | Статус | Детали / пробелы |
 |---|---|---|---|
 | `git status`, Stage/Unstage, Revert/Delete, Attach diff, Unified diff | OpenCode, Codex | `✅` | Базовый цикл работает |
-| **Side-by-Side Diff** (Unified ↔ Split) | Codex, OpenCode, Cursor, Zed | `⬜` | Отсутствует |
-| **Inline-комментирование строк в Diff → отправка замечаний агенту** | Claude Code Desktop, Codex App | `⬜` | Ключевой workflow ревью кода от агента |
-| **Hunk-level Accept / Reject / Stage** | Cursor, Zed, OpenCode | `⬜` | Сейчас операции только на весь файл |
-| **Commit UI** (+ авто-генерация сообщения агентом), **Amend, Push, Pull, Fetch, Stash** | Cursor, Conductor, Zed | `⬜` | Отсутствует |
-| **Git Log, Branch Diff («Review Branch») и PR-воркфлоу (`gh`/`glab`)** | Zed, Conductor, Codex | `⬜` | Отсутствует |
-| Переключатель скоупа: «Правки этой сессии» vs «Весь `git status`» | Claude Code, Codex | `⬜` | Отсутствует |
+| **Side-by-Side Diff** (Unified ↔ Split) | Codex, OpenCode, Cursor, Zed | `✅` | `viewer/diff_view.rs`: синхронизированный скролл, фильтр строк (Phase 2) |
+| **Inline-комментирование строк в Diff → отправка замечаний агенту** | Claude Code Desktop, Codex App | `✅` | Встроенные карточки замечаний + кнопка «Отправить N замечаний агенту» |
+| **Hunk-level Accept / Reject / Stage** | Cursor, Zed, OpenCode | `✅` | Stage / Unstage / Revert каждого хунка через `git apply` |
+| **Commit UI** (+ авто-генерация сообщения агентом), **Amend, Push, Pull, Fetch, Stash** | Cursor, Conductor, Zed | `✅` | `git_panel/`: Commit/Amend, Fetch/Pull/Push, Stash Push/Pop/Apply/Drop |
+| **Git Log, Branch Diff («Review Branch») и PR-воркфлоу (`gh`/`glab`)** | Zed, Conductor, Codex | `✅` | Вкладка «История», просмотр коммитов, diff ветки к базовой, ревью агентом, `gh`/`glab` |
+| Переключатель скоупа: «Правки этой сессии» vs «Весь `git status`» | Claude Code, Codex | `✅` | Фильтр по файлам, изменённым в текущем чате |
 
 ### 4.4. Терминал и процессы (Terminal & Runners)
 | Фича / подмодуль | Референсы | Статус | Детали / пробелы |
@@ -213,20 +213,20 @@ flowchart TB
 | **Настоящий PTY-терминал (`vte4`)**: `$SHELL`, постоянный `cd`/env, ANSI/TrueColor, TUI, `Ctrl+C`, поиск, кликабельные пути | VS Code, Zed, Claude Code, Codex | `✅` | `ui/preview_pane/terminal/` на `vte4 0.10`: Adwaita Light/Dark палитра, OSC 7/8, `file:line` → редактор (Phase 1) |
 | **Вкладки терминала + терминал в выбранном Git Worktree** | Codex, Conductor, Warp | `✅` | `adw::TabBar`/`TabView` (`+`), меню выбора worktree при >1 worktree |
 | Мост **Terminal → Chat** («Отправить выделение / ошибку в контекст») | Warp, Cursor, Claude Code | `✅` | Отправка выделения и последних 40 строк буфера прямо в композер |
-| **Менеджер фоновых процессов / Dev-серверов** (порты, логи, Stop/Restart, «Открыть в Web Preview») | Claude Code Desktop, Antigravity | `⬜` | Отсутствует |
+| **Менеджер фоновых процессов / Dev-серверов** (порты, логи, Stop/Restart, «Открыть в Web Preview») | Claude Code Desktop, Antigravity | `✅` | `terminal/dev_servers.rs`: вкладка «Серверы» в терминале, скан портов, Preview/Browser/Stop (Phase 2) |
 
 ### 4.5. Просмотр и редактирование артефактов / файлов (Universal Viewer)
 | Формат / возможность | Референсы | Статус | Детали / пробелы |
 |---|---|---|---|
 | **Исходный код** (`GtkSourceView5`) с **редактированием** (`Ctrl+S`, Undo/Redo, `Ctrl+F`) | Zed, Claude Code | `✅` | `ui/preview_pane/viewer/`: редактирование, `Ctrl+S`, Undo/Redo, `sv::SearchContext`, dirty-guard (Phase 1) |
 | **Markdown** (`.md`, планы, walkthroughs, `SKILL.md`): переключатель **Rendered ↔ Source/Edit** + комментирование плана | Claude Docs, Antigravity | `🟡` | Есть переключатель «Просмотр ↔ Код» с живым перерендером; комментирование плана — в Phase 2 |
-| **Web / HTML / Live Localhost Preview (`WebKitGTK6`)**: адресная строка, Reload, viewport, DevTools/Console | Claude Code, OpenCode, Antigravity | `⬜` | Требует `webkitgtk6.0-devel` (фича `preview-webkit`) |
-| **Visual Feedback Loop** из Web Preview (скриншот, выбор элемента, console errors → в чат) | Claude Code Desktop, Antigravity | `⬜` | Поверх `WebKitGTK6` |
-| **SVG**: Zoom/Pan, шахматный фон прозрачности, переключатель **Visual ↔ XML Code** | Claude Artifacts | `🟡` | Сейчас статичный `gtk::Picture` |
-| **Диаграммы (Mermaid / PlantUML / Graphviz)** | Claude Artifacts, Antigravity | `⬜` | Визуальный рендер + экспорт SVG/PNG |
-| **Изображения**: Zoom/Pan, 1:1, метаданные, сравнение до/после | Claude Desktop, Antigravity | `🟡` | Только `ContentFit::Contain` |
-| **PDF** (`poppler`), **CSV/TSV** (таблица), **JSON/YAML** (дерево), **Видео/Аудио** (`gtk::Video`) | Antigravity, универсальные клиенты | `⬜` | Отсутствуют |
-| **Версионирование и экспорт артефактов** (v1 / v2 / v3, Save As) | Claude Artifacts | `⬜` | Плоский список «Объекты» без версий |
+| **Web / HTML / Live Localhost Preview (`WebKitGTK6`)**: адресная строка, Reload, viewport, DevTools/Console | Claude Code, OpenCode, Antigravity | `✅` | `viewer/web_preview.rs`: ephemeral `NetworkSession`, Desktop/Tablet/Mobile, Console, DevTools, `/preview` (Phase 2) |
+| **Visual Feedback Loop** из Web Preview (скриншот, выбор элемента, console errors → в чат) | Claude Code Desktop, Antigravity | `✅` | «Скриншот → в чат» (`web_view.snapshot` PNG) и «Ошибки консоли → в чат» |
+| **SVG**: Zoom/Pan, шахматный фон прозрачности, переключатель **Visual ↔ XML Code** | Claude Artifacts | `✅` | `viewer/media.rs`: Zoom/Pan, 3 фона, живой редактор XML ↔ Visual |
+| **Диаграммы (Mermaid / PlantUML / Graphviz)** | Claude Artifacts, Antigravity | `✅` | `viewer/diagrams.rs`: Mermaid + LaTeX/KaTeX с оффлайн-фоллбэком и экспортом SVG/PNG |
+| **Изображения**: Zoom/Pan, 1:1, метаданные, сравнение до/после | Claude Desktop, Antigravity | `✅` | Zoom (`+`/`-`/`1:1`/`Fit`, `Ctrl+Scroll`), Pan, 3 фона, метаданные |
+| **PDF** (`poppler`), **CSV/TSV** (таблица), **JSON/YAML** (дерево), **Видео/Аудио** (`gtk::Video`) | Antigravity, универсальные клиенты | `✅` | `viewer/{media,structured}.rs`: PDF (`pdfinfo`/`pdftoppm`), CSV/TSV таблица, JSON/YAML дерево, `gtk::Video` |
+| **Версионирование и экспорт артефактов** (v1 / v2 / v3, Save As) | Claude Artifacts | `✅` | `viewer/versions.rs`: переключатель `v1`/`v2`/`v3` за сессию + «Сохранить как…» |
 
 ### 4.6. Инспектор контекста и агента
 | Фича / подмодуль | Референсы | Статус | Детали / пробелы |

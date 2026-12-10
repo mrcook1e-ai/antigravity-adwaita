@@ -186,20 +186,30 @@ impl MainWindow {
             .extension()
             .and_then(|e| e.to_str())
             .map(|s| s.to_ascii_lowercase());
-        let is_img = ext.as_deref().is_some_and(|e| {
-            matches!(e, "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp")
+        let is_raster_img = ext.as_deref().is_some_and(|e| {
+            matches!(
+                e,
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" | "avif"
+            )
         });
+        let icon_name = match ext.as_deref() {
+            Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" | "avif" | "svg") => {
+                "image-x-generic-symbolic"
+            }
+            Some("mp4" | "webm" | "mkv" | "mov" | "ogv" | "avi") => "video-x-generic-symbolic",
+            Some("pdf") => "application-pdf-symbolic",
+            Some("html" | "htm") => "web-browser-symbolic",
+            Some("mmd" | "mermaid") => "view-reveal-symbolic",
+            Some("csv" | "tsv") => "x-office-spreadsheet-symbolic",
+            _ => "text-x-generic-symbolic",
+        };
         let item = PreviewItem {
             id: format!("file:{}", path.display()),
             title: folder_display_name(&path),
             subtitle: Some(compact_path(&path)),
-            icon_name: if is_img {
-                "image-x-generic-symbolic"
-            } else {
-                "text-x-generic-symbolic"
-            },
+            icon_name,
             badge: ext,
-            kind: if is_img {
+            kind: if is_raster_img {
                 PreviewObjectKind::Image { path }
             } else {
                 PreviewObjectKind::File { path }
@@ -231,11 +241,14 @@ impl MainWindow {
     }
 
     pub(super) fn sync_active_preview_pane(&self) {
-        let active_view = {
+        let (active_view, cwd) = {
             let st = self.state.borrow();
-            st.active_session_id
-                .as_ref()
-                .and_then(|sid| st.chat_views.get(sid).cloned())
+            (
+                st.active_session_id
+                    .as_ref()
+                    .and_then(|sid| st.chat_views.get(sid).cloned()),
+                st.cwd.clone(),
+            )
         };
         match active_view {
             Some(view) => {
@@ -249,6 +262,8 @@ impl MainWindow {
                 self.preview_toggle_btn.set_tooltip_text(Some(&tip));
                 self.preview_toggle_btn.set_visible(true);
                 self.preview_pane.set_session_items(&items);
+                let session_edited = extract_session_edited_paths(&items, &cwd);
+                self.preview_pane.set_session_edited_paths(&session_edited);
             }
             None => {
                 self.preview_toggle_btn.set_tooltip_text(Some(
@@ -256,6 +271,7 @@ impl MainWindow {
                 ));
                 self.preview_toggle_btn.set_visible(true);
                 self.preview_pane.clear_session_data();
+                self.preview_pane.set_session_edited_paths(&[]);
             }
         }
     }
@@ -326,6 +342,36 @@ impl MainWindow {
             code_line_numbers: Rc::clone(&self.code_line_numbers),
         }
     }
+}
+
+fn extract_session_edited_paths(items: &[PreviewItem], cwd: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    let mut push_path = |raw: &Path| {
+        let rel = raw
+            .strip_prefix(cwd)
+            .unwrap_or(raw)
+            .to_string_lossy()
+            .trim_start_matches("./")
+            .to_string();
+        if !rel.is_empty() && seen.insert(rel.clone()) {
+            out.push(rel);
+        }
+    };
+
+    for item in items {
+        match &item.kind {
+            PreviewObjectKind::Diff { path, .. } => push_path(Path::new(path)),
+            PreviewObjectKind::RawDiff {
+                rel_path: Some(rel),
+                ..
+            } => push_path(Path::new(rel)),
+            PreviewObjectKind::RawDiff { path, .. } => push_path(path),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn parse_hash_line_fragment(frag: &str) -> Option<usize> {

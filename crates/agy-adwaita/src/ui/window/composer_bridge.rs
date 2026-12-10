@@ -196,6 +196,18 @@ impl MainWindow {
                 self.right_split.set_show_sidebar(true);
                 true
             }
+            "/preview" | "/web" => {
+                let target = raw
+                    .trim()
+                    .split_once(char::is_whitespace)
+                    .map(|(_, rest)| rest.trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("http://localhost:3000");
+                self.preview_pane.open_web_preview_url(target);
+                self.preview_toggle_btn.set_visible(true);
+                self.right_split.set_show_sidebar(true);
+                true
+            }
             "/new" | "/clear" => {
                 self.show_new_chat_screen();
                 true
@@ -306,6 +318,7 @@ impl MainWindow {
             ("files", "Открыть дерево файлов проекта"),
             ("git", "Открыть вкладку изменений Git"),
             ("term", "Открыть встроенный терминал проекта"),
+            ("preview", "Открыть Web Preview (например /preview localhost:5173)"),
             ("todo", "Открыть план задач (Todo) и субагентов"),
             ("mcp", "Управление MCP-серверами"),
             ("skills", "Управление навыками (Skills)"),

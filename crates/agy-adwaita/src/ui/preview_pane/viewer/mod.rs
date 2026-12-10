@@ -18,13 +18,25 @@ use libadwaita as adw;
 
 use crate::state::{PreviewItem, PreviewObjectKind, RightModuleId, compact_path};
 
+use self::diagrams::{
+    build_latex_preview, build_mermaid_file_preview, build_mermaid_preview, is_mermaid_extension,
+};
+use self::diff_view::{build_interactive_diff_view, build_structured_diff_view};
 use self::editor::build_editable_file_view;
+use self::media::{
+    build_image_viewer, build_pdf_viewer, build_svg_viewer, build_video_viewer,
+    is_pdf_extension, is_raster_image_extension, is_svg_extension, is_video_extension,
+};
 use self::render::{
     FileLoadError, MAX_PREVIEW_FILE_BYTES, append_command_output_view, append_copy_button,
-    append_image_view, append_readonly_source_view, append_search_toggle_button,
-    build_full_diff_view, extract_copyable_text, extract_file_path, read_editable_text_file,
-    render_markdown_into_pad,
+    append_readonly_source_view, append_search_toggle_button, extract_copyable_text,
+    extract_file_path, read_editable_text_file, render_markdown_into_pad,
 };
+use self::structured::{
+    build_csv_viewer, build_json_yaml_viewer, is_csv_extension, is_structured_tree_extension,
+};
+use self::versions::{append_save_as_button, append_version_selector};
+use self::web_preview::{build_html_file_preview, build_web_preview_view, is_html_extension};
 use super::tabs::{OpenTabOutcome, format_tab_title};
 use super::{PreviewEvent, PreviewPane, TabPageSlot, build_empty_placeholder, emit_preview_event};
 
@@ -41,6 +53,7 @@ impl PreviewPane {
     /// Opens or focuses `item` in `Просмотр` and, if `line` is `Some`, switches Markdown tabs
     /// to source mode and scrolls/moves cursor onto the 1-based line.
     pub fn open_file_at_line(&self, item: PreviewItem, line: Option<usize>) {
+        self.artifact_versions.borrow_mut().record(&item);
         {
             let mut list = self.items.borrow_mut();
             if let Some(existing) = list.iter_mut().find(|it| it.id == item.id) {
@@ -67,6 +80,7 @@ impl PreviewPane {
 
     /// Opens a new tab for `item`, or focuses (and optionally refreshes) an existing tab.
     pub(super) fn open_or_focus_tab(&self, item: PreviewItem) {
+        self.artifact_versions.borrow_mut().record(&item);
         let outcome = self.tab_state.borrow_mut().open_or_focus(item.clone());
         match outcome {
             OpenTabOutcome::Opened { .. } => {
@@ -77,7 +91,8 @@ impl PreviewPane {
                     .hexpand(true)
                     .build();
                 let page = self.tab_view.append(&container);
-                let (editor, search) = self.populate_tab_container(&container, &page, &item);
+                let (editor, search) =
+                    self.populate_tab_container(&container, &page, &item, None);
                 apply_page_metadata(&page, &item, false);
 
                 self.tab_pages.borrow_mut().insert(
@@ -97,7 +112,7 @@ impl PreviewPane {
                 if let Some(slot) = slot {
                     let dirty = self.tab_state.borrow().is_dirty(&item.id);
                     let (editor, search) =
-                        self.populate_tab_container(&slot.container, &slot.page, &item);
+                        self.populate_tab_container(&slot.container, &slot.page, &item, None);
                     if let Some(entry) = self.tab_pages.borrow_mut().get_mut(&item.id) {
                         entry.editor = editor;
                         entry.search = search;
@@ -119,8 +134,12 @@ impl PreviewPane {
                             .as_ref()
                             .is_some_and(|ed| ed.reload_from_disk_if_changed(self).is_ok());
                         if !reloaded_in_place {
-                            let (editor, search) =
-                                self.populate_tab_container(&slot.container, &slot.page, &item);
+                            let (editor, search) = self.populate_tab_container(
+                                &slot.container,
+                                &slot.page,
+                                &item,
+                                None,
+                            );
                             if let Some(entry) = self.tab_pages.borrow_mut().get_mut(&item.id) {
                                 entry.editor = editor;
                                 entry.search = search;
@@ -135,11 +154,12 @@ impl PreviewPane {
 
     /// Refreshes an already-open clean tab if background session objects updated its content.
     pub(super) fn sync_open_tab_item(&self, item: &PreviewItem) {
+        self.artifact_versions.borrow_mut().record(item);
         if self.tab_state.borrow_mut().sync_existing_item(item).is_some() {
             let slot = self.tab_pages.borrow().get(&item.id).cloned();
             if let Some(slot) = slot {
                 let (editor, search) =
-                    self.populate_tab_container(&slot.container, &slot.page, item);
+                    self.populate_tab_container(&slot.container, &slot.page, item, None);
                 if let Some(entry) = self.tab_pages.borrow_mut().get_mut(&item.id) {
                     entry.editor = editor;
                     entry.search = search;
@@ -276,9 +296,10 @@ impl PreviewPane {
         self.ctx_close_others_action.set_enabled(count > 1);
     }
 
-    /// Clears session-scoped panels (`Объекты`, `Агент`) while keeping open `Просмотр` tabs.
+    /// Clears session-scoped panels (`Объекты`, `Агент`, artifact versions) while keeping open `Просмотр` tabs.
     pub fn clear_session_data(&self) {
         self.items.borrow_mut().clear();
+        self.artifact_versions.borrow_mut().clear();
         self.rebuild_objects_list();
         self.set_agent_state(&[], &[]);
     }
@@ -289,11 +310,30 @@ impl PreviewPane {
         }
     }
 
+    fn show_historical_version(&self, item: PreviewItem, version: usize) {
+        let slot = self.tab_pages.borrow().get(&item.id).cloned();
+        if let Some(slot) = slot {
+            let dirty = self.tab_state.borrow().is_dirty(&item.id);
+            let (editor, search) = self.populate_tab_container(
+                &slot.container,
+                &slot.page,
+                &item,
+                Some(version),
+            );
+            if let Some(entry) = self.tab_pages.borrow_mut().get_mut(&item.id) {
+                entry.editor = editor;
+                entry.search = search;
+            }
+            apply_page_metadata(&slot.page, &item, dirty);
+        }
+    }
+
     fn populate_tab_container(
         &self,
         container: &gtk::Box,
         page: &adw::TabPage,
         item: &PreviewItem,
+        active_version: Option<usize>,
     ) -> (Option<EditableTabHandle>, Option<SearchBarHandle>) {
         Self::clear_container(container);
 
@@ -322,7 +362,10 @@ impl PreviewPane {
 
         if let Some(badge) = &item.badge
             && item.subtitle.is_some()
-            && !matches!(item.kind, PreviewObjectKind::File { .. })
+            && !matches!(
+                item.kind,
+                PreviewObjectKind::File { .. } | PreviewObjectKind::WebPreview { .. }
+            )
         {
             let badge_lbl = gtk::Label::builder()
                 .label(badge)
@@ -332,35 +375,90 @@ impl PreviewPane {
             meta_bar.append(&badge_lbl);
         }
 
+        // Artifact version selector (`v1`, `v2`, `v3`) when multiple session snapshots exist
+        {
+            let pane_ver = self.clone();
+            append_version_selector(
+                &meta_bar,
+                &self.artifact_versions,
+                &item.id,
+                active_version,
+                Rc::new(move |ver_item, ver_num| {
+                    pane_ver.show_historical_version(ver_item, ver_num);
+                }),
+            );
+        }
+
         container.append(&meta_bar);
 
         let mut editor_handle: Option<EditableTabHandle> = None;
         let mut search_handle: Option<SearchBarHandle> = None;
 
-        // Main scrollable content
+        let pane_comments = self.clone();
+        let on_comments_changed: Rc<dyn Fn()> = Rc::new(move || {
+            pane_comments.sync_review_comments();
+        });
+
+        let workspace_cwd_opt = {
+            let p = self.workspace_cwd.borrow().clone();
+            (!p.as_os_str().is_empty()).then_some(p)
+        };
+
+        // Main content dispatcher
         match &item.kind {
             PreviewObjectKind::Diff {
+                path,
                 old_text,
                 new_text,
                 added,
                 removed,
+            } => {
+                let body = build_structured_diff_view(
+                    path,
+                    old_text,
+                    new_text,
+                    *added,
+                    *removed,
+                    Rc::clone(&self.review_comments),
+                    &self.event_handler,
+                    on_comments_changed,
+                );
+                container.append(&body);
+            }
+            PreviewObjectKind::RawDiff {
+                rel_path,
+                diff_text,
+                allow_hunk_ops,
                 ..
             } => {
-                let (body, search) = build_full_diff_view(old_text, new_text, *added, *removed);
-                append_search_toggle_button(&meta_bar, &search);
-                container.append(&search.revealer);
+                let body = build_interactive_diff_view(
+                    rel_path.as_deref(),
+                    diff_text,
+                    *allow_hunk_ops,
+                    Rc::clone(&self.review_comments),
+                    &self.event_handler,
+                    on_comments_changed,
+                );
                 container.append(&body);
-                search_handle = Some(search);
-            }
-            PreviewObjectKind::RawDiff { diff_text, .. } => {
-                let search = append_readonly_source_view(container, "diff", diff_text);
-                append_search_toggle_button(&meta_bar, &search);
-                search_handle = Some(search);
             }
             PreviewObjectKind::Code { lang, code } => {
-                let search = append_readonly_source_view(container, lang, code);
-                append_search_toggle_button(&meta_bar, &search);
-                search_handle = Some(search);
+                let lang_token = lang
+                    .trim()
+                    .split(|c: char| c.is_whitespace() || c == ',' || c == '{')
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if lang_token == "mermaid" {
+                    search_handle =
+                        build_mermaid_preview(container, &meta_bar, code, &self.event_handler);
+                } else if matches!(lang_token.as_str(), "latex" | "tex" | "math") {
+                    search_handle =
+                        build_latex_preview(container, &meta_bar, code, &self.event_handler);
+                } else {
+                    let search = append_readonly_source_view(container, lang, code);
+                    append_search_toggle_button(&meta_bar, &search);
+                    search_handle = Some(search);
+                }
             }
             PreviewObjectKind::CommandOutput {
                 command,
@@ -370,10 +468,23 @@ impl PreviewPane {
                 append_command_output_view(container, command, output, *failed);
             }
             PreviewObjectKind::Image { path } => {
-                append_image_view(container, path);
+                if is_svg_extension(path) {
+                    let (ed, sr) = build_svg_viewer(self, container, &meta_bar, page, item, path);
+                    editor_handle = ed;
+                    search_handle = sr;
+                } else {
+                    build_image_viewer(container, &meta_bar, path, &self.event_handler);
+                }
             }
             PreviewObjectKind::File { path } => {
-                let (ed, sr) = self.append_file_view(container, &meta_bar, page, item, path);
+                let (ed, sr) = self.append_file_view(
+                    container,
+                    &meta_bar,
+                    page,
+                    item,
+                    path,
+                    workspace_cwd_opt.as_deref(),
+                );
                 editor_handle = ed;
                 search_handle = sr;
             }
@@ -388,7 +499,7 @@ impl PreviewPane {
                 render_markdown_into_pad(
                     &pad,
                     markdown,
-                    None,
+                    workspace_cwd_opt,
                     &self.code_line_numbers,
                     &self.event_handler,
                 );
@@ -402,34 +513,46 @@ impl PreviewPane {
                 container.append(&scroller);
             }
             PreviewObjectKind::WebPreview { url, html_path } => {
-                let desc = url
-                    .as_deref()
-                    .map(str::to_string)
-                    .or_else(|| html_path.as_ref().map(|p| compact_path(p)))
-                    .unwrap_or_else(|| "about:blank".to_string());
-                container.append(&build_empty_placeholder(
-                    "web-browser-symbolic",
-                    "Web Preview",
-                    &desc,
-                ));
+                build_web_preview_view(
+                    container,
+                    &meta_bar,
+                    url.as_deref(),
+                    html_path.as_deref(),
+                    workspace_cwd_opt.as_deref(),
+                    &self.event_handler,
+                );
             }
-            PreviewObjectKind::Mermaid { source, .. } => {
-                let search = append_readonly_source_view(container, "mermaid", source);
-                append_search_toggle_button(&meta_bar, &search);
-                search_handle = Some(search);
+            PreviewObjectKind::Mermaid { source, file_path } => {
+                if let Some(path) = file_path
+                    && let Ok(content) = read_editable_text_file(path)
+                {
+                    let (ed, sr) = build_mermaid_file_preview(
+                        self, container, &meta_bar, page, item, path, &content,
+                    );
+                    editor_handle = ed;
+                    search_handle = sr;
+                } else {
+                    search_handle =
+                        build_mermaid_preview(container, &meta_bar, source, &self.event_handler);
+                }
             }
             PreviewObjectKind::Latex { source } => {
-                let search = append_readonly_source_view(container, "latex", source);
-                append_search_toggle_button(&meta_bar, &search);
-                search_handle = Some(search);
+                search_handle =
+                    build_latex_preview(container, &meta_bar, source, &self.event_handler);
             }
         }
 
-        if let Some(ed) = &editor_handle {
-            let ed_for_copy = ed.clone();
-            append_copy_button(&meta_bar, &self.event_handler, move || {
-                ed_for_copy.current_text()
-            });
+        let live_text_getter: Option<Rc<dyn Fn() -> String>> = editor_handle.as_ref().map(|ed| {
+            let ed_c = ed.clone();
+            let f: Rc<dyn Fn() -> String> = Rc::new(move || ed_c.current_text());
+            f
+        });
+
+        // Save As button for every artifact type
+        append_save_as_button(&meta_bar, item, live_text_getter.clone(), &self.event_handler);
+
+        if let Some(getter) = live_text_getter {
+            append_copy_button(&meta_bar, &self.event_handler, move || getter());
         } else if let Some(copy_text) = extract_copyable_text(&item.kind) {
             append_copy_button(&meta_bar, &self.event_handler, move || copy_text.clone());
         }
@@ -460,6 +583,7 @@ impl PreviewPane {
         page: &adw::TabPage,
         item: &PreviewItem,
         path: &Path,
+        workspace_cwd: Option<&Path>,
     ) -> (Option<EditableTabHandle>, Option<SearchBarHandle>) {
         if !path.is_file() {
             let empty = build_empty_placeholder(
@@ -471,22 +595,52 @@ impl PreviewPane {
             return (None, None);
         }
 
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
+        if is_svg_extension(path) {
+            return build_svg_viewer(self, container, meta_bar, page, item, path);
+        }
 
-        if matches!(
-            ext.as_str(),
-            "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp"
-        ) {
-            append_image_view(container, path);
+        if is_raster_image_extension(path) {
+            build_image_viewer(container, meta_bar, path, &self.event_handler);
+            return (None, None);
+        }
+
+        if is_video_extension(path) {
+            build_video_viewer(container, path);
+            return (None, None);
+        }
+
+        if is_pdf_extension(path) {
+            build_pdf_viewer(container, path, &self.event_handler);
             return (None, None);
         }
 
         match read_editable_text_file(path) {
             Ok(content) => {
+                if is_html_extension(path) {
+                    return build_html_file_preview(
+                        self,
+                        container,
+                        meta_bar,
+                        page,
+                        item,
+                        path,
+                        &content,
+                        workspace_cwd,
+                    );
+                }
+                if is_mermaid_extension(path) {
+                    return build_mermaid_file_preview(
+                        self, container, meta_bar, page, item, path, &content,
+                    );
+                }
+                if is_csv_extension(path) {
+                    return build_csv_viewer(self, container, meta_bar, page, item, path, &content);
+                }
+                if is_structured_tree_extension(path) {
+                    return build_json_yaml_viewer(
+                        self, container, meta_bar, page, item, path, &content,
+                    );
+                }
                 let built =
                     build_editable_file_view(self, container, meta_bar, page, item, path, &content);
                 (Some(built.editor), Some(built.search))

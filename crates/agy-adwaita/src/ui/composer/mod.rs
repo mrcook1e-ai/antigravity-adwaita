@@ -317,6 +317,41 @@ impl Composer {
         self.text_view.grab_focus();
     }
 
+    /// Inserts `text` into the composer input if empty (or appends on a new paragraph if non-empty)
+    /// and moves focus to the input.
+    pub fn insert_prompt_text(&self, text: &str, only_if_empty: bool) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let buf = self.text_view.buffer();
+        let existing = buf
+            .text(&buf.start_iter(), &buf.end_iter(), false)
+            .to_string();
+        if only_if_empty && !existing.trim().is_empty() {
+            self.focus_input();
+            return;
+        }
+        let mut end = buf.end_iter();
+        if existing.trim().is_empty() {
+            buf.set_text(trimmed);
+        } else {
+            let sep = if existing.ends_with("\n\n") {
+                ""
+            } else if existing.ends_with('\n') {
+                "\n"
+            } else {
+                "\n\n"
+            };
+            buf.insert(&mut end, &format!("{sep}{trimmed}"));
+        }
+        let after = buf.end_iter();
+        buf.place_cursor(&after);
+        self.placeholder.set_visible(buf.char_count() == 0);
+        self.refresh_button_state();
+        self.focus_input();
+    }
+
     pub fn set_max_width(&self, max_px: i32) {
         self.root.set_maximum_size(max_px);
     }

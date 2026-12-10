@@ -65,10 +65,17 @@ impl MainWindow {
             },
             PaletteItem {
                 title: "Открыть терминал проекта".into(),
-                subtitle: "Нижняя панель терминала".into(),
+                subtitle: "Нижняя панель терминала и фоновые dev-серверы".into(),
                 icon_name: "agy-terminal-symbolic",
                 shortcut: Some("Ctrl+`"),
                 action: PaletteAction::OpenTerminalTab,
+            },
+            PaletteItem {
+                title: "Открыть Web Preview (localhost)".into(),
+                subtitle: "Изолированный браузерный просмотр с консолью и скриншотами".into(),
+                icon_name: "web-browser-symbolic",
+                shortcut: None,
+                action: PaletteAction::OpenWebPreview,
             },
             PaletteItem {
                 title: "Поиск по чатам".into(),
@@ -231,7 +238,8 @@ impl MainWindow {
                 self.preview_toggle_btn.set_visible(true);
                 self.right_split.set_show_sidebar(true);
                 let cwd = self.state.borrow().cwd.clone();
-                self.backend.detect_git_info(cwd);
+                self.backend.detect_git_info(cwd.clone());
+                self.backend.load_git_stashes(cwd);
             }
             PaletteAction::OpenAgentTab => {
                 self.preview_pane.show_agent_tab();
@@ -240,6 +248,11 @@ impl MainWindow {
             }
             PaletteAction::OpenTerminalTab => {
                 self.preview_pane.show_terminal_tab();
+                self.preview_toggle_btn.set_visible(true);
+                self.right_split.set_show_sidebar(true);
+            }
+            PaletteAction::OpenWebPreview => {
+                self.preview_pane.open_web_preview_url("http://localhost:3000");
                 self.preview_toggle_btn.set_visible(true);
                 self.right_split.set_show_sidebar(true);
             }

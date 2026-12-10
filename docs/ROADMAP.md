@@ -10,9 +10,9 @@
 |---|---|---|
 | **Правая рабочая область** | Текущий `adw::OverlaySplitView` + **Tab Bar (вкладки)** + сохранение позиций `gtk::Paned` | Не ломает уже работающий модульный стек в `preview_pane.rs`, даёт нужную многовкладочность без тяжелой миграции на `libpanel` |
 | **Встроенный терминал** | Нативный **`vte4`** (`vte-2.91-gtk4`) | Системная библиотека **`vte-2.91-gtk4 0.84.1` уже установлена** на машине — подключается сразу в Phase 1 |
-| **Универсальный Preview** | Изолированный **`webkit6`** (`webkitgtk-6.0`) под Cargo feature `preview-webkit` | Используется **только** во вкладке `Просмотр` (HTML, localhost dev-server, Mermaid/LaTeX); **лента чата остаётся 100% нативной на GTK4 без WebView**. На Fedora доустанавливается через `sudo dnf install webkitgtk6.0-devel` |
+| **Универсальный Preview** | Изолированный **`webkit6`** (`webkitgtk-6.0`) под Cargo feature `preview-webkit` | Используется **только** во вкладке `Просмотр` (HTML, localhost dev-server, Mermaid/LaTeX); **лента чата остаётся 100% нативной на GTK4 без WebView**. На Fedora подключён `webkitgtk-6.0 2.54.3` (`webkit6 0.6.1`, feature включён по умолчанию) |
 | **Система иконок** | Гибрид **GNOME Adwaita symbolic + курируемый Tabler Icons** (`agy-*-symbolic.svg`, MIT) + официальная иконка Google Antigravity | Базовый UI остаётся нативным для GNOME, 12 SVG из Tabler (`stroke-width="2.25"`) и официальные full-color/symbolic иконки Antigravity встроены в бинарник через `gio::Resource` (`add_resource_path`) |
-| **Проверка текущего окружения (Fedora 45)** | Установлены: `gtk4 4.24.2`, `libadwaita-1 1.10.0`, `gtksourceview-5 5.22.0`, `vte-2.91-gtk4 0.84.1` | Опциональные пакеты для Phase 2 / Phase 5: `webkitgtk6.0-devel`, `poppler-glib-devel`, `libsecret-devel` |
+| **Проверка текущего окружения (Fedora 45)** | Установлены: `gtk4 4.24.2`, `libadwaita-1 1.10.0`, `gtksourceview-5 5.22.0`, `vte-2.91-gtk4 0.84.1`, `webkitgtk-6.0 2.54.3`, `pdftoppm`/`pdfinfo` | Опциональные пакеты для Phase 5: `libsecret-devel` |
 
 ---
 
@@ -34,7 +34,7 @@ flowchart LR
 |---|---|---|---|
 | **Phase 0** | `v0.1.1` ✅ | Чистый фундамент, Git-история, модульная структура кода, закрыты накопленные баги и утечка черновиков | Нет (собственный ротируемый `tracing::Subscriber`, `glib-compile-resources`) |
 | **Phase 1** | `v0.2.0` ✅ | **Рабочая среда в правой панели:** дерево файлов проекта, настоящий `vte4` PTY-терминал с вкладками, Tab Bar и редактируемый код | Нет (`vte-2.91-gtk4 0.84.1` уже установлен; crate `vte4 0.10`) |
-| **Phase 2** | `v0.3` | **Универсальный превьюер и Code Review:** `WebKitGTK6` для HTML/localhost/Mermaid/LaTeX, SVG zoom/XML, Side-by-Side Diff + inline-комментарии агенту + Commit/Push | `webkitgtk6.0-devel` (crate `webkit6` за feature-флагом) |
+| **Phase 2** | `v0.3.0` ✅ | **Универсальный превьюер и Code Review:** `WebKitGTK6` для HTML/localhost/Mermaid/LaTeX, SVG zoom/XML, CSV/JSON/YAML/PDF/Video, Dev-серверы, Side-by-Side Diff + inline-комментарии + Hunk-операции + Commit/Sync/Log/PR | `webkitgtk6.0-devel` (crate `webkit6 0.6.1` за feature `preview-webkit`, собирается и без неё) |
 | **Phase 3** | `v0.4` | **Агентный чат уровня 2026:** Prompt Queue/Steering, Checkpoints & Rewind, `Ctrl+F`, Edit/Retry/Fork с хода, медиа от модели, Context Inspector | Нет |
 | **Phase 4** | `v0.5` | **Mission Control и экосистема:** Inbox по всем проектам, иерархия Worktrees/Forks/Subagents, MCP Hub 2.0, Rules/Hooks/Scheduler | Нет |
 | **Phase 5** | `v1.0` | **Production Linux Desktop:** мульти-окна, фон в трее, GNOME Keyring, ACP Diagnostics Console, Onboarding, i18n, RPM/Flatpak | Опционально `libsecret-devel`, `poppler-glib-devel` |
@@ -99,40 +99,32 @@ flowchart LR
 
 ---
 
-## Phase 2 (`v0.3`) — Универсальный Preview (`WebKitGTK6`) и Git Review 2.0
+## Phase 2 (`v0.3.0`) — Универсальный Preview (`WebKitGTK6`) и Git Review 2.0 ✅
 
-**Зачем третьей:** закрывает вторую половину «рабочей среды» — визуальную проверку артефактов/веб-страниц любых форматов и полноценный цикл ревью кода от агента.
-
-### Предварительный шаг на Fedora
-```bash
-sudo dnf install webkitgtk6.0-devel
-# Опционально для PDF-превью:
-sudo dnf install poppler-glib-devel
-```
+**Статус:** полностью выполнено (130/130 тестов зелёные, 0 предупреждений компилятора как с `preview-webkit`, так и с `--no-default-features`).
 
 ### Задачи
-1. **Изолированный `WebKitGTK6` Preview (Cargo feature `preview-webkit`, включён по умолчанию при наличии `webkitgtk-6.0`)**
-   - Просмотр локальных `.html` артефактов и **Live App Preview** (`http://localhost:<port>`) с панелью: адресная строка, Назад/Вперёд, Reload, переключатель viewport (Desktop / Tablet / Mobile), кнопка открытия DevTools / панели `console.log`/`error`.
-   - Песочница безопасности: изолированный `NetworkSession` (ephemeral), запрет утечек к файловой системе вне разрешённого контекста; **лента чата остаётся строго без WebView**.
-   - **Visual Feedback Loop**:
-     - «Скриншот превью → прикрепить в чат» (захват снапшота WebView в PNG);
-     - «Отправить console errors → в чат».
-   - **Рендер диаграмм Mermaid и формул LaTeX/KaTeX**: клик по блоку `mermaid` или `$$...$$` в чате (или `.mmd` файла) открывает чистый визуальный рендер в `Просмотр` с кнопкой экспорта в SVG/PNG.
-2. **Универсальный просмотр остальных форматов**
-   - **SVG**: Zoom/Pan, переключатель фона (шахматка / светлый / тёмный), переключатель **Visual ↔ XML Source/Edit**.
-   - **Изображения** (`png`/`jpg`/`webp`/`gif`): Zoom (`+`/`-`/`1:1`/`Fit`), Pan, панель метаданных (разрешение, размер).
-   - **Структурированные форматы**: табличный вид для `.csv`/`.tsv`, сворачиваемое дерево для `.json`/`.yaml`, опционально `.pdf` (`poppler`) и видео-записи (`gtk::Video`).
-   - **Версии артефактов**: история версий изменённого артефакта в сессии (`v1` / `v2` / `v3`) и кнопка «Сохранить как…».
-   - **Менеджер фоновых Dev-серверов** (вкладка/блок в Терминале): список запущенных портов/процессов, быстрая кнопка «Открыть в Web Preview».
-3. **Git Review 2.0 (уровень Claude Code Desktop / Codex)**
-   - **Side-by-Side Diff** (переключатель `Unified ↔ Split` с синхронизированным скроллом).
-   - **Inline-комментирование строк в Diff**: клик по строке → ввод замечания → накопительный список комментариев → кнопка **«Отправить N замечаний агенту»** (формирует структурированный контекст с файлами, строками и фрагментами диффа).
-   - **Hunk-level операции**: Stage / Unstage / Revert отдельного хунка, а не только всего файла.
-   - Переключатель скоупа: **«Правки этой сессии»** vs **«Весь `git status`»**.
-   - **Commit & Sync UI**: поле commit message + кнопка «Сгенерировать сообщение агентом», Commit / Amend, Push / Pull / Fetch, Stash.
-   - **Git Log & Branch Review**: просмотр истории коммитов, diff ветки против базовой (`main`) + кнопка «Отправить ветку на ревью агенту», опционально создание PR через `gh`/`glab`.
+1. **Изолированный `WebKitGTK6` Preview (Cargo feature `preview-webkit`, включён по умолчанию)** ✅
+   - Реализован в `ui/preview_pane/viewer/{web_preview,diagrams}.rs` с нативными fallback-экранами для `--no-default-features`.
+   - Локальные `.html` (с переключателем **Просмотр ↔ Код** и живым редактированием) и **Live App Preview** (`http://localhost:<port>`, команда `/preview`, пункт Command Palette): адресная строка, Назад/Вперёд/Reload, переключатель viewport (**Desktop / Tablet 768 / Mobile 390**), DevTools Inspector и выдвижная консоль `console.log`/`warn`/`error` с бейджем ошибок.
+   - Песочница безопасности: изолированный `NetworkSession::new_ephemeral()`, запрет `allow_universal_access_from_file_urls`, строгий `decide-policy` с проверкой `file://` внутри разрешённой папки; **лента чата остаётся 100% нативной без WebView**.
+   - **Visual Feedback Loop**: «Скриншот превью → в чат» (`web_view.snapshot` → PNG) и «Ошибки консоли → в чат».
+   - **Mermaid и LaTeX/KaTeX**: клик по блоку `mermaid` или `$$...$$` в чате (и открытие `.mmd`/`.mermaid` файлов) открывает визуальный рендер с Adwaita Light/Dark темой, оффлайн-фоллбэком, переключателем в исходник и экспортом в SVG/PNG.
+2. **Универсальный просмотр остальных форматов и Dev-серверы** ✅
+   - **SVG** (`viewer/media.rs`): Zoom/Pan (`+`/`-`/`1:1`/`Fit`, `Ctrl+Scroll`), фон (шахматка / светлый / тёмный), переключатель **Визуально ↔ XML** с живым редактированием и перерендером.
+   - **Изображения** (`png`/`jpg`/`webp`/`gif`/`bmp`/`ico`/`avif`): Zoom/Pan, фон, панель метаданных (разрешение, соотношение сторон, размер, формат).
+   - **Структурированные форматы и медиа** (`viewer/structured.rs`, `viewer/media.rs`): сортируемая/фильтруемая таблица `.csv`/`.tsv` (**Таблица ↔ Код**), сворачиваемое дерево `.json`/`.yaml` (**Дерево ↔ Код**, копирование JSONPath/значения), `.pdf` (постраничный рендер на `pdfinfo`/`pdftoppm` вне UI-потока) и видео (`gtk::Video`).
+   - **Версии артефактов и Save As** (`viewer/versions.rs`): история версий в сессии (`v1` / `v2` / `v3`, до 20 снимков) и кнопка «Сохранить как…» на каждой вкладке.
+   - **Менеджер фоновых Dev-серверов** (`terminal/dev_servers.rs`): вкладка «Серверы» в терминале со сканером `/proc/net/tcp{,6}` + `ss` fallback, подсветкой серверов текущего проекта, «Открыть в Web Preview», «Браузер», «Копировать URL» и безопасной остановкой (`SIGTERM`).
+3. **Git Review 2.0** ✅
+   - **Side-by-Side Diff** (`viewer/diff_view.rs`): переключатель `Unified ↔ Split` с синхронизированным вертикальным скроллом и фильтром строк.
+   - **Inline-комментирование строк в Diff**: клик `+` по строке → встроенная карточка комментария → накопительный баннер → кнопка **«Отправить N замечаний агенту»** с форматированным контекстом файлов, строк и сниппетов.
+   - **Hunk-level операции**: Stage / Unstage / Revert отдельного хунка через `git apply --cached / -R` с мгновенным обновлением diff.
+   - Переключатель скоупа в `git_panel/`: **«Весь `git status`»** vs **«Правки сессии (N)»**.
+   - **Commit & Sync UI**: Commit / Amend, «✨ Агентом» (прикрепляет diff + промпт), Fetch / Pull / Push и Stash-поповер (Push / Pop / Apply / Drop).
+   - **Git Log & Branch Review**: вкладка «История» с логом коммитов (клик открывает diff коммита), выбором базовой ветки, «Diff ветки», «Ревью агентом» и «Создать PR» (`gh`/`glab`).
 
-**DoD Phase 2:** агент может собрать веб-страницу/SVG/диаграмму или отрефакторить 10 файлов, а пользователь прямо в `agy-adwaita` визуально проверяет результат, оставляет построчные комментарии в Side-by-Side Diff, доводит правки до идеала и коммитит/пушит ветку.
+**DoD Phase 2:** ✅ выполнено — 130/130 тестов и сборка с 0 предупреждений (включая `--no-default-features`); агент может собрать веб-страницу/SVG/диаграмму или отрефакторить 10 файлов, а пользователь прямо в `agy-adwaita` визуально проверяет результат, оставляет построчные комментарии в Side-by-Side Diff, доводит правки и коммитит/пушит ветку или создаёт PR.
 
 ---
 

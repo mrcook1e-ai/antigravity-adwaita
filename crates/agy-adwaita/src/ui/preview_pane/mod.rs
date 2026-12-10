@@ -81,10 +81,12 @@ pub enum PreviewEvent {
         prompt: String,
     },
     AttachGitDiff,
+    #[cfg_attr(not(feature = "preview-webkit"), allow(dead_code))]
     AttachScreenshot {
         name: String,
         png_bytes: Vec<u8>,
     },
+    #[cfg_attr(not(feature = "preview-webkit"), allow(dead_code))]
     AttachWebConsoleErrors {
         url: String,
         errors: String,
@@ -158,6 +160,9 @@ pub struct PreviewPane {
     pub(super) objects_empty: gtk::Box,
     pub(in crate::ui::preview_pane) git_panel: git_panel::GitPanel,
     pub(in crate::ui::preview_pane) review_comments: Rc<RefCell<Vec<GitReviewComment>>>,
+    pub(in crate::ui::preview_pane) artifact_versions:
+        Rc<RefCell<viewer::versions::ArtifactVersionHistory>>,
+    pub(in crate::ui::preview_pane) workspace_cwd: Rc<RefCell<PathBuf>>,
     pub(super) agent_empty: gtk::Box,
     pub(super) agent_todo_section: gtk::Box,
     pub(super) agent_todo_hdr: gtk::Label,
@@ -241,6 +246,10 @@ impl PreviewPane {
             objects_empty: objects_widgets.empty.clone(),
             git_panel,
             review_comments,
+            artifact_versions: Rc::new(RefCell::new(
+                viewer::versions::ArtifactVersionHistory::new(),
+            )),
+            workspace_cwd: Rc::new(RefCell::new(PathBuf::new())),
             agent_empty: agent_widgets.empty.clone(),
             agent_todo_section: agent_widgets.todo_section.clone(),
             agent_todo_hdr: agent_widgets.todo_hdr.clone(),
@@ -291,6 +300,7 @@ impl PreviewPane {
     }
 
     pub fn set_workspace(&self, cwd: &Path, additional_dirs: &[String]) {
+        *self.workspace_cwd.borrow_mut() = cwd.to_path_buf();
         self.terminal_panel.set_cwd(cwd);
         self.files_panel.set_workspace(cwd, additional_dirs);
     }
@@ -324,45 +334,32 @@ impl PreviewPane {
         self.set_module_badge(RightModuleId::Git, badge);
     }
 
-    #[allow(dead_code)]
     pub fn set_session_edited_paths(&self, paths: &[String]) {
         self.git_panel.set_session_edited_paths(paths);
     }
 
-    #[allow(dead_code)]
     pub fn set_git_log(&self, commits: &[GitCommitEntry]) {
         self.git_panel.set_git_log(commits);
     }
 
-    #[allow(dead_code)]
     pub fn set_git_stashes(&self, stashes: &[GitStashEntry]) {
         self.git_panel.set_git_stashes(stashes);
     }
 
-    #[allow(dead_code)]
-    pub fn set_commit_message_draft(&self, msg: &str) {
-        self.git_panel.set_commit_message_draft(msg);
-    }
-
-    #[allow(dead_code)]
     pub fn sync_review_comments(&self) {
         self.git_panel.sync_review_comments();
     }
 
-    #[allow(dead_code)]
     pub fn open_web_preview_url(&self, url: &str) {
-        let trimmed = url.trim();
-        let normalized = if trimmed.contains("://") {
-            trimmed.to_string()
-        } else {
-            format!("http://{trimmed}")
-        };
+        let normalized = viewer::web_preview::normalize_preview_url(url)
+            .unwrap_or_else(|| "http://localhost:3000".to_string());
         let title = normalized
             .strip_prefix("http://")
             .or_else(|| normalized.strip_prefix("https://"))
             .unwrap_or(&normalized)
             .split('/')
             .next()
+            .filter(|s| !s.is_empty())
             .unwrap_or("Web Preview")
             .to_string();
         let item = PreviewItem {

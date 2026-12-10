@@ -5,13 +5,12 @@ use std::rc::Rc;
 use gtk4 as gtk;
 use gtk::gdk;
 use gtk::prelude::*;
-use similar::TextDiff;
 
-use crate::state::{PreviewObjectKind, compact_path};
+use crate::state::PreviewObjectKind;
 use crate::ui::code_block::build_source_view;
 use crate::ui::markdown::{MarkdownCallbacks, MarkdownView};
 
-use super::super::{PreviewEvent, PreviewEventHandler, build_empty_placeholder, emit_preview_event};
+use super::super::{PreviewEvent, PreviewEventHandler, emit_preview_event};
 use super::search::SearchBarHandle;
 
 pub(super) const MAX_PREVIEW_FILE_BYTES: u64 = 512 * 1024;
@@ -94,35 +93,6 @@ pub(super) fn append_readonly_source_view(
     search
 }
 
-pub(super) fn append_image_view(container: &gtk::Box, path: &Path) {
-    if !path.is_file() {
-        let empty = build_empty_placeholder(
-            "image-missing-symbolic",
-            "Файл не найден",
-            &compact_path(path),
-        );
-        container.append(&empty);
-        return;
-    }
-    let pic = gtk::Picture::for_filename(path);
-    pic.set_can_shrink(true);
-    pic.set_content_fit(gtk::ContentFit::Contain);
-    pic.set_vexpand(true);
-    pic.set_hexpand(true);
-
-    let wrap = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .margin_top(12)
-        .margin_bottom(12)
-        .margin_start(12)
-        .margin_end(12)
-        .vexpand(true)
-        .hexpand(true)
-        .build();
-    wrap.append(&pic);
-    container.append(&wrap);
-}
-
 pub(super) fn append_command_output_view(
     container: &gtk::Box,
     command: &str,
@@ -178,62 +148,6 @@ pub(super) fn append_command_output_view(
         .build();
     col.append(&scroller);
     container.append(&col);
-}
-
-pub(super) fn build_full_diff_view(
-    old_text: &str,
-    new_text: &str,
-    added: usize,
-    removed: usize,
-) -> (gtk::Box, SearchBarHandle) {
-    let outer = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .vexpand(true)
-        .hexpand(true)
-        .build();
-
-    let stats_bar = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(8)
-        .margin_top(6)
-        .margin_start(12)
-        .margin_end(12)
-        .build();
-    if added > 0 {
-        stats_bar.append(
-            &gtk::Label::builder()
-                .label(format!("+{added} добавлено"))
-                .css_classes(["diff-stat-add"])
-                .build(),
-        );
-    }
-    if removed > 0 {
-        stats_bar.append(
-            &gtk::Label::builder()
-                .label(format!("-{removed} удалено"))
-                .css_classes(["diff-stat-del"])
-                .build(),
-        );
-    }
-    outer.append(&stats_bar);
-
-    let unified = TextDiff::from_lines(old_text, new_text)
-        .unified_diff()
-        .context_radius(3)
-        .to_string();
-    let (view, buf) = build_source_view("diff", &unified, true);
-    let search = SearchBarHandle::new(view.clone(), buf);
-    let scroller = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .vexpand(true)
-        .hexpand(true)
-        .child(&view)
-        .build();
-
-    outer.append(&scroller);
-    (outer, search)
 }
 
 pub(super) fn render_markdown_into_pad(

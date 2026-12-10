@@ -198,17 +198,30 @@ impl MainWindow {
                 if let Some(err) = error {
                     self.show_toast(&format!("Ошибка git diff: {err}"));
                 } else if let Some(diff) = diff_text {
+                    let is_commit = rel_path.starts_with("commit:");
                     let item = PreviewItem {
                         id: format!("gitdiff:{rel_path}"),
-                        title: folder_display_name(std::path::Path::new(&rel_path)),
-                        subtitle: Some(format!("git diff · {rel_path}")),
-                        icon_name: "document-edit-symbolic",
-                        badge: Some("diff".to_string()),
+                        title: if is_commit {
+                            rel_path.clone()
+                        } else {
+                            folder_display_name(std::path::Path::new(&rel_path))
+                        },
+                        subtitle: Some(if is_commit {
+                            format!("git show · {rel_path}")
+                        } else {
+                            format!("git diff · {rel_path}")
+                        }),
+                        icon_name: if is_commit {
+                            "agy-git-branch-symbolic"
+                        } else {
+                            "document-edit-symbolic"
+                        },
+                        badge: Some(if is_commit { "commit" } else { "diff" }.to_string()),
                         kind: PreviewObjectKind::RawDiff {
                             path: full_path,
-                            rel_path: Some(rel_path),
+                            rel_path: (!is_commit).then_some(rel_path),
                             diff_text: diff,
-                            allow_hunk_ops: true,
+                            allow_hunk_ops: !is_commit,
                         },
                     };
                     self.open_preview_item(item);
@@ -269,7 +282,10 @@ impl MainWindow {
                                 command: format!("git diff {base_branch}...{current_branch}"),
                                 output: diff,
                             });
-                        self.composer.focus_input();
+                        self.composer.insert_prompt_text(
+                            "Проведи code review изменений этой ветки: отметь потенциальные баги, крайние случаи и предложения по улучшению.",
+                            true,
+                        );
                         self.show_toast(&format!(
                             "Diff ветки {current_branch} к {base_branch} прикреплён для ревью"
                         ));

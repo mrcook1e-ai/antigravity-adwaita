@@ -42,7 +42,8 @@ impl MainWindow {
                 self.preview_toggle_btn.set_visible(true);
                 self.right_split.set_show_sidebar(true);
                 let cwd = self.state.borrow().cwd.clone();
-                self.backend.detect_git_info(cwd);
+                self.backend.detect_git_info(cwd.clone());
+                self.backend.load_git_stashes(cwd);
             }
         }
     }
@@ -57,7 +58,8 @@ impl MainWindow {
             PreviewEvent::OpenUri(uri) => self.handle_uri_activation(&uri, None),
             PreviewEvent::RefreshGit => {
                 let cwd = self.state.borrow().cwd.clone();
-                self.backend.detect_git_info(cwd);
+                self.backend.detect_git_info(cwd.clone());
+                self.backend.load_git_stashes(cwd);
             }
             PreviewEvent::OpenGitChange {
                 rel_path,
@@ -93,6 +95,10 @@ impl MainWindow {
                 let label = format!("git-diff ({})", folder_display_name(&cwd));
                 self.composer
                     .add_attachment(ComposerAttachment::GitDiff { cwd, label });
+                self.composer.insert_prompt_text(
+                    "Напиши лаконичный commit message в стиле Conventional Commits для этих изменений.",
+                    true,
+                );
                 self.show_toast("git diff прикреплён для генерации commit message");
             }
             PreviewEvent::GitSync(action) => {
@@ -125,12 +131,8 @@ impl MainWindow {
                 self.backend.create_pull_request(cwd, base_branch);
             }
             PreviewEvent::SendReviewComments { prompt } => {
-                self.composer.add_attachment(ComposerAttachment::ShellOutput {
-                    command: "Code Review Comments".to_string(),
-                    output: prompt,
-                });
-                self.composer.focus_input();
-                self.show_toast("Комментарии ревью добавлены в чат");
+                self.composer.insert_prompt_text(&prompt, false);
+                self.show_toast("Комментарии ревью добавлены в запрос");
             }
             PreviewEvent::AttachScreenshot { name, png_bytes } => {
                 self.composer.add_attachment(ComposerAttachment::Image {
@@ -147,7 +149,10 @@ impl MainWindow {
                     command: format!("Web Console ({url})"),
                     output: errors,
                 });
-                self.composer.focus_input();
+                self.composer.insert_prompt_text(
+                    "Помоги разобрать и исправить ошибки из консоли браузера.",
+                    true,
+                );
                 self.show_toast("Ошибки консоли прикреплены к сообщению");
             }
             PreviewEvent::OpenWebPreviewUrl(url) => {

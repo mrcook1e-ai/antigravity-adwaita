@@ -22,6 +22,7 @@ pub enum PaletteAction {
     OpenGit,
     OpenAgentTab,
     OpenTerminalTab,
+    OpenWebPreview,
     OpenPreferences,
     OpenStats,
     ReconnectAcp,
