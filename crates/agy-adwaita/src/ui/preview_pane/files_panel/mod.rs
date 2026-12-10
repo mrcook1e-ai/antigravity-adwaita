@@ -20,6 +20,7 @@ use super::file_tree::{
     GitStatusIndex, WorkspaceRoot, filter_workspace_files, read_directory_entries,
     resolve_workspace_roots,
 };
+use super::{PreviewEvent, PreviewEventHandler, emit_preview_event};
 use self::node::{FileNodeData, FileTreeNode};
 use self::widgets::{build_header_widgets, build_panel_views};
 
@@ -50,15 +51,11 @@ pub(super) struct FilesPanel {
     pending_structural_refresh: Rc<Cell<bool>>,
     pending_git_refresh: Rc<Cell<bool>>,
     pub(super) active_popover: Rc<RefCell<Option<gtk::Popover>>>,
-    pub(super) on_toast: Rc<dyn Fn(&str)>,
-    pub(super) on_open_external: Rc<dyn Fn(PathBuf)>,
-    on_open_workspace_file: Rc<RefCell<Option<Box<dyn Fn(PathBuf)>>>>,
-    on_mention_path: Rc<RefCell<Option<Box<dyn Fn(PathBuf)>>>>,
-    on_fs_changed: Rc<RefCell<Option<Box<dyn Fn(bool)>>>>,
+    event_handler: PreviewEventHandler,
 }
 
 impl FilesPanel {
-    pub fn new(on_toast: Rc<dyn Fn(&str)>, on_open_external: Rc<dyn Fn(PathBuf)>) -> Self {
+    pub fn new(event_handler: PreviewEventHandler) -> Self {
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(0)
@@ -81,11 +78,6 @@ impl FilesPanel {
         let pending_structural_refresh = Rc::new(Cell::new(false));
         let pending_git_refresh = Rc::new(Cell::new(false));
         let active_popover: Rc<RefCell<Option<gtk::Popover>>> = Rc::new(RefCell::new(None));
-        let on_open_workspace_file: Rc<RefCell<Option<Box<dyn Fn(PathBuf)>>>> =
-            Rc::new(RefCell::new(None));
-        let on_mention_path: Rc<RefCell<Option<Box<dyn Fn(PathBuf)>>>> =
-            Rc::new(RefCell::new(None));
-        let on_fs_changed: Rc<RefCell<Option<Box<dyn Fn(bool)>>>> = Rc::new(RefCell::new(None));
 
         let views = build_panel_views(&git_index, &show_hidden);
 
@@ -114,27 +106,11 @@ impl FilesPanel {
             pending_structural_refresh,
             pending_git_refresh,
             active_popover,
-            on_toast,
-            on_open_external,
-            on_open_workspace_file,
-            on_mention_path,
-            on_fs_changed,
+            event_handler,
         };
 
         panel.wire_controls(&hdr, &views);
         panel
-    }
-
-    pub fn connect_open_workspace_file<F: Fn(PathBuf) + 'static>(&self, cb: F) {
-        *self.on_open_workspace_file.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_mention_path<F: Fn(PathBuf) + 'static>(&self, cb: F) {
-        *self.on_mention_path.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_fs_changed<F: Fn(bool) + 'static>(&self, cb: F) {
-        *self.on_fs_changed.borrow_mut() = Some(Box::new(cb));
     }
 
     pub fn focus_filter(&self) {
@@ -488,24 +464,29 @@ impl FilesPanel {
     }
 
     // -----------------------------------------------------------------------
-    // Callback dispatch helpers
+    // Event dispatch helpers
     // -----------------------------------------------------------------------
 
+    pub(super) fn emit_toast(&self, msg: &str) {
+        emit_preview_event(&self.event_handler, PreviewEvent::Toast(msg.to_string()));
+    }
+
+    pub(super) fn emit_open_external(&self, path: PathBuf) {
+        emit_preview_event(&self.event_handler, PreviewEvent::OpenExternalFile(path));
+    }
+
     pub(super) fn emit_open_file(&self, path: PathBuf) {
-        if let Some(cb) = self.on_open_workspace_file.borrow().as_ref() {
-            cb(path);
-        }
+        emit_preview_event(&self.event_handler, PreviewEvent::OpenWorkspaceFile(path));
     }
 
     pub(super) fn emit_mention_path(&self, path: PathBuf) {
-        if let Some(cb) = self.on_mention_path.borrow().as_ref() {
-            cb(path);
-        }
+        emit_preview_event(&self.event_handler, PreviewEvent::MentionPath(path));
     }
 
     pub(super) fn emit_fs_changed(&self, structural: bool) {
-        if let Some(cb) = self.on_fs_changed.borrow().as_ref() {
-            cb(structural);
-        }
+        emit_preview_event(
+            &self.event_handler,
+            PreviewEvent::WorkspaceFsChanged { structural },
+        );
     }
 }

@@ -24,6 +24,35 @@ use self::autocomplete::{AutocompleteItem, AutocompleteTrigger, build_autocomple
 use self::controls::build_action_row;
 use self::git_footer::build_git_footer;
 
+/// Typed events emitted by [`Composer`].
+#[derive(Debug, Clone)]
+pub enum ComposerEvent {
+    Send(ComposerSubmission),
+    Toast(String),
+    Cancel,
+    ConfigChanged(String, Value),
+    ModeChanged(String),
+    BranchChanged(String),
+    CreateBranch(String),
+    SelectWorktree(PathBuf),
+    CreateWorktree(String),
+    OpenGitPanel,
+}
+
+pub(in crate::ui::composer) type ComposerEventHandler =
+    Rc<RefCell<Option<Rc<dyn Fn(ComposerEvent)>>>>;
+
+pub(in crate::ui::composer) fn emit_composer_event(
+    handler: &ComposerEventHandler,
+    ev: ComposerEvent,
+) {
+    // Clone the Rc and drop the RefCell borrow before invoking so handlers remain re-entrant.
+    let cb = handler.borrow().clone();
+    if let Some(cb) = cb {
+        cb(ev);
+    }
+}
+
 /// Clean flat Antigravity App-style Smart Composer:
 /// - `+` action menu (`@` mentions, `/` commands, `!` shell mode, attach files/images/Git diff)
 /// - Live fuzzy popovers for `@file`/`@rule`/`@skill` and `/` slash commands
@@ -65,16 +94,7 @@ pub struct Composer {
     suppress_dropdowns: Rc<Cell<bool>>,
     suppress_text_signals: Rc<Cell<bool>>,
     send_key: Rc<Cell<SendKeyPref>>,
-    on_send: Rc<RefCell<Option<Box<dyn Fn(ComposerSubmission)>>>>,
-    on_cancel: Rc<RefCell<Option<Box<dyn Fn()>>>>,
-    on_config_changed: Rc<RefCell<Option<Box<dyn Fn(String, Value)>>>>,
-    on_mode_changed: Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-    on_branch_changed: Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-    on_create_branch: Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-    on_select_worktree: Rc<RefCell<Option<Box<dyn Fn(PathBuf)>>>>,
-    on_create_worktree: Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-    on_open_git_panel: Rc<RefCell<Option<Box<dyn Fn()>>>>,
-    on_toast: Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
+    pub(in crate::ui::composer) event_handler: ComposerEventHandler,
 }
 
 impl Composer {
@@ -211,16 +231,7 @@ impl Composer {
             suppress_dropdowns: Rc::new(Cell::new(false)),
             suppress_text_signals: Rc::new(Cell::new(false)),
             send_key: Rc::new(Cell::new(SendKeyPref::Enter)),
-            on_send: Rc::new(RefCell::new(None)),
-            on_cancel: Rc::new(RefCell::new(None)),
-            on_config_changed: Rc::new(RefCell::new(None)),
-            on_mode_changed: Rc::new(RefCell::new(None)),
-            on_branch_changed: Rc::new(RefCell::new(None)),
-            on_create_branch: Rc::new(RefCell::new(None)),
-            on_select_worktree: Rc::new(RefCell::new(None)),
-            on_create_worktree: Rc::new(RefCell::new(None)),
-            on_open_git_panel: Rc::new(RefCell::new(None)),
-            on_toast: Rc::new(RefCell::new(None)),
+            event_handler: Rc::new(RefCell::new(None)),
         };
 
         composer.populate_plus_menu(&action_widgets.plus_pop_box, &action_widgets.plus_popover);
@@ -295,9 +306,7 @@ impl Composer {
     }
 
     pub(super) fn emit_toast(&self, msg: &str) {
-        if let Some(cb) = self.on_toast.borrow().as_ref() {
-            cb(msg.to_string());
-        }
+        self.emit(ComposerEvent::Toast(msg.to_string()));
     }
 
     pub fn widget(&self) -> &adw::Clamp {
@@ -359,44 +368,12 @@ impl Composer {
         self.is_streaming.get()
     }
 
-    pub fn connect_send<F: Fn(ComposerSubmission) + 'static>(&self, cb: F) {
-        *self.on_send.borrow_mut() = Some(Box::new(cb));
+    pub fn connect_event<F: Fn(ComposerEvent) + 'static>(&self, cb: F) {
+        *self.event_handler.borrow_mut() = Some(Rc::new(cb));
     }
 
-    pub fn connect_toast<F: Fn(String) + 'static>(&self, cb: F) {
-        *self.on_toast.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_cancel<F: Fn() + 'static>(&self, cb: F) {
-        *self.on_cancel.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_config_changed<F: Fn(String, Value) + 'static>(&self, cb: F) {
-        *self.on_config_changed.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_mode_changed<F: Fn(String) + 'static>(&self, cb: F) {
-        *self.on_mode_changed.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_branch_changed<F: Fn(String) + 'static>(&self, cb: F) {
-        *self.on_branch_changed.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_create_branch<F: Fn(String) + 'static>(&self, cb: F) {
-        *self.on_create_branch.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_select_worktree<F: Fn(PathBuf) + 'static>(&self, cb: F) {
-        *self.on_select_worktree.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_create_worktree<F: Fn(String) + 'static>(&self, cb: F) {
-        *self.on_create_worktree.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_open_git_panel<F: Fn() + 'static>(&self, cb: F) {
-        *self.on_open_git_panel.borrow_mut() = Some(Box::new(cb));
+    pub(super) fn emit(&self, ev: ComposerEvent) {
+        emit_composer_event(&self.event_handler, ev);
     }
 
     fn wire_signals(&self) {
@@ -481,9 +458,7 @@ impl Composer {
         let this = self.clone();
         self.action_btn.connect_clicked(move |_| {
             if this.is_streaming.get() {
-                if let Some(cb) = this.on_cancel.borrow().as_ref() {
-                    cb();
-                }
+                this.emit(ComposerEvent::Cancel);
             } else if !this.is_busy_creating.get() {
                 this.trigger_send();
             }
@@ -537,12 +512,48 @@ impl Composer {
         }
         self.refresh_button_state();
 
-        if let Some(cb) = self.on_send.borrow().as_ref() {
-            cb(ComposerSubmission {
-                text,
-                attachments,
-                is_shell_command: effective_shell,
-            });
-        }
+        self.emit(ComposerEvent::Send(ComposerSubmission {
+            text,
+            attachments,
+            is_shell_command: effective_shell,
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::{ComposerEvent, ComposerEventHandler, emit_composer_event};
+
+    #[test]
+    fn composer_emit_is_reentrant_when_replacing_handler_and_reemitting() {
+        let handler: ComposerEventHandler = Rc::new(RefCell::new(None));
+        let events: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+
+        let h_inner = Rc::clone(&handler);
+        let events_inner = Rc::clone(&events);
+        *handler.borrow_mut() = Some(Rc::new(move |ev| match ev {
+            ComposerEvent::Toast(msg) => {
+                events_inner.borrow_mut().push(format!("toast:{msg}"));
+                let events_nested = Rc::clone(&events_inner);
+                *h_inner.borrow_mut() = Some(Rc::new(move |nested| {
+                    if let ComposerEvent::Cancel = nested {
+                        events_nested.borrow_mut().push("cancel".to_string());
+                    }
+                }));
+                emit_composer_event(&h_inner, ComposerEvent::Cancel);
+            }
+            ComposerEvent::Cancel => events_inner.borrow_mut().push("cancel-orig".to_string()),
+            _ => {}
+        }));
+
+        emit_composer_event(&handler, ComposerEvent::Toast("hello".to_string()));
+
+        assert_eq!(
+            *events.borrow(),
+            vec!["toast:hello".to_string(), "cancel".to_string()]
+        );
     }
 }

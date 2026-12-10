@@ -9,6 +9,8 @@ use libadwaita as adw;
 
 use crate::state::{SessionStatus, SessionSummaryItem, compact_path};
 
+use super::{SidebarEvent, SidebarEventHandler, emit_sidebar_event};
+
 pub(super) struct SessionRowWidgets {
     pub(super) row: gtk::ListBoxRow,
     pub(super) parent_list: gtk::ListBox,
@@ -30,19 +32,12 @@ pub(super) struct SessionRowWidgets {
     pub(super) has_time: Rc<Cell<bool>>,
 }
 
-pub(super) struct SessionRowCallbacks<'a> {
-    pub(super) on_close: &'a Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-    pub(super) on_pin: &'a Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-    pub(super) on_rename: &'a Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-    pub(super) on_fork: &'a Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-}
-
 pub(super) fn build_session_row(
     item: &SessionSummaryItem,
     target_list: gtk::ListBox,
     parent_project: Option<PathBuf>,
     prepend: bool,
-    callbacks: SessionRowCallbacks<'_>,
+    event_handler: &SidebarEventHandler,
 ) -> SessionRowWidgets {
     let row_class = if parent_project.is_some() {
         "sidebar-session-row"
@@ -116,11 +111,9 @@ pub(super) fn build_session_row(
         .css_classes(["flat", "circular", "sidebar-row-action-btn"])
         .build();
     let sid_for_close = item.session_id.clone();
-    let on_close_ref = Rc::clone(callbacks.on_close);
+    let eh_close = Rc::clone(event_handler);
     close_btn.connect_clicked(move |_| {
-        if let Some(cb) = on_close_ref.borrow().as_ref() {
-            cb(sid_for_close.clone());
-        }
+        emit_sidebar_event(&eh_close, SidebarEvent::CloseSession(sid_for_close.clone()));
     });
 
     let trailing_stack = gtk::Stack::builder()
@@ -191,21 +184,19 @@ pub(super) fn build_session_row(
     ctx_box.append(&fork_btn);
     ctx_box.append(&ctx_close_btn);
 
-    let wire_ctx_action = |btn: &gtk::Button, cb_slot: &Rc<RefCell<Option<Box<dyn Fn(String)>>>>| {
+    let wire_ctx_action = |btn: &gtk::Button, make_event: fn(String) -> SidebarEvent| {
         let sid = item.session_id.clone();
-        let cb_ref = Rc::clone(cb_slot);
+        let eh = Rc::clone(event_handler);
         let pop = ctx_popover.clone();
         btn.connect_clicked(move |_| {
             pop.popdown();
-            if let Some(cb) = cb_ref.borrow().as_ref() {
-                cb(sid.clone());
-            }
+            emit_sidebar_event(&eh, make_event(sid.clone()));
         });
     };
-    wire_ctx_action(&pin_btn, callbacks.on_pin);
-    wire_ctx_action(&rename_btn, callbacks.on_rename);
-    wire_ctx_action(&fork_btn, callbacks.on_fork);
-    wire_ctx_action(&ctx_close_btn, callbacks.on_close);
+    wire_ctx_action(&pin_btn, SidebarEvent::PinSession);
+    wire_ctx_action(&rename_btn, SidebarEvent::RenameSession);
+    wire_ctx_action(&fork_btn, SidebarEvent::ForkSession);
+    wire_ctx_action(&ctx_close_btn, SidebarEvent::CloseSession);
 
     let rclick = gtk::GestureClick::builder().button(3).build();
     let pop_r = ctx_popover.clone();

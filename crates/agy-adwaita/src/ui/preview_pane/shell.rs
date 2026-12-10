@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -9,7 +9,7 @@ use libadwaita as adw;
 
 use crate::state::{RightModuleId, RightPaneMode};
 
-use super::PreviewPane;
+use super::{PreviewEvent, PreviewEventHandler, PreviewPane, emit_preview_event};
 
 #[derive(Clone)]
 pub(super) struct ModulePanel {
@@ -41,10 +41,7 @@ pub(super) struct ShellWidgets {
     pub(super) badge_term: gtk::Label,
 }
 
-pub(super) fn build_shell_chrome<FClose>(on_close: FClose) -> ShellWidgets
-where
-    FClose: Fn() + 'static,
-{
+pub(super) fn build_shell_chrome(event_handler: &PreviewEventHandler) -> ShellWidgets {
     let header = adw::HeaderBar::builder()
         .show_start_title_buttons(false)
         .show_end_title_buttons(false)
@@ -147,7 +144,8 @@ where
         .focus_on_click(false)
         .css_classes(["flat", "circular"])
         .build();
-    close_btn.connect_clicked(move |_| on_close());
+    let eh_close = Rc::clone(event_handler);
+    close_btn.connect_clicked(move |_| emit_preview_event(&eh_close, PreviewEvent::Close));
 
     header.pack_end(&close_btn);
     header.pack_end(&modules_menu_btn);
@@ -347,12 +345,9 @@ pub(super) fn build_module_panel(
     }
 }
 
-pub(super) fn wire_resize_handle(
-    resize_handle: &gtk::Box,
-    on_resize_drag: &Rc<RefCell<Option<Box<dyn Fn(f64, bool)>>>>,
-) {
+pub(super) fn wire_resize_handle(resize_handle: &gtk::Box, event_handler: &PreviewEventHandler) {
     let drag = gtk::GestureDrag::new();
-    let cb_slot = Rc::clone(on_resize_drag);
+    let eh_end = Rc::clone(event_handler);
     let prev_root_x = Rc::new(Cell::new(None::<f64>));
     let handle_start = resize_handle.clone();
     let prev_start = Rc::clone(&prev_root_x);
@@ -365,7 +360,7 @@ pub(super) fn wire_resize_handle(
         });
         prev_start.set(x);
     });
-    let cb_upd = Rc::clone(&cb_slot);
+    let eh_upd = Rc::clone(event_handler);
     let handle_upd = resize_handle.clone();
     let prev_upd = Rc::clone(&prev_root_x);
     drag.connect_drag_update(move |g, dx, dy| {
@@ -381,9 +376,13 @@ pub(super) fn wire_resize_handle(
             let delta = cur_x - prev_x;
             if delta.abs() > 0.5 {
                 prev_upd.set(Some(cur_x));
-                if let Some(cb) = cb_upd.borrow().as_ref() {
-                    cb(delta, false);
-                }
+                emit_preview_event(
+                    &eh_upd,
+                    PreviewEvent::ResizeDrag {
+                        delta_x: delta,
+                        drag_end: false,
+                    },
+                );
             }
         } else {
             prev_upd.set(Some(cur_x));
@@ -392,9 +391,13 @@ pub(super) fn wire_resize_handle(
     let prev_end = Rc::clone(&prev_root_x);
     drag.connect_drag_end(move |_, _, _| {
         prev_end.set(None);
-        if let Some(cb) = cb_slot.borrow().as_ref() {
-            cb(0.0, true);
-        }
+        emit_preview_event(
+            &eh_end,
+            PreviewEvent::ResizeDrag {
+                delta_x: 0.0,
+                drag_end: true,
+            },
+        );
     });
     resize_handle.add_controller(drag);
 }
@@ -403,8 +406,15 @@ impl PreviewPane {
     pub(super) fn wire_shell_controls(&self, mode_btn: &gtk::Button) {
         // Wire top bar module buttons
         for id in RightModuleId::ALL {
+            let Some(btn) = self
+                .modules
+                .borrow()
+                .get(&id)
+                .map(|panel| panel.tab_btn.clone())
+            else {
+                continue;
+            };
             let p = self.clone();
-            let btn = self.modules.borrow().get(&id).unwrap().tab_btn.clone();
             btn.connect_toggled(move |b| {
                 if p.suppress_layout_events.get() {
                     return;
@@ -438,7 +448,9 @@ impl PreviewPane {
 
         // Wire per-module card header controls (Stacked mode: collapse, focus, menu up/down/hide)
         for id in RightModuleId::ALL {
-            let panel = self.modules.borrow().get(&id).unwrap().clone();
+            let Some(panel) = self.modules.borrow().get(&id).cloned() else {
+                continue;
+            };
             {
                 let p = self.clone();
                 panel.toggle_btn.connect_clicked(move |_| {

@@ -12,7 +12,7 @@ use crate::ui::code_block::build_source_view;
 use crate::ui::markdown::{MarkdownCallbacks, MarkdownView};
 
 use super::tabs::{OpenTabOutcome, format_tab_title};
-use super::{PreviewPane, TabPageSlot, build_empty_placeholder};
+use super::{PreviewEvent, PreviewPane, TabPageSlot, build_empty_placeholder, emit_preview_event};
 
 const MAX_PREVIEW_FILE_BYTES: u64 = 512 * 1024;
 
@@ -229,12 +229,15 @@ impl PreviewPane {
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "capsule-mini-btn"])
                 .build();
-            let toast_cb = Rc::clone(&self.on_toast);
+            let eh_toast = Rc::clone(&self.event_handler);
             copy_btn.connect_clicked(move |_| {
                 if let Some(display) = gdk::Display::default() {
                     display.clipboard().set_text(&copy_text);
                 }
-                toast_cb("Содержимое скопировано");
+                emit_preview_event(
+                    &eh_toast,
+                    PreviewEvent::Toast("Содержимое скопировано".to_string()),
+                );
             });
             meta_bar.append(&copy_btn);
         }
@@ -248,8 +251,10 @@ impl PreviewPane {
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "capsule-mini-btn"])
                 .build();
-            let open_cb = Rc::clone(&self.on_open_file);
-            open_btn.connect_clicked(move |_| open_cb(path.clone()));
+            let eh_open = Rc::clone(&self.event_handler);
+            open_btn.connect_clicked(move |_| {
+                emit_preview_event(&eh_open, PreviewEvent::OpenExternalFile(path.clone()));
+            });
             meta_bar.append(&open_btn);
         }
 
@@ -468,9 +473,15 @@ impl PreviewPane {
     }
 
     fn append_markdown_view(&self, container: &gtk::Box, markdown: &str, cwd: Option<PathBuf>) {
+        let eh_toast = Rc::clone(&self.event_handler);
+        let eh_uri = Rc::clone(&self.event_handler);
         let callbacks = MarkdownCallbacks {
-            on_toast: Rc::clone(&self.on_toast),
-            on_open_uri: Rc::clone(&self.on_open_uri),
+            on_toast: Rc::new(move |msg| {
+                emit_preview_event(&eh_toast, PreviewEvent::Toast(msg.to_string()));
+            }),
+            on_open_uri: Rc::new(move |uri| {
+                emit_preview_event(&eh_uri, PreviewEvent::OpenUri(uri.to_string()));
+            }),
             on_preview: None,
             session_cwd: cwd,
             code_line_numbers: Rc::clone(&self.code_line_numbers),

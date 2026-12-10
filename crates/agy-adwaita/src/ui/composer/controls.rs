@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::state::{ComposerAttachment, SendKeyPref};
 
-use super::Composer;
+use super::{Composer, ComposerEvent, emit_composer_event};
 
 pub(super) struct ActionRowWidgets {
     pub row: gtk::Box,
@@ -123,16 +123,17 @@ impl Composer {
 
             let config_id = opt.id.clone();
             let suppress = Rc::clone(&self.suppress_dropdowns);
-            let on_cfg = Rc::clone(&self.on_config_changed);
+            let eh = Rc::clone(&self.event_handler);
             dropdown.connect_selected_notify(move |dd| {
                 if suppress.get() {
                     return;
                 }
                 let idx = dd.selected() as usize;
                 if let Some(val) = values.get(idx) {
-                    if let Some(cb) = on_cfg.borrow().as_ref() {
-                        cb(config_id.clone(), val.clone());
-                    }
+                    emit_composer_event(
+                        &eh,
+                        ComposerEvent::ConfigChanged(config_id.clone(), val.clone()),
+                    );
                 }
             });
 
@@ -167,16 +168,14 @@ impl Composer {
                     }
 
                     let suppress = Rc::clone(&self.suppress_dropdowns);
-                    let on_mode = Rc::clone(&self.on_mode_changed);
+                    let eh = Rc::clone(&self.event_handler);
                     dropdown.connect_selected_notify(move |dd| {
                         if suppress.get() {
                             return;
                         }
                         let idx = dd.selected() as usize;
                         if let Some(id) = ids.get(idx) {
-                            if let Some(cb) = on_mode.borrow().as_ref() {
-                                cb(id.clone());
-                            }
+                            emit_composer_event(&eh, ComposerEvent::ModeChanged(id.clone()));
                         }
                     });
 

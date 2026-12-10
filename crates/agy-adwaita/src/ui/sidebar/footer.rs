@@ -1,11 +1,11 @@
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gtk4 as gtk;
 use gtk::prelude::*;
 use libadwaita as adw;
 
-use super::ConnectionState;
+use super::{ConnectionState, SidebarEvent, SidebarEventHandler, emit_sidebar_event};
 
 impl ConnectionState {
     fn label(self) -> &'static str {
@@ -37,22 +37,16 @@ impl ConnectionState {
 
 pub(super) struct FooterWidgets {
     pub(super) container: gtk::Box,
+    pub(super) settings_btn: gtk::Button,
+    pub(super) stats_btn: gtk::Button,
+    pub(super) ext_btn: gtk::Button,
     pub(super) spinner: adw::Spinner,
     pub(super) dot: gtk::Label,
     pub(super) status: gtk::Label,
     pub(super) status_btn: gtk::Button,
 }
 
-pub(super) fn build_footer<FStats, FExt, FPrefs>(
-    on_open_preferences: FPrefs,
-    on_open_stats: FStats,
-    on_open_extensions: FExt,
-) -> FooterWidgets
-where
-    FStats: Fn() + 'static,
-    FExt: Fn() + 'static,
-    FPrefs: Fn() + 'static,
-{
+pub(super) fn build_footer() -> FooterWidgets {
     // Footer: icon shortcuts (Settings · Limits · MCP) + clickable ACP connection status
     let container = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -70,14 +64,11 @@ where
             .build()
     };
     let settings_btn = make_footer_icon("emblem-system-symbolic", "Настройки (Ctrl+,)");
-    settings_btn.connect_clicked(move |_| on_open_preferences());
     let stats_btn = make_footer_icon(
         "power-profile-performance-symbolic",
         "Лимиты аккаунта и статистика (Ctrl+Shift+U)",
     );
-    stats_btn.connect_clicked(move |_| on_open_stats());
     let ext_btn = make_footer_icon("agy-mcp-symbolic", "MCP-серверы, навыки и плагины");
-    ext_btn.connect_clicked(move |_| on_open_extensions());
 
     let spacer = gtk::Box::builder().hexpand(true).build();
 
@@ -115,6 +106,9 @@ where
 
     FooterWidgets {
         container,
+        settings_btn,
+        stats_btn,
+        ext_btn,
         spinner,
         dot,
         status,
@@ -125,14 +119,27 @@ where
 pub(super) fn wire_footer(
     footer: &FooterWidgets,
     connection_state: &Rc<Cell<ConnectionState>>,
-    on_status_clicked: &Rc<RefCell<Option<Box<dyn Fn(ConnectionState)>>>>,
+    event_handler: &SidebarEventHandler,
 ) {
+    let eh_prefs = Rc::clone(event_handler);
+    footer.settings_btn.connect_clicked(move |_| {
+        emit_sidebar_event(&eh_prefs, SidebarEvent::OpenPreferences);
+    });
+
+    let eh_stats = Rc::clone(event_handler);
+    footer.stats_btn.connect_clicked(move |_| {
+        emit_sidebar_event(&eh_stats, SidebarEvent::OpenStats);
+    });
+
+    let eh_ext = Rc::clone(event_handler);
+    footer.ext_btn.connect_clicked(move |_| {
+        emit_sidebar_event(&eh_ext, SidebarEvent::OpenExtensions);
+    });
+
     let state_ref = Rc::clone(connection_state);
-    let cb_ref = Rc::clone(on_status_clicked);
+    let eh_status = Rc::clone(event_handler);
     footer.status_btn.connect_clicked(move |_| {
-        if let Some(cb) = cb_ref.borrow().as_ref() {
-            cb(state_ref.get());
-        }
+        emit_sidebar_event(&eh_status, SidebarEvent::StatusClicked(state_ref.get()));
     });
 }
 

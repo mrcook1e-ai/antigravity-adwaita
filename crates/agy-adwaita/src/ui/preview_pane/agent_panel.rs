@@ -10,7 +10,9 @@ use crate::state::{
     TodoStatus, truncate_chars,
 };
 
-use super::{PreviewPane, build_empty_placeholder};
+use super::{
+    PreviewEvent, PreviewEventHandler, PreviewPane, build_empty_placeholder, emit_preview_event,
+};
 
 pub(super) struct AgentPanelWidgets {
     pub scroll: gtk::ScrolledWindow,
@@ -102,12 +104,10 @@ pub(super) fn wire_agent_panel(
     widgets: &AgentPanelWidgets,
     pane: &PreviewPane,
     agent_subagents: &Rc<RefCell<Vec<SubagentItem>>>,
-    on_open_subagent: &Rc<RefCell<Option<Box<dyn Fn(String, String)>>>>,
-    on_toast: &Rc<dyn Fn(&str)>,
+    event_handler: &PreviewEventHandler,
 ) {
     let subagents_for_sel = Rc::clone(agent_subagents);
-    let open_sub_cb = Rc::clone(on_open_subagent);
-    let toast_for_sub = Rc::clone(on_toast);
+    let eh = Rc::clone(event_handler);
     let pane_cb = pane.clone();
 
     widgets.subagents_list.connect_row_activated(move |_lb, row| {
@@ -116,11 +116,13 @@ pub(super) fn wire_agent_panel(
             && let Some(sa) = subagents_for_sel.borrow().get(idx as usize).cloned()
         {
             if let Some(child_id) = sa.child_session_id {
-                if let Some(cb) = open_sub_cb.borrow().as_ref() {
-                    cb(child_id, sa.role);
-                } else {
-                    toast_for_sub("Обработчик открытия сессии субагента не подключён");
-                }
+                emit_preview_event(
+                    &eh,
+                    PreviewEvent::OpenSubagent {
+                        child_session_id: child_id,
+                        role: sa.role,
+                    },
+                );
             } else {
                 let mut md = format!("### {}\n\n", sa.role);
                 if let Some(t) = &sa.type_name {

@@ -20,8 +20,7 @@ use footer::FooterWidgets;
 use inbox::InboxWidgets;
 use project_section::{ProjectSectionWidgets, build_project_section, refresh_project_section};
 use session_row::{
-    SessionRowCallbacks, SessionRowWidgets, apply_listbox_row_cap, build_session_row,
-    update_session_row,
+    SessionRowWidgets, apply_listbox_row_cap, build_session_row, update_session_row,
 };
 
 pub(in crate::ui::sidebar) const PROJECT_VISIBLE_LIMIT: usize = 5;
@@ -42,6 +41,43 @@ pub enum ProjectAction {
     OpenFiles,
     OpenTerminal,
     OpenExternal,
+}
+
+/// Typed events emitted by [`Sidebar`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SidebarEvent {
+    ToggleSidebar,
+    NewChat,
+    OpenStats,
+    OpenExtensions,
+    AddProject,
+    OpenPreferences,
+    SelectSession(String),
+    CloseSession(String),
+    PinSession(String),
+    RenameSession(String),
+    ForkSession(String),
+    DismissInbox(String),
+    DismissAllInbox,
+    SelectProject(PathBuf),
+    NewChatInProject(PathBuf),
+    RemoveProject(PathBuf),
+    ProjectAction(PathBuf, ProjectAction),
+    StatusClicked(ConnectionState),
+    ToggleProjectCollapse(PathBuf, bool),
+}
+
+pub(in crate::ui::sidebar) type SidebarEventHandler = Rc<RefCell<Option<Rc<dyn Fn(SidebarEvent)>>>>;
+
+pub(in crate::ui::sidebar) fn emit_sidebar_event(
+    handler: &SidebarEventHandler,
+    ev: SidebarEvent,
+) {
+    // Clone the Rc and drop the RefCell borrow before invoking so handlers remain re-entrant.
+    let cb = handler.borrow().clone();
+    if let Some(cb) = cb {
+        cb(ev);
+    }
 }
 
 /// Multi-project Antigravity App-inspired navigation sidebar:
@@ -65,50 +101,24 @@ pub struct Sidebar {
     other_expanded_all: Rc<Cell<bool>>,
     footer: Rc<FooterWidgets>,
     connection_state: Rc<Cell<ConnectionState>>,
-    on_status_clicked: Rc<RefCell<Option<Box<dyn Fn(ConnectionState)>>>>,
     inbox: Rc<InboxWidgets>,
-    on_dismiss_inbox: Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-    on_dismiss_all_inbox: Rc<RefCell<Option<Box<dyn Fn()>>>>,
     project_order: Rc<RefCell<Vec<PathBuf>>>,
     pub(in crate::ui::sidebar) project_sections: Rc<RefCell<HashMap<PathBuf, ProjectSectionWidgets>>>,
     pub(in crate::ui::sidebar) rows: Rc<RefCell<HashMap<String, SessionRowWidgets>>>,
     pub(in crate::ui::sidebar) row_to_session: Rc<RefCell<HashMap<gtk::ListBoxRow, String>>>,
     suppress_select: Rc<RefCell<bool>>,
-    on_select_session: Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-    on_close_session: Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-    on_pin_session: Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-    on_rename_session: Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-    on_fork_session: Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-    pub(in crate::ui::sidebar) on_select_project: Rc<RefCell<Option<Box<dyn Fn(PathBuf)>>>>,
-    pub(in crate::ui::sidebar) on_new_chat_in_project: Rc<RefCell<Option<Box<dyn Fn(PathBuf)>>>>,
-    pub(in crate::ui::sidebar) on_remove_project: Rc<RefCell<Option<Box<dyn Fn(PathBuf)>>>>,
-    pub(in crate::ui::sidebar) on_toggle_collapse: Rc<RefCell<Option<Box<dyn Fn(PathBuf, bool)>>>>,
-    pub(in crate::ui::sidebar) on_project_action: Rc<RefCell<Option<Box<dyn Fn(PathBuf, ProjectAction)>>>>,
+    pub(in crate::ui::sidebar) event_handler: SidebarEventHandler,
     pub(in crate::ui::sidebar) active_popover: Rc<RefCell<Option<gtk::Popover>>>,
 }
 
 impl Sidebar {
-    pub fn new<FToggle, FNew, FStats, FExt, FAddProj, FPrefs>(
-        on_toggle_sidebar: FToggle,
-        on_new_chat: FNew,
-        on_open_stats: FStats,
-        on_open_extensions: FExt,
-        on_add_project: FAddProj,
-        on_open_preferences: FPrefs,
-    ) -> Self
-    where
-        FToggle: Fn() + 'static,
-        FNew: Fn() + 'static,
-        FStats: Fn() + 'static,
-        FExt: Fn() + 'static,
-        FAddProj: Fn() + 'static,
-        FPrefs: Fn() + 'static,
-    {
-        let (sb_header, search_entry) = build_header_bar(on_toggle_sidebar, on_new_chat);
+    pub fn new() -> Self {
+        let event_handler: SidebarEventHandler = Rc::new(RefCell::new(None));
+        let (sb_header, search_entry) = build_header_bar(&event_handler);
         let search_query = Rc::new(RefCell::new(String::new()));
         let inbox = Rc::new(inbox::build_inbox());
 
-        let (section_row, projects_box) = build_projects_header(on_add_project);
+        let (section_row, projects_box) = build_projects_header(&event_handler);
         let other = build_other_section();
 
         // Unified horizontal margins (`start = 10`, `end = 12` to keep clear of overlay scrollbar)
@@ -133,11 +143,7 @@ impl Sidebar {
             .child(&list_container)
             .build();
 
-        let footer = Rc::new(footer::build_footer(
-            on_open_preferences,
-            on_open_stats,
-            on_open_extensions,
-        ));
+        let footer = Rc::new(footer::build_footer());
 
         let root = adw::ToolbarView::new();
         root.add_css_class("sidebar-pane");
@@ -159,25 +165,13 @@ impl Sidebar {
             other_expanded_all: Rc::new(Cell::new(false)),
             footer,
             connection_state: Rc::new(Cell::new(ConnectionState::Connecting)),
-            on_status_clicked: Rc::new(RefCell::new(None)),
             inbox,
-            on_dismiss_inbox: Rc::new(RefCell::new(None)),
-            on_dismiss_all_inbox: Rc::new(RefCell::new(None)),
             project_order: Rc::new(RefCell::new(Vec::new())),
             project_sections: Rc::new(RefCell::new(HashMap::new())),
             rows: Rc::new(RefCell::new(HashMap::new())),
             row_to_session: Rc::new(RefCell::new(HashMap::new())),
             suppress_select: Rc::new(RefCell::new(false)),
-            on_select_session: Rc::new(RefCell::new(None)),
-            on_close_session: Rc::new(RefCell::new(None)),
-            on_pin_session: Rc::new(RefCell::new(None)),
-            on_rename_session: Rc::new(RefCell::new(None)),
-            on_fork_session: Rc::new(RefCell::new(None)),
-            on_select_project: Rc::new(RefCell::new(None)),
-            on_new_chat_in_project: Rc::new(RefCell::new(None)),
-            on_remove_project: Rc::new(RefCell::new(None)),
-            on_toggle_collapse: Rc::new(RefCell::new(None)),
-            on_project_action: Rc::new(RefCell::new(None)),
+            event_handler,
             active_popover: Rc::new(RefCell::new(None)),
         };
 
@@ -197,83 +191,35 @@ impl Sidebar {
             sb_for_toggle.refresh_other_visibility();
         });
 
-        inbox::wire_inbox(
-            &sidebar.inbox,
-            &sidebar.on_select_session,
-            &sidebar.on_dismiss_all_inbox,
-        );
+        inbox::wire_inbox(&sidebar.inbox, &sidebar.event_handler);
         footer::wire_footer(
             &sidebar.footer,
             &sidebar.connection_state,
-            &sidebar.on_status_clicked,
+            &sidebar.event_handler,
         );
         sidebar.wire_listbox_selection(&sidebar.other_list_box);
         sidebar
     }
 
-    pub fn connect_dismiss_inbox<F: Fn(String) + 'static>(&self, cb: F) {
-        *self.on_dismiss_inbox.borrow_mut() = Some(Box::new(cb));
+    pub fn connect_event<F: Fn(SidebarEvent) + 'static>(&self, cb: F) {
+        *self.event_handler.borrow_mut() = Some(Rc::new(cb));
     }
 
-    pub fn connect_dismiss_all_inbox<F: Fn() + 'static>(&self, cb: F) {
-        *self.on_dismiss_all_inbox.borrow_mut() = Some(Box::new(cb));
+    pub(super) fn emit(&self, ev: SidebarEvent) {
+        emit_sidebar_event(&self.event_handler, ev);
     }
 
     /// Rebuilds the "Входящие" attention list (hidden entirely when nothing needs attention).
     pub fn set_inbox(&self, entries: Vec<InboxEntry>) {
-        inbox::set_inbox(&self.inbox, entries, &self.on_dismiss_inbox);
+        inbox::set_inbox(&self.inbox, entries, &self.event_handler);
     }
 
     pub fn widget(&self) -> &adw::ToolbarView {
         &self.root
     }
 
-    pub fn connect_select<F: Fn(String) + 'static>(&self, cb: F) {
-        *self.on_select_session.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_close<F: Fn(String) + 'static>(&self, cb: F) {
-        *self.on_close_session.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_pin<F: Fn(String) + 'static>(&self, cb: F) {
-        *self.on_pin_session.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_rename<F: Fn(String) + 'static>(&self, cb: F) {
-        *self.on_rename_session.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_fork<F: Fn(String) + 'static>(&self, cb: F) {
-        *self.on_fork_session.borrow_mut() = Some(Box::new(cb));
-    }
-
     pub fn focus_search(&self) {
         self.search_entry.grab_focus();
-    }
-
-    pub fn connect_select_project<F: Fn(PathBuf) + 'static>(&self, cb: F) {
-        *self.on_select_project.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_new_chat_in_project<F: Fn(PathBuf) + 'static>(&self, cb: F) {
-        *self.on_new_chat_in_project.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_remove_project<F: Fn(PathBuf) + 'static>(&self, cb: F) {
-        *self.on_remove_project.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_toggle_collapse<F: Fn(PathBuf, bool) + 'static>(&self, cb: F) {
-        *self.on_toggle_collapse.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_project_action<F: Fn(PathBuf, ProjectAction) + 'static>(&self, cb: F) {
-        *self.on_project_action.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_status_clicked<F: Fn(ConnectionState) + 'static>(&self, cb: F) {
-        *self.on_status_clicked.borrow_mut() = Some(Box::new(cb));
     }
 
     /// Updates the footer ACP connection indicator (colored dot + short label + tooltip details).
@@ -407,12 +353,7 @@ impl Sidebar {
             target_list,
             parent_project.clone(),
             prepend,
-            SessionRowCallbacks {
-                on_close: &self.on_close_session,
-                on_pin: &self.on_pin_session,
-                on_rename: &self.on_rename_session,
-                on_fork: &self.on_fork_session,
-            },
+            &self.event_handler,
         );
 
         self.row_to_session
@@ -495,7 +436,7 @@ impl Sidebar {
     pub(in crate::ui::sidebar) fn wire_listbox_selection(&self, lb: &gtk::ListBox) {
         let map_ref = Rc::clone(&self.row_to_session);
         let sup_ref = Rc::clone(&self.suppress_select);
-        let cb_ref = Rc::clone(&self.on_select_session);
+        let eh = Rc::clone(&self.event_handler);
         let sections_ref = Rc::clone(&self.project_sections);
         let other_ref = self.other_list_box.clone();
 
@@ -516,9 +457,7 @@ impl Sidebar {
                 *sup_ref.borrow_mut() = false;
 
                 if let Some(sid) = map_ref.borrow().get(row).cloned() {
-                    if let Some(cb) = cb_ref.borrow().as_ref() {
-                        cb(sid);
-                    }
+                    emit_sidebar_event(&eh, SidebarEvent::SelectSession(sid));
                 }
             }
         });
@@ -559,14 +498,7 @@ impl Sidebar {
     }
 }
 
-fn build_header_bar<FToggle, FNew>(
-    on_toggle_sidebar: FToggle,
-    on_new_chat: FNew,
-) -> (adw::HeaderBar, gtk::SearchEntry)
-where
-    FToggle: Fn() + 'static,
-    FNew: Fn() + 'static,
-{
+fn build_header_bar(event_handler: &SidebarEventHandler) -> (adw::HeaderBar, gtk::SearchEntry) {
     // Matching top HeaderBar drag region + clean flat sidebar toggle
     let sb_header = adw::HeaderBar::builder()
         .show_start_title_buttons(false)
@@ -581,7 +513,8 @@ where
         .focus_on_click(false)
         .css_classes(["flat"])
         .build();
-    hide_sb_btn.connect_clicked(move |_| on_toggle_sidebar());
+    let eh_toggle = Rc::clone(event_handler);
+    hide_sb_btn.connect_clicked(move |_| emit_sidebar_event(&eh_toggle, SidebarEvent::ToggleSidebar));
     sb_header.pack_start(&hide_sb_btn);
 
     // Compact header: [hide sidebar] [search …] [new chat]
@@ -591,7 +524,8 @@ where
         .focus_on_click(false)
         .css_classes(["flat"])
         .build();
-    new_btn.connect_clicked(move |_| on_new_chat());
+    let eh_new = Rc::clone(event_handler);
+    new_btn.connect_clicked(move |_| emit_sidebar_event(&eh_new, SidebarEvent::NewChat));
     sb_header.pack_end(&new_btn);
 
     // Compact search entry for filtering sessions across projects
@@ -607,10 +541,7 @@ where
     (sb_header, search_entry)
 }
 
-fn build_projects_header<FAddProj>(on_add_project: FAddProj) -> (gtk::Box, gtk::Box)
-where
-    FAddProj: Fn() + 'static,
-{
+fn build_projects_header(event_handler: &SidebarEventHandler) -> (gtk::Box, gtk::Box) {
     // "Проекты" section header + Add project button
     let section_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -633,7 +564,8 @@ where
         .focus_on_click(false)
         .css_classes(["flat", "circular", "sidebar-header-icon-btn"])
         .build();
-    add_proj_btn.connect_clicked(move |_| on_add_project());
+    let eh_add = Rc::clone(event_handler);
+    add_proj_btn.connect_clicked(move |_| emit_sidebar_event(&eh_add, SidebarEvent::AddProject));
 
     section_row.append(&section_lbl);
     section_row.append(&add_proj_btn);
@@ -734,5 +666,39 @@ fn build_other_section() -> OtherSectionWidgets {
         revealer,
         list_box,
         toggle_btn,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::{SidebarEvent, SidebarEventHandler, emit_sidebar_event};
+
+    #[test]
+    fn sidebar_emit_is_reentrant_when_reconnecting_and_reemitting() {
+        let handler: SidebarEventHandler = Rc::new(RefCell::new(None));
+        let log: Rc<RefCell<Vec<SidebarEvent>>> = Rc::new(RefCell::new(Vec::new()));
+
+        let h_inner = Rc::clone(&handler);
+        let log_inner = Rc::clone(&log);
+        *handler.borrow_mut() = Some(Rc::new(move |ev| {
+            log_inner.borrow_mut().push(ev.clone());
+            if ev == SidebarEvent::NewChat {
+                let log_nested = Rc::clone(&log_inner);
+                *h_inner.borrow_mut() = Some(Rc::new(move |nested| {
+                    log_nested.borrow_mut().push(nested);
+                }));
+                emit_sidebar_event(&h_inner, SidebarEvent::ToggleSidebar);
+            }
+        }));
+
+        emit_sidebar_event(&handler, SidebarEvent::NewChat);
+
+        assert_eq!(
+            *log.borrow(),
+            vec![SidebarEvent::NewChat, SidebarEvent::ToggleSidebar]
+        );
     }
 }

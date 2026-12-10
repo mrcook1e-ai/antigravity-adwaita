@@ -10,7 +10,7 @@ use libadwaita as adw;
 
 use crate::state::compact_path;
 
-use super::PreviewPane;
+use super::{PreviewEvent, PreviewEventHandler, PreviewPane, emit_preview_event};
 
 pub(super) struct TerminalPanelWidgets {
     pub root: gtk::Box,
@@ -167,15 +167,14 @@ pub(super) fn build_terminal_panel() -> TerminalPanelWidgets {
 pub(super) fn wire_terminal_panel(
     widgets: &TerminalPanelWidgets,
     term_last_output: &Rc<RefCell<Option<(String, String)>>>,
-    on_run_terminal: &Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-    on_attach_terminal_output: &Rc<RefCell<Option<Box<dyn Fn(String, String)>>>>,
+    event_handler: &PreviewEventHandler,
 ) {
     let term_history: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let term_hist_idx: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
     let dispatch_term = {
         let entry = widgets.entry.clone();
         let sp = widgets.spinner.clone();
-        let run_cb = Rc::clone(on_run_terminal);
+        let eh_run = Rc::clone(event_handler);
         let hist = Rc::clone(&term_history);
         let hidx = Rc::clone(&term_hist_idx);
         Rc::new(move || {
@@ -192,9 +191,7 @@ pub(super) fn wire_terminal_panel(
                 }
             }
             sp.set_visible(true);
-            if let Some(cb) = run_cb.borrow().as_ref() {
-                cb(cmd);
-            }
+            emit_preview_event(&eh_run, PreviewEvent::RunTerminal(cmd));
         })
     };
     {
@@ -258,12 +255,16 @@ pub(super) fn wire_terminal_panel(
     }
     {
         let last_ref = Rc::clone(term_last_output);
-        let att_cb = Rc::clone(on_attach_terminal_output);
+        let eh_att = Rc::clone(event_handler);
         widgets.attach_btn.connect_clicked(move |_| {
-            if let Some((cmd, out)) = last_ref.borrow().clone()
-                && let Some(cb) = att_cb.borrow().as_ref()
-            {
-                cb(cmd, out);
+            if let Some((cmd, out)) = last_ref.borrow().clone() {
+                emit_preview_event(
+                    &eh_att,
+                    PreviewEvent::AttachTerminalOutput {
+                        command: cmd,
+                        output: out,
+                    },
+                );
             }
         });
     }

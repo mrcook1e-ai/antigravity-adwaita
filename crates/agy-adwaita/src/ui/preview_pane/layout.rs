@@ -8,7 +8,7 @@ use gtk::prelude::*;
 
 use crate::state::{RightModuleId, RightPaneLayout, RightPaneMode};
 
-use super::PreviewPane;
+use super::{PreviewEvent, PreviewPane};
 
 impl PreviewPane {
     fn schedule_layout_persist(&self) {
@@ -19,9 +19,7 @@ impl PreviewPane {
         let src = glib::timeout_add_local_once(Duration::from_millis(280), move || {
             *p.paned_save_timer.borrow_mut() = None;
             let lay = p.layout.borrow().normalized();
-            if let Some(cb) = p.on_layout_changed.borrow().as_ref() {
-                cb(lay);
-            }
+            p.emit(PreviewEvent::LayoutChanged(lay));
         });
         *self.paned_save_timer.borrow_mut() = Some(src);
     }
@@ -178,7 +176,9 @@ impl PreviewPane {
                         .filter(|m| !m.is_terminal() && !lay.hidden_modules.contains(m))
                         .count();
                     if visible_primary <= 1 {
-                        (self.on_toast)("Должен остаться хотя бы один основной модуль");
+                        self.emit(PreviewEvent::Toast(
+                            "Должен остаться хотя бы один основной модуль".to_string(),
+                        ));
                         self.rebuild_modules_menu();
                         return;
                     }
@@ -377,9 +377,7 @@ impl PreviewPane {
             if let Some(src) = self.paned_save_timer.borrow_mut().take() {
                 src.remove();
             }
-            if let Some(cb) = self.on_layout_changed.borrow().as_ref() {
-                cb(lay);
-            }
+            self.emit(PreviewEvent::LayoutChanged(lay));
         }
     }
 

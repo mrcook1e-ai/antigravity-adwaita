@@ -7,7 +7,7 @@ use gtk::prelude::*;
 
 use crate::state::{GitFileChange, GitRepoInfo, RightModuleId, folder_display_name};
 
-use super::PreviewPane;
+use super::{PreviewEvent, PreviewEventHandler, PreviewPane, emit_preview_event};
 
 pub(super) struct GitPanelWidgets {
     pub root: gtk::Box,
@@ -100,33 +100,32 @@ pub(super) fn build_git_panel() -> GitPanelWidgets {
 pub(super) fn wire_git_panel(
     widgets: &GitPanelWidgets,
     git_changes: &Rc<RefCell<Vec<GitFileChange>>>,
-    on_refresh_git: &Rc<RefCell<Option<Box<dyn Fn()>>>>,
-    on_attach_git_diff: &Rc<RefCell<Option<Box<dyn Fn()>>>>,
-    on_open_git_change: &Rc<RefCell<Option<Box<dyn Fn(String, bool)>>>>,
+    event_handler: &PreviewEventHandler,
 ) {
-    let refresh_cb = Rc::clone(on_refresh_git);
+    let eh_refresh = Rc::clone(event_handler);
     widgets.refresh_btn.connect_clicked(move |_| {
-        if let Some(cb) = refresh_cb.borrow().as_ref() {
-            cb();
-        }
+        emit_preview_event(&eh_refresh, PreviewEvent::RefreshGit);
     });
 
-    let attach_diff_cb = Rc::clone(on_attach_git_diff);
+    let eh_attach = Rc::clone(event_handler);
     widgets.attach_btn.connect_clicked(move |_| {
-        if let Some(cb) = attach_diff_cb.borrow().as_ref() {
-            cb();
-        }
+        emit_preview_event(&eh_attach, PreviewEvent::AttachGitDiff);
     });
 
     let changes_for_sel = Rc::clone(git_changes);
-    let open_git_cb = Rc::clone(on_open_git_change);
+    let eh_open = Rc::clone(event_handler);
     widgets.list.connect_row_activated(move |_lb, row| {
         let idx = row.index();
         if idx >= 0
             && let Some(change) = changes_for_sel.borrow().get(idx as usize).cloned()
-            && let Some(cb) = open_git_cb.borrow().as_ref()
         {
-            cb(change.path, change.untracked);
+            emit_preview_event(
+                &eh_open,
+                PreviewEvent::OpenGitChange {
+                    rel_path: change.path,
+                    untracked: change.untracked,
+                },
+            );
         }
     });
 }
@@ -252,11 +251,15 @@ impl PreviewPane {
             {
                 let path = ch.path.clone();
                 let next_stage = !ch.staged;
-                let cb_ref = Rc::clone(&self.on_stage_git_change);
+                let eh = Rc::clone(&self.event_handler);
                 stage_btn.connect_clicked(move |_| {
-                    if let Some(cb) = cb_ref.borrow().as_ref() {
-                        cb(path.clone(), next_stage);
-                    }
+                    emit_preview_event(
+                        &eh,
+                        PreviewEvent::StageGitChange {
+                            rel_path: path.clone(),
+                            stage: next_stage,
+                        },
+                    );
                 });
             }
 
@@ -273,11 +276,15 @@ impl PreviewPane {
             {
                 let path = ch.path.clone();
                 let untracked = ch.untracked;
-                let cb_ref = Rc::clone(&self.on_revert_git_change);
+                let eh = Rc::clone(&self.event_handler);
                 revert_btn.connect_clicked(move |_| {
-                    if let Some(cb) = cb_ref.borrow().as_ref() {
-                        cb(path.clone(), untracked);
-                    }
+                    emit_preview_event(
+                        &eh,
+                        PreviewEvent::RevertGitChange {
+                            rel_path: path.clone(),
+                            untracked,
+                        },
+                    );
                 });
             }
 

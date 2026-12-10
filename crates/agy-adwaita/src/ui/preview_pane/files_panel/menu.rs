@@ -211,7 +211,7 @@ impl FilesPanel {
                 p.close_active_popover();
                 let rel = relative_display_path(&path, &p.cwd.borrow(), &p.roots.borrow());
                 copy_to_clipboard(&rel);
-                (p.on_toast)("Относительный путь скопирован");
+                p.emit_toast("Относительный путь скопирован");
             });
             menu_box.append(&copy_rel_btn);
         }
@@ -223,7 +223,7 @@ impl FilesPanel {
             copy_abs_btn.connect_clicked(move |_| {
                 p.close_active_popover();
                 copy_to_clipboard(&path.display().to_string());
-                (p.on_toast)("Полный путь скопирован");
+                p.emit_toast("Полный путь скопирован");
             });
             menu_box.append(&copy_abs_btn);
         }
@@ -234,7 +234,7 @@ impl FilesPanel {
             let path = data.path;
             ext_btn.connect_clicked(move |_| {
                 p.close_active_popover();
-                (p.on_open_external)(path.clone());
+                p.emit_open_external(path.clone());
             });
             menu_box.append(&ext_btn);
         }

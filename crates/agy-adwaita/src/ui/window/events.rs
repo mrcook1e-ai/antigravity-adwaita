@@ -1,0 +1,208 @@
+use gtk::prelude::*;
+use gtk4 as gtk;
+
+use crate::state::{ComposerAttachment, folder_display_name};
+use crate::ui::composer::ComposerEvent;
+use crate::ui::preferences::PreferencesPageTarget;
+use crate::ui::preview_pane::PreviewEvent;
+use crate::ui::sidebar::{ConnectionState, SidebarEvent};
+
+use super::MainWindow;
+
+impl MainWindow {
+    pub(super) fn wire_event_buses(&self) {
+        let w = self.clone();
+        self.composer
+            .connect_event(move |ev| w.handle_composer_event(ev));
+
+        let w = self.clone();
+        self.preview_pane
+            .connect_event(move |ev| w.handle_preview_event(ev));
+
+        let w = self.clone();
+        self.sidebar
+            .connect_event(move |ev| w.handle_sidebar_event(ev));
+    }
+
+    pub(super) fn handle_composer_event(&self, ev: ComposerEvent) {
+        match ev {
+            ComposerEvent::Send(submission) => self.submit_user_prompt(submission),
+            ComposerEvent::Toast(msg) => self.show_toast(&msg),
+            ComposerEvent::Cancel => self.cancel_active_session(),
+            ComposerEvent::ConfigChanged(cfg_id, val) => {
+                self.on_config_option_selected(cfg_id, val);
+            }
+            ComposerEvent::ModeChanged(mode_id) => self.on_mode_selected(mode_id),
+            ComposerEvent::BranchChanged(branch) => self.on_git_branch_selected(branch),
+            ComposerEvent::CreateBranch(branch) => self.on_git_create_branch(branch),
+            ComposerEvent::SelectWorktree(path) => self.add_or_select_workspace(path, false),
+            ComposerEvent::CreateWorktree(branch) => self.on_git_create_worktree(branch),
+            ComposerEvent::OpenGitPanel => {
+                self.preview_pane.show_git_tab();
+                self.preview_toggle_btn.set_visible(true);
+                self.right_split.set_show_sidebar(true);
+                let cwd = self.state.borrow().cwd.clone();
+                self.backend.detect_git_info(cwd);
+            }
+        }
+    }
+
+    pub(super) fn handle_preview_event(&self, ev: PreviewEvent) {
+        match ev {
+            PreviewEvent::Close => {
+                self.right_split.set_show_sidebar(false);
+            }
+            PreviewEvent::Toast(msg) => self.show_toast(&msg),
+            PreviewEvent::OpenExternalFile(path) => self.open_config_file(path),
+            PreviewEvent::OpenUri(uri) => self.handle_uri_activation(&uri, None),
+            PreviewEvent::RefreshGit => {
+                let cwd = self.state.borrow().cwd.clone();
+                self.backend.detect_git_info(cwd);
+            }
+            PreviewEvent::OpenGitChange {
+                rel_path,
+                untracked,
+            } => {
+                let cwd = self.state.borrow().cwd.clone();
+                self.backend.load_git_diff(cwd, rel_path, untracked);
+            }
+            PreviewEvent::StageGitChange { rel_path, stage } => {
+                let cwd = self.state.borrow().cwd.clone();
+                self.backend.toggle_git_stage(cwd, rel_path, stage);
+            }
+            PreviewEvent::RevertGitChange {
+                rel_path,
+                untracked,
+            } => {
+                self.confirm_revert_git_file(rel_path, untracked);
+            }
+            PreviewEvent::AttachGitDiff => {
+                let cwd = self.state.borrow().cwd.clone();
+                let label = format!("git-diff ({})", folder_display_name(&cwd));
+                self.composer
+                    .add_attachment(ComposerAttachment::GitDiff { cwd, label });
+                self.show_toast("git diff прикреплён к сообщению");
+            }
+            PreviewEvent::OpenSubagent {
+                child_session_id,
+                role,
+            } => {
+                let (parent_sid, cwd) = {
+                    let st = self.state.borrow();
+                    (
+                        st.active_session_id.clone().unwrap_or_default(),
+                        st.cwd.clone(),
+                    )
+                };
+                self.open_subagent_session(child_session_id, parent_sid, role, cwd);
+            }
+            PreviewEvent::RunTerminal(cmd) => {
+                let cwd = self.state.borrow().cwd.clone();
+                self.backend.run_pane_terminal_command(cwd, cmd);
+            }
+            PreviewEvent::AttachTerminalOutput { command, output } => {
+                self.composer
+                    .add_attachment(ComposerAttachment::ShellOutput { command, output });
+                self.show_toast("Вывод терминала прикреплён к сообщению");
+            }
+            PreviewEvent::OpenWorkspaceFile(path) => self.open_local_file_preview(path),
+            PreviewEvent::MentionPath(path) => {
+                if path.is_dir() {
+                    self.composer.insert_dir_mention(&path);
+                    self.show_toast(&format!(
+                        "Папка добавлена в запрос: {}",
+                        folder_display_name(&path)
+                    ));
+                } else if path.is_file() {
+                    self.composer.attach_path(&path);
+                    self.composer.focus_input();
+                    self.show_toast(&format!(
+                        "Файл добавлен в контекст: {}",
+                        folder_display_name(&path)
+                    ));
+                }
+            }
+            PreviewEvent::WorkspaceFsChanged { structural } => {
+                let cwd = self.state.borrow().cwd.clone();
+                self.backend.detect_git_info(cwd.clone());
+                if structural {
+                    self.backend.scan_workspace_files(cwd);
+                }
+            }
+            PreviewEvent::LayoutChanged(layout) => {
+                let save_res = {
+                    let mut st = self.state.borrow_mut();
+                    let preserved_width = st.config.settings.right_pane.width_fraction_x1000;
+                    st.config.settings.right_pane = layout;
+                    st.config.settings.right_pane.width_fraction_x1000 = preserved_width;
+                    st.config.settings.save()
+                };
+                if let Err(err) = save_res {
+                    tracing::warn!(%err, "failed to save right pane layout settings");
+                    self.show_toast(&format!("Не удалось сохранить расположение панели: {err}"));
+                }
+            }
+            PreviewEvent::ResizeDrag { delta_x, drag_end } => {
+                if delta_x.abs() > 0.1 {
+                    let win_w = f64::from(self.window.width().max(400));
+                    let cur_frac = self.right_split.sidebar_width_fraction();
+                    let next_frac = (cur_frac - delta_x / win_w).clamp(0.20, 0.72);
+                    self.right_split.set_sidebar_width_fraction(next_frac);
+                }
+                if drag_end {
+                    let frac_x1000 =
+                        (self.right_split.sidebar_width_fraction() * 1000.0).round() as u16;
+                    let save_res = {
+                        let mut st = self.state.borrow_mut();
+                        st.config.settings.right_pane.width_fraction_x1000 =
+                            frac_x1000.clamp(200, 720);
+                        st.config.settings.save()
+                    };
+                    if let Err(err) = save_res {
+                        tracing::warn!(%err, "failed to save right pane width setting");
+                        self.show_toast(&format!("Не удалось сохранить ширину панели: {err}"));
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn handle_sidebar_event(&self, ev: SidebarEvent) {
+        match ev {
+            SidebarEvent::ToggleSidebar => {
+                self.split_view
+                    .set_show_sidebar(!self.split_view.shows_sidebar());
+            }
+            SidebarEvent::NewChat => self.show_new_chat_screen(),
+            SidebarEvent::OpenStats => self.open_stats_window(),
+            SidebarEvent::OpenExtensions => {
+                self.open_preferences_page(PreferencesPageTarget::Extensions);
+            }
+            SidebarEvent::AddProject => self.open_folder_dialog(),
+            SidebarEvent::OpenPreferences => self.open_preferences(),
+            SidebarEvent::SelectSession(sid) => self.switch_to_session(&sid),
+            SidebarEvent::CloseSession(sid) => self.close_session_by_id(&sid),
+            SidebarEvent::PinSession(sid) => self.toggle_pin_session(&sid),
+            SidebarEvent::RenameSession(sid) => self.present_rename_session_dialog(&sid),
+            SidebarEvent::ForkSession(sid) => self.fork_session_by_id(&sid),
+            SidebarEvent::DismissInbox(sid) => self.dismiss_inbox_session(&sid),
+            SidebarEvent::DismissAllInbox => self.dismiss_all_inbox(),
+            SidebarEvent::SelectProject(path) | SidebarEvent::NewChatInProject(path) => {
+                self.add_or_select_workspace(path, true);
+            }
+            SidebarEvent::RemoveProject(path) => self.confirm_remove_workspace(path),
+            SidebarEvent::ProjectAction(path, action) => self.handle_project_action(path, action),
+            SidebarEvent::StatusClicked(state) => match state {
+                ConnectionState::Error | ConnectionState::Disconnected => self.reconnect_backend(),
+                ConnectionState::Connected => self.open_preferences(),
+                ConnectionState::Connecting => {}
+            },
+            SidebarEvent::ToggleProjectCollapse(path, collapsed) => {
+                self.state
+                    .borrow_mut()
+                    .workspaces
+                    .set_collapsed(&path, collapsed);
+            }
+        }
+    }
+}

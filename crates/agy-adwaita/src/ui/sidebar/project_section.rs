@@ -9,7 +9,7 @@ use gtk::prelude::*;
 use crate::state::{compact_path, folder_display_name};
 
 use super::session_row::{SessionRowWidgets, apply_listbox_row_cap};
-use super::{PROJECT_VISIBLE_LIMIT, ProjectAction, Sidebar};
+use super::{PROJECT_VISIBLE_LIMIT, ProjectAction, Sidebar, SidebarEvent, emit_sidebar_event};
 
 pub(super) struct ProjectSectionWidgets {
     pub(super) container: gtk::Box,
@@ -245,21 +245,17 @@ pub(super) fn build_project_section(
 
     {
         let path_for_sel = path.to_path_buf();
-        let sel_cb = Rc::clone(&sidebar.on_select_project);
+        let eh = Rc::clone(&sidebar.event_handler);
         project_btn.connect_clicked(move |_| {
-            if let Some(cb) = sel_cb.borrow().as_ref() {
-                cb(path_for_sel.clone());
-            }
+            emit_sidebar_event(&eh, SidebarEvent::SelectProject(path_for_sel.clone()));
         });
     }
 
     for btn in [&new_in_proj_btn, &empty_btn] {
         let path_for_new = path.to_path_buf();
-        let new_cb = Rc::clone(&sidebar.on_new_chat_in_project);
+        let eh = Rc::clone(&sidebar.event_handler);
         btn.connect_clicked(move |_| {
-            if let Some(cb) = new_cb.borrow().as_ref() {
-                cb(path_for_new.clone());
-            }
+            emit_sidebar_event(&eh, SidebarEvent::NewChatInProject(path_for_new.clone()));
         });
     }
 
@@ -308,9 +304,10 @@ pub(super) fn toggle_project_collapsed(sidebar: &Sidebar, path: &Path) {
         sync_project_header_controls(sec, !sidebar.search_query.borrow().is_empty());
         !now_revealed
     };
-    if let Some(cb) = sidebar.on_toggle_collapse.borrow().as_ref() {
-        cb(path.to_path_buf(), now_collapsed);
-    }
+    sidebar.emit(SidebarEvent::ToggleProjectCollapse(
+        path.to_path_buf(),
+        now_collapsed,
+    ));
 }
 
 pub(super) fn show_project_menu(
@@ -357,14 +354,12 @@ pub(super) fn show_project_menu(
 
     let new_btn = add_item("list-add-symbolic", "Новый чат в проекте", false);
     {
-        let cb = Rc::clone(&sidebar.on_new_chat_in_project);
+        let eh = Rc::clone(&sidebar.event_handler);
         let p = path.to_path_buf();
         let pop = popover.clone();
         new_btn.connect_clicked(move |_| {
             pop.popdown();
-            if let Some(cb) = cb.borrow().as_ref() {
-                cb(p.clone());
-            }
+            emit_sidebar_event(&eh, SidebarEvent::NewChatInProject(p.clone()));
         });
     }
 
@@ -380,14 +375,12 @@ pub(super) fn show_project_menu(
         ),
     ] {
         let btn = add_item(icon, label, false);
-        let cb = Rc::clone(&sidebar.on_project_action);
+        let eh = Rc::clone(&sidebar.event_handler);
         let p = path.to_path_buf();
         let pop = popover.clone();
         btn.connect_clicked(move |_| {
             pop.popdown();
-            if let Some(cb) = cb.borrow().as_ref() {
-                cb(p.clone(), action);
-            }
+            emit_sidebar_event(&eh, SidebarEvent::ProjectAction(p.clone(), action));
         });
     }
 
@@ -434,14 +427,12 @@ pub(super) fn show_project_menu(
         remove_btn.set_tooltip_text(Some("Нельзя убрать единственный проект"));
     }
     {
-        let cb = Rc::clone(&sidebar.on_remove_project);
+        let eh = Rc::clone(&sidebar.event_handler);
         let p = path.to_path_buf();
         let pop = popover.clone();
         remove_btn.connect_clicked(move |_| {
             pop.popdown();
-            if let Some(cb) = cb.borrow().as_ref() {
-                cb(p.clone());
-            }
+            emit_sidebar_event(&eh, SidebarEvent::RemoveProject(p.clone()));
         });
     }
 

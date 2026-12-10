@@ -62,7 +62,7 @@ impl FilesPanel {
             let target = match validate_and_resolve_new_entry(&parent_dir, &raw) {
                 Ok(t) => t,
                 Err(msg) => {
-                    (p.on_toast)(&msg);
+                    p.emit_toast(&msg);
                     return;
                 }
             };
@@ -73,7 +73,7 @@ impl FilesPanel {
                 if let Some(par) = target.parent()
                     && let Err(e) = std::fs::create_dir_all(par)
                 {
-                    (p.on_toast)(&format!("Ошибка создания папки: {e}"));
+                    p.emit_toast(&format!("Ошибка создания папки: {e}"));
                     return;
                 }
                 std::fs::File::create_new(&target).map(|_| ())
@@ -96,11 +96,11 @@ impl FilesPanel {
                     if !is_dir {
                         p.emit_open_file(target);
                     } else {
-                        (p.on_toast)("Папка создана");
+                        p.emit_toast("Папка создана");
                     }
                 }
                 Err(err) => {
-                    (p.on_toast)(&format!("Не удалось создать: {err}"));
+                    p.emit_toast(&format!("Не удалось создать: {err}"));
                 }
             }
         });
@@ -147,7 +147,7 @@ impl FilesPanel {
             let target = match validate_and_resolve_rename(&old_path, &raw) {
                 Ok(t) => t,
                 Err(msg) => {
-                    (p.on_toast)(&msg);
+                    p.emit_toast(&msg);
                     return;
                 }
             };
@@ -170,10 +170,10 @@ impl FilesPanel {
                     }
                     p.rebuild_tree();
                     p.emit_fs_changed(true);
-                    (p.on_toast)("Переименовано");
+                    p.emit_toast("Переименовано");
                 }
                 Err(err) => {
-                    (p.on_toast)(&format!("Ошибка переименования: {err}"));
+                    p.emit_toast(&format!("Ошибка переименования: {err}"));
                 }
             }
         });
@@ -247,10 +247,10 @@ impl FilesPanel {
                         p.rebuild_filter_results();
                     }
                     p.emit_fs_changed(true);
-                    (p.on_toast)(msg);
+                    p.emit_toast(msg);
                 }
                 Err(err) => {
-                    (p.on_toast)(&format!("Не удалось удалить: {err}"));
+                    p.emit_toast(&format!("Не удалось удалить: {err}"));
                 }
             }
         });

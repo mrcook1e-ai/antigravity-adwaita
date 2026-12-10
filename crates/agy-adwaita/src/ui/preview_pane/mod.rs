@@ -27,6 +27,62 @@ use self::shell::{ModulePanel, build_module_panel, build_shell_chrome, wire_resi
 use self::tab_bar::build_preview_tabs_panel;
 use self::tabs::PreviewTabState;
 
+/// Typed events emitted by [`PreviewPane`] and its embedded [`files_panel::FilesPanel`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum PreviewEvent {
+    Close,
+    Toast(String),
+    OpenExternalFile(PathBuf),
+    OpenUri(String),
+    RefreshGit,
+    OpenGitChange {
+        rel_path: String,
+        untracked: bool,
+    },
+    StageGitChange {
+        rel_path: String,
+        stage: bool,
+    },
+    RevertGitChange {
+        rel_path: String,
+        untracked: bool,
+    },
+    AttachGitDiff,
+    OpenSubagent {
+        child_session_id: String,
+        role: String,
+    },
+    RunTerminal(String),
+    AttachTerminalOutput {
+        command: String,
+        output: String,
+    },
+    OpenWorkspaceFile(PathBuf),
+    MentionPath(PathBuf),
+    WorkspaceFsChanged {
+        structural: bool,
+    },
+    LayoutChanged(RightPaneLayout),
+    ResizeDrag {
+        delta_x: f64,
+        drag_end: bool,
+    },
+}
+
+pub(in crate::ui::preview_pane) type PreviewEventHandler =
+    Rc<RefCell<Option<Rc<dyn Fn(PreviewEvent)>>>>;
+
+pub(in crate::ui::preview_pane) fn emit_preview_event(
+    handler: &PreviewEventHandler,
+    ev: PreviewEvent,
+) {
+    // Clone the Rc and drop the RefCell borrow before invoking so handlers remain re-entrant.
+    let cb = handler.borrow().clone();
+    if let Some(cb) = cb {
+        cb(ev);
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct TabPageSlot {
     pub page: adw::TabPage,
@@ -88,44 +144,17 @@ pub struct PreviewPane {
     pub(super) term_attach_btn: gtk::Button,
     pub(super) items: Rc<RefCell<Vec<PreviewItem>>>,
     pub(super) code_line_numbers: Rc<Cell<bool>>,
-    pub(super) on_toast: Rc<dyn Fn(&str)>,
-    pub(super) on_open_file: Rc<dyn Fn(PathBuf)>,
-    pub(super) on_open_uri: Rc<dyn Fn(&str)>,
-    on_refresh_git: Rc<RefCell<Option<Box<dyn Fn()>>>>,
-    on_open_git_change: Rc<RefCell<Option<Box<dyn Fn(String, bool)>>>>,
-    pub(super) on_stage_git_change: Rc<RefCell<Option<Box<dyn Fn(String, bool)>>>>,
-    pub(super) on_revert_git_change: Rc<RefCell<Option<Box<dyn Fn(String, bool)>>>>,
-    on_attach_git_diff: Rc<RefCell<Option<Box<dyn Fn()>>>>,
-    on_open_subagent: Rc<RefCell<Option<Box<dyn Fn(String, String)>>>>,
-    on_run_terminal: Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-    on_attach_terminal_output: Rc<RefCell<Option<Box<dyn Fn(String, String)>>>>,
-    pub(super) on_layout_changed: Rc<RefCell<Option<Box<dyn Fn(RightPaneLayout)>>>>,
-    on_resize_drag: Rc<RefCell<Option<Box<dyn Fn(f64, bool)>>>>,
+    pub(in crate::ui::preview_pane) event_handler: PreviewEventHandler,
 }
 
 impl PreviewPane {
-    pub fn new<FClose, FToast, FOpenFile, FOpenUri>(
-        on_close: FClose,
-        on_toast: FToast,
-        on_open_file: FOpenFile,
-        on_open_uri: FOpenUri,
-        code_line_numbers: Rc<Cell<bool>>,
-    ) -> Self
-    where
-        FClose: Fn() + 'static,
-        FToast: Fn(&str) + 'static,
-        FOpenFile: Fn(PathBuf) + 'static,
-        FOpenUri: Fn(&str) + 'static,
-    {
-        let mut shell_widgets = build_shell_chrome(on_close);
-
-        let on_toast_rc: Rc<dyn Fn(&str)> = Rc::new(on_toast);
-        let on_open_file_rc: Rc<dyn Fn(PathBuf)> = Rc::new(on_open_file);
+    pub fn new(code_line_numbers: Rc<Cell<bool>>) -> Self {
+        let event_handler: PreviewEventHandler = Rc::new(RefCell::new(None));
+        let mut shell_widgets = build_shell_chrome(&event_handler);
 
         // Module bodies
         let preview_widgets = build_preview_tabs_panel();
-        let files_panel =
-            files_panel::FilesPanel::new(Rc::clone(&on_toast_rc), Rc::clone(&on_open_file_rc));
+        let files_panel = files_panel::FilesPanel::new(Rc::clone(&event_handler));
         let objects_widgets = objects::build_objects_panel();
         let git_widgets = git_panel::build_git_panel();
         let agent_widgets = agent_panel::build_agent_panel();
@@ -141,8 +170,9 @@ impl PreviewPane {
             (RightModuleId::Agent, agent_widgets.scroll.clone().upcast()),
         ];
         for (id, body) in primary_bodies {
-            let (btn, title, badge) = shell_widgets.primary_tabs.remove(&id).unwrap();
-            mod_map.insert(id, build_module_panel(id, body, btn, title, badge));
+            if let Some((btn, title, badge)) = shell_widgets.primary_tabs.remove(&id) {
+                mod_map.insert(id, build_module_panel(id, body, btn, title, badge));
+            }
         }
         mod_map.insert(
             RightModuleId::Terminal,
@@ -155,24 +185,6 @@ impl PreviewPane {
             ),
         );
 
-        let on_refresh_git: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::new(RefCell::new(None));
-        let on_open_git_change: Rc<RefCell<Option<Box<dyn Fn(String, bool)>>>> =
-            Rc::new(RefCell::new(None));
-        let on_stage_git_change: Rc<RefCell<Option<Box<dyn Fn(String, bool)>>>> =
-            Rc::new(RefCell::new(None));
-        let on_revert_git_change: Rc<RefCell<Option<Box<dyn Fn(String, bool)>>>> =
-            Rc::new(RefCell::new(None));
-        let on_attach_git_diff: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::new(RefCell::new(None));
-        let on_open_subagent: Rc<RefCell<Option<Box<dyn Fn(String, String)>>>> =
-            Rc::new(RefCell::new(None));
-        let on_run_terminal: Rc<RefCell<Option<Box<dyn Fn(String)>>>> =
-            Rc::new(RefCell::new(None));
-        let on_attach_terminal_output: Rc<RefCell<Option<Box<dyn Fn(String, String)>>>> =
-            Rc::new(RefCell::new(None));
-        let on_layout_changed: Rc<RefCell<Option<Box<dyn Fn(RightPaneLayout)>>>> =
-            Rc::new(RefCell::new(None));
-        let on_resize_drag: Rc<RefCell<Option<Box<dyn Fn(f64, bool)>>>> =
-            Rc::new(RefCell::new(None));
         let git_changes: Rc<RefCell<Vec<GitFileChange>>> = Rc::new(RefCell::new(Vec::new()));
         let agent_subagents: Rc<RefCell<Vec<SubagentItem>>> = Rc::new(RefCell::new(Vec::new()));
         let term_last_output: Rc<RefCell<Option<(String, String)>>> = Rc::new(RefCell::new(None));
@@ -226,45 +238,16 @@ impl PreviewPane {
             term_attach_btn: term_widgets.attach_btn.clone(),
             items: Rc::new(RefCell::new(Vec::new())),
             code_line_numbers,
-            on_toast: Rc::clone(&on_toast_rc),
-            on_open_file: on_open_file_rc,
-            on_open_uri: Rc::new(on_open_uri),
-            on_refresh_git: Rc::clone(&on_refresh_git),
-            on_open_git_change: Rc::clone(&on_open_git_change),
-            on_stage_git_change,
-            on_revert_git_change,
-            on_attach_git_diff: Rc::clone(&on_attach_git_diff),
-            on_open_subagent: Rc::clone(&on_open_subagent),
-            on_run_terminal: Rc::clone(&on_run_terminal),
-            on_attach_terminal_output: Rc::clone(&on_attach_terminal_output),
-            on_layout_changed,
-            on_resize_drag: Rc::clone(&on_resize_drag),
+            event_handler: Rc::clone(&event_handler),
         };
 
-        wire_resize_handle(&shell_widgets.resize_handle, &on_resize_drag);
+        wire_resize_handle(&shell_widgets.resize_handle, &event_handler);
         pane.wire_shell_controls(&mode_btn);
         pane.wire_preview_tabs(&preview_widgets);
 
-        terminal::wire_terminal_panel(
-            &term_widgets,
-            &term_last_output,
-            &on_run_terminal,
-            &on_attach_terminal_output,
-        );
-        agent_panel::wire_agent_panel(
-            &agent_widgets,
-            &pane,
-            &agent_subagents,
-            &on_open_subagent,
-            &on_toast_rc,
-        );
-        git_panel::wire_git_panel(
-            &git_widgets,
-            &git_changes,
-            &on_refresh_git,
-            &on_attach_git_diff,
-            &on_open_git_change,
-        );
+        terminal::wire_terminal_panel(&term_widgets, &term_last_output, &event_handler);
+        agent_panel::wire_agent_panel(&agent_widgets, &pane, &agent_subagents, &event_handler);
+        git_panel::wire_git_panel(&git_widgets, &git_changes, &event_handler);
         objects::wire_objects_panel(&objects_widgets, &pane);
 
         pane.sync_tab_chrome();
@@ -287,56 +270,12 @@ impl PreviewPane {
         self.layout.borrow().normalized()
     }
 
-    pub fn connect_layout_changed<F: Fn(RightPaneLayout) + 'static>(&self, cb: F) {
-        *self.on_layout_changed.borrow_mut() = Some(Box::new(cb));
+    pub fn connect_event<F: Fn(PreviewEvent) + 'static>(&self, cb: F) {
+        *self.event_handler.borrow_mut() = Some(Rc::new(cb));
     }
 
-    pub fn connect_resize_drag<F: Fn(f64, bool) + 'static>(&self, cb: F) {
-        *self.on_resize_drag.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_refresh_git<F: Fn() + 'static>(&self, cb: F) {
-        *self.on_refresh_git.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_open_git_change<F: Fn(String, bool) + 'static>(&self, cb: F) {
-        *self.on_open_git_change.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_stage_git_change<F: Fn(String, bool) + 'static>(&self, cb: F) {
-        *self.on_stage_git_change.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_revert_git_change<F: Fn(String, bool) + 'static>(&self, cb: F) {
-        *self.on_revert_git_change.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_attach_git_diff<F: Fn() + 'static>(&self, cb: F) {
-        *self.on_attach_git_diff.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_open_subagent<F: Fn(String, String) + 'static>(&self, cb: F) {
-        *self.on_open_subagent.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_run_terminal<F: Fn(String) + 'static>(&self, cb: F) {
-        *self.on_run_terminal.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_attach_terminal_output<F: Fn(String, String) + 'static>(&self, cb: F) {
-        *self.on_attach_terminal_output.borrow_mut() = Some(Box::new(cb));
-    }
-
-    pub fn connect_open_workspace_file<F: Fn(PathBuf) + 'static>(&self, cb: F) {
-        self.files_panel.connect_open_workspace_file(cb);
-    }
-
-    pub fn connect_mention_path<F: Fn(PathBuf) + 'static>(&self, cb: F) {
-        self.files_panel.connect_mention_path(cb);
-    }
-
-    pub fn connect_workspace_fs_changed<F: Fn(bool) + 'static>(&self, cb: F) {
-        self.files_panel.connect_fs_changed(cb);
+    pub(super) fn emit(&self, ev: PreviewEvent) {
+        emit_preview_event(&self.event_handler, ev);
     }
 
     pub fn set_workspace(&self, cwd: &Path, additional_dirs: &[String]) {
@@ -452,4 +391,38 @@ pub(super) fn build_empty_placeholder(
     description: &str,
 ) -> gtk::Box {
     build_empty_placeholder_parts(icon_name, title, description).0
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::{PreviewEvent, PreviewEventHandler, emit_preview_event};
+
+    #[test]
+    fn preview_emit_is_reentrant_when_replacing_handler_and_reemitting() {
+        let handler: PreviewEventHandler = Rc::new(RefCell::new(None));
+        let seen: Rc<RefCell<Vec<PreviewEvent>>> = Rc::new(RefCell::new(Vec::new()));
+
+        let h_inner = Rc::clone(&handler);
+        let seen_inner = Rc::clone(&seen);
+        *handler.borrow_mut() = Some(Rc::new(move |ev| {
+            seen_inner.borrow_mut().push(ev.clone());
+            if matches!(ev, PreviewEvent::RefreshGit) {
+                let seen_nested = Rc::clone(&seen_inner);
+                *h_inner.borrow_mut() = Some(Rc::new(move |nested| {
+                    seen_nested.borrow_mut().push(nested);
+                }));
+                emit_preview_event(&h_inner, PreviewEvent::Close);
+            }
+        }));
+
+        emit_preview_event(&handler, PreviewEvent::RefreshGit);
+
+        assert_eq!(
+            *seen.borrow(),
+            vec![PreviewEvent::RefreshGit, PreviewEvent::Close]
+        );
+    }
 }

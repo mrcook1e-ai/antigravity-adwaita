@@ -6,6 +6,8 @@ use gtk::prelude::*;
 
 use crate::state::InboxEntry;
 
+use super::{SidebarEvent, SidebarEventHandler, emit_sidebar_event};
+
 pub(super) struct InboxWidgets {
     pub(super) section: gtk::Box,
     pub(super) count_label: gtk::Label,
@@ -111,13 +113,9 @@ pub(super) fn build_inbox() -> InboxWidgets {
     }
 }
 
-pub(super) fn wire_inbox(
-    inbox: &InboxWidgets,
-    on_select_session: &Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
-    on_dismiss_all_inbox: &Rc<RefCell<Option<Box<dyn Fn()>>>>,
-) {
+pub(super) fn wire_inbox(inbox: &InboxWidgets, event_handler: &SidebarEventHandler) {
     let entries_ref = Rc::clone(&inbox.entries);
-    let select_cb = Rc::clone(on_select_session);
+    let eh_sel = Rc::clone(event_handler);
     inbox.list.connect_row_activated(move |_, row| {
         let idx = row.index();
         if idx < 0 {
@@ -127,18 +125,14 @@ pub(super) fn wire_inbox(
             .borrow()
             .get(idx as usize)
             .map(|e| e.session_id.clone());
-        if let Some(sid) = sid
-            && let Some(cb) = select_cb.borrow().as_ref()
-        {
-            cb(sid);
+        if let Some(sid) = sid {
+            emit_sidebar_event(&eh_sel, SidebarEvent::SelectSession(sid));
         }
     });
 
-    let dismiss_all_cb = Rc::clone(on_dismiss_all_inbox);
+    let eh_clear = Rc::clone(event_handler);
     inbox.clear_btn.connect_clicked(move |_| {
-        if let Some(cb) = dismiss_all_cb.borrow().as_ref() {
-            cb();
-        }
+        emit_sidebar_event(&eh_clear, SidebarEvent::DismissAllInbox);
     });
 }
 
@@ -146,7 +140,7 @@ pub(super) fn wire_inbox(
 pub(super) fn set_inbox(
     inbox: &InboxWidgets,
     entries: Vec<InboxEntry>,
-    on_dismiss_inbox: &Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
+    event_handler: &SidebarEventHandler,
 ) {
     if *inbox.entries.borrow() == entries {
         return;
@@ -223,11 +217,9 @@ pub(super) fn set_inbox(
                 .css_classes(["flat", "circular", "sidebar-inbox-dismiss"])
                 .build();
             let sid = entry.session_id.clone();
-            let cb_ref = Rc::clone(on_dismiss_inbox);
+            let eh = Rc::clone(event_handler);
             dismiss_btn.connect_clicked(move |_| {
-                if let Some(cb) = cb_ref.borrow().as_ref() {
-                    cb(sid.clone());
-                }
+                emit_sidebar_event(&eh, SidebarEvent::DismissInbox(sid.clone()));
             });
             row_box.append(&dismiss_btn);
         }

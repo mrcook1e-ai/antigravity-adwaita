@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk4 as gtk;
@@ -6,7 +5,7 @@ use gtk::prelude::*;
 
 use crate::state::{GitRepoInfo, folder_display_name};
 
-use super::Composer;
+use super::{Composer, ComposerEvent, ComposerEventHandler, emit_composer_event};
 
 pub(super) struct GitFooterWidgets {
     pub footer_strip: gtk::Box,
@@ -137,13 +136,11 @@ impl Composer {
             );
             let btn = build_popover_check_row(&title, wt.is_current);
             let target_path = wt.path.clone();
-            let on_wt = Rc::clone(&self.on_select_worktree);
+            let eh = Rc::clone(&self.event_handler);
             let pop_c = wt_pop.clone();
             btn.connect_clicked(move |_| {
                 pop_c.popdown();
-                if let Some(cb) = on_wt.borrow().as_ref() {
-                    cb(target_path.clone());
-                }
+                emit_composer_event(&eh, ComposerEvent::SelectWorktree(target_path.clone()));
             });
             wt_pop_box.append(&btn);
         }
@@ -155,7 +152,8 @@ impl Composer {
                 &wt_pop,
                 "Новая ветка worktree…",
                 "Создать новый Git worktree",
-                Rc::clone(&self.on_create_worktree),
+                Rc::clone(&self.event_handler),
+                ComposerEvent::CreateWorktree,
             );
         } else {
             let hint = gtk::Label::builder()
@@ -220,14 +218,12 @@ impl Composer {
             let btn = build_popover_check_row(b, b == curr);
             let target = b.clone();
             let curr_owned = curr.clone();
-            let on_branch = Rc::clone(&self.on_branch_changed);
+            let eh = Rc::clone(&self.event_handler);
             let pop_c = branch_pop.clone();
             btn.connect_clicked(move |_| {
                 pop_c.popdown();
                 if target != curr_owned {
-                    if let Some(cb) = on_branch.borrow().as_ref() {
-                        cb(target.clone());
-                    }
+                    emit_composer_event(&eh, ComposerEvent::BranchChanged(target.clone()));
                 }
             });
             branch_pop_box.append(&btn);
@@ -239,7 +235,8 @@ impl Composer {
             &branch_pop,
             "Новая ветка…",
             "Создать и переключить ветку (git checkout -b)",
-            Rc::clone(&self.on_create_branch),
+            Rc::clone(&self.event_handler),
+            ComposerEvent::CreateBranch,
         );
 
         let br_btn_inner = gtk::Box::builder()
@@ -299,11 +296,9 @@ impl Composer {
                 vec!["flat", "caption", "dim-label", "composer-git-btn"]
             })
             .build();
-        let on_open_git = Rc::clone(&self.on_open_git_panel);
+        let eh = Rc::clone(&self.event_handler);
         status_btn.connect_clicked(move |_| {
-            if let Some(cb) = on_open_git.borrow().as_ref() {
-                cb();
-            }
+            emit_composer_event(&eh, ComposerEvent::OpenGitPanel);
         });
         self.git_status_box.append(&status_btn);
     }
@@ -343,7 +338,8 @@ fn append_create_entry_row(
     popover: &gtk::Popover,
     placeholder: &str,
     tooltip: &str,
-    on_submit: Rc<RefCell<Option<Box<dyn Fn(String)>>>>,
+    event_handler: ComposerEventHandler,
+    make_event: fn(String) -> ComposerEvent,
 ) {
     let create_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -364,9 +360,7 @@ fn append_create_entry_row(
         let name = e_clone.text().trim().to_string();
         if !name.is_empty() {
             pop_c.popdown();
-            if let Some(cb) = on_submit.borrow().as_ref() {
-                cb(name);
-            }
+            emit_composer_event(&event_handler, make_event(name));
         }
     });
     let s1 = Rc::clone(&submit);
