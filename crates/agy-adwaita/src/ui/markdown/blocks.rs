@@ -100,7 +100,7 @@ fn render_event_slice(
                 // Check for standalone DisplayMath block (`$$ ... $$`)
                 if para_events.len() == 1 {
                     if let Event::DisplayMath(tex) = &para_events[0] {
-                        widgets.push(build_math_block(tex).upcast());
+                        widgets.push(build_math_block(tex, callbacks).upcast());
                         continue;
                     }
                 }
@@ -235,7 +235,7 @@ fn render_event_slice(
             }
             Event::DisplayMath(tex) => {
                 flush_loose(&mut loose_inline, &mut widgets);
-                widgets.push(build_math_block(tex).upcast());
+                widgets.push(build_math_block(tex, callbacks).upcast());
                 *idx += 1;
             }
             Event::Html(html) if is_details_open(html) => {

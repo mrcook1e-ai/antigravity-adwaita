@@ -144,17 +144,41 @@ impl CodeBlockWidget {
                 let raw_info = info_for_prev.borrow().clone();
                 let (disp_lang, _) = normalize_language_id(&raw_info);
                 let line_cnt = code_txt.lines().count().max(1);
-                preview_cb(PreviewItem {
-                    id: format!("code:{}:{}:{}", disp_lang, code_txt.len(), line_cnt),
-                    title: format!("Код ({disp_lang})"),
-                    subtitle: Some(format!("{line_cnt} строк")),
-                    icon_name: "text-x-generic-symbolic",
-                    badge: Some(disp_lang.clone()),
-                    kind: PreviewObjectKind::Code {
-                        lang: raw_info,
-                        code: code_txt,
-                    },
-                });
+                let lower = disp_lang.to_ascii_lowercase();
+                if lower == "mermaid" {
+                    preview_cb(PreviewItem {
+                        id: format!("mermaid:{}:{}", code_txt.len(), line_cnt),
+                        title: "Диаграмма Mermaid".to_string(),
+                        subtitle: Some(format!("{line_cnt} строк")),
+                        icon_name: "view-reveal-symbolic",
+                        badge: Some("mermaid".to_string()),
+                        kind: PreviewObjectKind::Mermaid {
+                            source: code_txt,
+                            file_path: None,
+                        },
+                    });
+                } else if matches!(lower.as_str(), "latex" | "tex" | "math") {
+                    preview_cb(PreviewItem {
+                        id: format!("latex:{}:{}", code_txt.len(), line_cnt),
+                        title: "Формула LaTeX".to_string(),
+                        subtitle: Some(format!("{line_cnt} строк")),
+                        icon_name: "accessories-calculator-symbolic",
+                        badge: Some("LaTeX".to_string()),
+                        kind: PreviewObjectKind::Latex { source: code_txt },
+                    });
+                } else {
+                    preview_cb(PreviewItem {
+                        id: format!("code:{}:{}:{}", disp_lang, code_txt.len(), line_cnt),
+                        title: format!("Код ({disp_lang})"),
+                        subtitle: Some(format!("{line_cnt} строк")),
+                        icon_name: "text-x-generic-symbolic",
+                        badge: Some(disp_lang.clone()),
+                        kind: PreviewObjectKind::Code {
+                            lang: raw_info,
+                            code: code_txt,
+                        },
+                    });
+                }
             });
             header.append(&preview_btn);
         }

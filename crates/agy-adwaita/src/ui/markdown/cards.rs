@@ -137,22 +137,57 @@ pub(super) fn build_alert_card(kind: BlockQuoteKind, children: Vec<gtk::Widget>)
     card
 }
 
-pub(super) fn build_math_block(tex: &str) -> gtk::ScrolledWindow {
+pub(super) fn build_math_block(tex: &str, callbacks: &MarkdownCallbacks) -> gtk::Box {
+    let trimmed = tex.trim().to_string();
+    let wrap = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .valign(gtk::Align::Center)
+        .css_classes(["md-math-block"])
+        .build();
+
     let lbl = gtk::Label::builder()
-        .label(tex.trim())
+        .label(&trimmed)
         .halign(gtk::Align::Start)
         .xalign(0.0)
         .selectable(true)
         .css_classes(["monospace", "md-math-text"])
         .build();
-    gtk::ScrolledWindow::builder()
+    let scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Automatic)
         .vscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_width(false)
         .propagate_natural_height(true)
-        .css_classes(["md-math-block"])
+        .hexpand(true)
         .child(&lbl)
-        .build()
+        .build();
+    wrap.append(&scroller);
+
+    if let Some(preview_cb) = callbacks.on_preview.clone() {
+        let btn = gtk::Button::builder()
+            .icon_name("view-reveal-symbolic")
+            .tooltip_text("Открыть рендер формулы LaTeX/KaTeX в панели предпросмотра")
+            .focus_on_click(false)
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "circular", "capsule-mini-btn"])
+            .build();
+        btn.connect_clicked(move |_| {
+            let line_cnt = trimmed.lines().count().max(1);
+            preview_cb(PreviewItem {
+                id: format!("latex:{}:{}", trimmed.len(), line_cnt),
+                title: "Формула LaTeX".to_string(),
+                subtitle: Some(format!("{line_cnt} строк")),
+                icon_name: "accessories-calculator-symbolic",
+                badge: Some("LaTeX".to_string()),
+                kind: PreviewObjectKind::Latex {
+                    source: trimmed.clone(),
+                },
+            });
+        });
+        wrap.append(&btn);
+    }
+
+    wrap
 }
 
 pub(super) fn build_details_card(summary: &str, children: Vec<gtk::Widget>) -> gtk::Box {
