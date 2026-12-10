@@ -7,11 +7,14 @@ use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
-use crate::ui::markdown::take_smooth_prefix;
+use crate::state::truncate_chars;
+use crate::ui::markdown::{MarkdownCallbacks, MarkdownView};
 
 const THOUGHT_TICK_INTERVAL_MS: u64 = 200;
+const SUMMARY_MAX_CHARS: usize = 96;
 
-/// Sleek collapsible thinking capsule with lightbulb icon (`emoji-objects-symbolic`) and live timer.
+/// Sleek collapsible thinking capsule with lightbulb icon (`emoji-objects-symbolic`),
+/// live timer, and native GTK4 Markdown body (`MarkdownView`, zero WebView).
 pub(super) struct ThoughtBlockWidget {
     pub(super) container: gtk::Box,
     header_label: gtk::Label,
@@ -19,23 +22,17 @@ pub(super) struct ThoughtBlockWidget {
     thought_icon: gtk::Image,
     disclosure_icon: gtk::Image,
     revealer: gtk::Revealer,
-    body_label: gtk::Label,
+    md_view: MarkdownView,
     started_at: Instant,
     finished: Rc<Cell<bool>>,
-    raw_text: String,
-    pending_text: String,
+    full_text: String,
 }
 
 impl ThoughtBlockWidget {
-    pub(super) fn new() -> Self {
-        Self::build_inner(false)
-    }
+    pub(super) fn new_with_callbacks(mut callbacks: MarkdownCallbacks, replayed: bool) -> Self {
+        // Thoughts inside the chat feed must remain 100% WebView-free.
+        callbacks.render_inline_diagram = None;
 
-    pub(super) fn new_replayed() -> Self {
-        Self::build_inner(true)
-    }
-
-    fn build_inner(replayed: bool) -> Self {
         let container = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(2)
@@ -78,20 +75,14 @@ impl ThoughtBlockWidget {
             .css_classes(["flat", "quiet-disclosure-btn", "thought-capsule"])
             .build();
 
-        let body_label = gtk::Label::builder()
-            .halign(gtk::Align::Start)
-            .xalign(0.0)
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .selectable(true)
-            .css_classes(["thought-body"])
-            .build();
+        let md_view = MarkdownView::new(callbacks);
+        md_view.widget().add_css_class("thought-body");
 
         let revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideDown)
             .transition_duration(140)
             .reveal_child(false)
-            .child(&body_label)
+            .child(md_view.widget())
             .build();
 
         let rev_clone = revealer.clone();
@@ -135,40 +126,31 @@ impl ThoughtBlockWidget {
             thought_icon,
             disclosure_icon,
             revealer,
-            body_label,
+            md_view,
             started_at,
             finished,
-            raw_text: String::new(),
-            pending_text: String::new(),
+            full_text: String::new(),
         }
     }
 
     pub(super) fn push_chunk(&mut self, chunk: &str) {
-        self.pending_text.push_str(chunk);
+        self.full_text.push_str(chunk);
+        self.md_view.push_chunk(chunk);
     }
 
     pub(super) fn step_smooth(&mut self) -> bool {
-        let piece = take_smooth_prefix(&mut self.pending_text);
-        if !piece.is_empty() {
-            self.raw_text.push_str(&piece);
-            self.body_label.set_text(&self.raw_text);
-        }
-        !self.pending_text.is_empty()
+        self.md_view.step_smooth()
     }
 
     pub(super) fn flush(&mut self) {
-        if !self.pending_text.is_empty() {
-            self.raw_text.push_str(&self.pending_text);
-            self.pending_text.clear();
-            self.body_label.set_text(&self.raw_text);
-        }
+        self.md_view.flush();
     }
 
     pub(super) fn finish(&mut self) {
         if self.finished.get() {
             return;
         }
-        self.flush();
+        self.md_view.finish();
         self.finished.set(true);
         self.spinner.set_visible(false);
         self.thought_icon.set_visible(true);
@@ -177,5 +159,149 @@ impl ThoughtBlockWidget {
         self.revealer.set_reveal_child(false);
         let secs = self.started_at.elapsed().as_secs_f32();
         self.header_label.set_label(&format!("Думал {secs:.1}с"));
+    }
+
+    /// Returns the last non-empty meaningful line or heading from the thought stream,
+    /// useful for live status indicators such as `TaskActivityCard`.
+    pub(super) fn latest_summary_line(&self) -> Option<String> {
+        let src = if self.full_text.is_empty() {
+            self.md_view.raw_markdown()
+        } else {
+            &self.full_text
+        };
+        extract_latest_summary_line(src)
+    }
+}
+
+/// Extracts the last meaningful non-empty prose or heading line from Markdown thoughts,
+/// ignoring fenced code blocks, horizontal rules, and empty lines.
+pub(super) fn extract_latest_summary_line(markdown: &str) -> Option<String> {
+    let mut in_fence = false;
+    let mut latest: Option<String> = None;
+
+    for raw_line in markdown.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || trimmed.is_empty() {
+            continue;
+        }
+        if is_decorative_markdown_line(trimmed) {
+            continue;
+        }
+
+        let cleaned = clean_markdown_summary_line(trimmed);
+        if !cleaned.is_empty() {
+            latest = Some(truncate_chars(&cleaned, SUMMARY_MAX_CHARS));
+        }
+    }
+
+    latest
+}
+
+fn is_decorative_markdown_line(trimmed: &str) -> bool {
+    if trimmed.starts_with("<!--") && trimmed.ends_with("-->") {
+        return true;
+    }
+    let is_rule = trimmed.len() >= 3
+        && (trimmed.chars().all(|c| c == '-' || c == ' ')
+            || trimmed.chars().all(|c| c == '*' || c == ' ')
+            || trimmed.chars().all(|c| c == '_' || c == ' '));
+    if is_rule {
+        return true;
+    }
+    // Table separator rows like `| --- | :---: |`
+    if trimmed.starts_with('|')
+        && trimmed
+            .chars()
+            .all(|c| matches!(c, '|' | '-' | ':' | ' '))
+    {
+        return true;
+    }
+    false
+}
+
+fn clean_markdown_summary_line(line: &str) -> String {
+    let mut s = line.trim();
+
+    // Strip blockquote prefixes
+    while let Some(rest) = s.strip_prefix('>') {
+        s = rest.trim_start();
+    }
+
+    // Strip ATX heading markers (`### Title`)
+    let stripped_heading = s.trim_start_matches('#');
+    if stripped_heading.len() < s.len() && stripped_heading.starts_with(char::is_whitespace) {
+        s = stripped_heading.trim_start();
+    }
+
+    // Strip task list checkboxes and bullet prefixes
+    for prefix in ["- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "* [x] ", "- ", "* ", "+ "] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim_start();
+            break;
+        }
+    }
+
+    // Strip ordered list prefix like `1. ` or `12) `
+    if let Some(after_digits) = s
+        .find(['.', ')'])
+        .filter(|&idx| idx > 0 && idx <= 4 && s[..idx].chars().all(|c| c.is_ascii_digit()))
+    {
+        let rest = &s[after_digits + 1..];
+        if rest.starts_with(' ') {
+            s = rest.trim_start();
+        }
+    }
+
+    // Strip common inline Markdown emphasis/code markers cleanly
+    let plain = s
+        .replace("**", "")
+        .replace("__", "")
+        .replace("~~", "")
+        .replace('`', "");
+
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_latest_summary_line;
+
+    #[test]
+    fn extracts_last_heading_or_prose_line_ignoring_code_blocks() {
+        let md = "\
+### Inspecting parser
+Let's check `thought.rs` first.
+
+```rust
+# comment inside code should be ignored
+let x = 1;
+```
+
+- **Step 2:** Wire `MarkdownView` into `ThoughtBlockWidget`
+---
+";
+        assert_eq!(
+            extract_latest_summary_line(md).as_deref(),
+            Some("Step 2: Wire MarkdownView into ThoughtBlockWidget")
+        );
+    }
+
+    #[test]
+    fn returns_none_when_only_whitespace_or_code_fences() {
+        let md = "\n```sh\necho hi\n```\n---\n";
+        assert_eq!(extract_latest_summary_line(md), None);
+    }
+
+    #[test]
+    fn strips_numbered_list_and_blockquote_prefixes() {
+        let md = "> 12. Checking `AgyCliSettings` roundtrip";
+        assert_eq!(
+            extract_latest_summary_line(md).as_deref(),
+            Some("Checking AgyCliSettings roundtrip")
+        );
     }
 }

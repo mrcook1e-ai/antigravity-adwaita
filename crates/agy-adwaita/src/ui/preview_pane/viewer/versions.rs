@@ -271,11 +271,19 @@ pub(in crate::ui::preview_pane) fn build_save_payload(
         }
         PreviewObjectKind::InlineImage { bytes, .. } => Some(SaveAsPayload::Bytes(bytes.clone())),
         PreviewObjectKind::SubagentTranscript {
+            conversation_id,
             role,
             prompt_preview,
             output_preview,
             ..
         } => {
+            if let Some(cid) = conversation_id.as_deref()
+                && let Some(parsed) = crate::transcript::read_transcript(cid)
+            {
+                return Some(SaveAsPayload::Text(
+                    crate::transcript::format_transcript_as_markdown(&parsed, role),
+                ));
+            }
             let mut md = format!("# {role}\n\n");
             if let Some(p) = prompt_preview {
                 md.push_str(&format!("## Задание\n\n{p}\n\n"));

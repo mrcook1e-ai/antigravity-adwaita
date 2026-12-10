@@ -1,36 +1,1012 @@
 //! Live auto-refreshing read-only Subagent & Swarm Transcript viewer for `Просмотр`.
 //! Implemented by the `swarm-transcripts` track.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk4 as gtk;
+use gtk::gdk;
+use gtk::glib;
 use gtk::prelude::*;
+use libadwaita as adw;
 
-use super::super::{PreviewEventHandler, build_empty_placeholder};
+use crate::state::{TodoItem, TodoStatus, truncate_chars};
+use crate::transcript::{
+    ParsedTranscript, TranscriptEntry, TranscriptEntryKind, discover_child_conversation_id,
+    format_transcript_as_markdown, read_transcript, read_transcript_incremental,
+};
+
+use super::super::{PreviewEvent, PreviewEventHandler, emit_preview_event};
+use super::render::render_markdown_into_pad;
+
+const TRANSCRIPT_POLL_MS: u64 = 1500;
+const MAX_TOOL_RESULT_EXPANDED_CHARS: usize = 6000;
+
+struct TranscriptViewerState {
+    parent_session_id: String,
+    lookup_key: String,
+    role: String,
+    initial_model: Option<String>,
+    output_preview: Option<String>,
+    is_active: bool,
+    workspace_cwd: Option<PathBuf>,
+    code_line_numbers: Rc<Cell<bool>>,
+    event_handler: PreviewEventHandler,
+    resolved_cid: Option<String>,
+    parsed: Option<ParsedTranscript>,
+    rendered_entries: usize,
+    last_byte_offset: u64,
+    viewer_root: gtk::Box,
+    scroller: gtk::ScrolledWindow,
+    status_pill: gtk::Label,
+    model_badge: gtk::Label,
+    activity_lbl: gtk::Label,
+    copy_md_btn: gtk::Button,
+    open_acp_btn: gtk::Button,
+    steps_box: gtk::Box,
+    feed_box: gtk::Box,
+    fallback_box: gtk::Box,
+    poll_source: Option<glib::SourceId>,
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
     container: &gtk::Box,
     _meta_bar: &gtk::Box,
-    _conversation_id: Option<&str>,
-    _parent_session_id: &str,
+    conversation_id: Option<&str>,
+    parent_session_id: &str,
     role: &str,
-    _roster_name: Option<&str>,
-    _type_name: Option<&str>,
-    _model: Option<&str>,
-    _prompt_preview: Option<&str>,
-    _output_preview: Option<&str>,
-    _is_swarm: bool,
-    _is_active: bool,
-    _workspace_cwd: Option<PathBuf>,
-    _code_line_numbers: &Rc<Cell<bool>>,
-    _event_handler: &PreviewEventHandler,
+    roster_name: Option<&str>,
+    type_name: Option<&str>,
+    model: Option<&str>,
+    prompt_preview: Option<&str>,
+    output_preview: Option<&str>,
+    is_swarm: bool,
+    is_active: bool,
+    workspace_cwd: Option<PathBuf>,
+    code_line_numbers: &Rc<Cell<bool>>,
+    event_handler: &PreviewEventHandler,
 ) {
-    container.append(&build_empty_placeholder(
-        "agy-subagent-symbolic",
-        role,
-        "Загрузка транскрипта субагента…",
-    ));
+    let viewer_root = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(0)
+        .vexpand(true)
+        .hexpand(true)
+        .css_classes(["transcript-viewer"])
+        .build();
+
+    // Header toolbar
+    let toolbar = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .valign(gtk::Align::Center)
+        .css_classes(["workspace-sub-bar", "transcript-toolbar"])
+        .build();
+
+    let status_spinner = adw::Spinner::new();
+    status_spinner.set_visible(is_active);
+    toolbar.append(&status_spinner);
+
+    let status_pill = gtk::Label::builder()
+        .label(if is_active {
+            "● Работает"
+        } else {
+            "✓ Готов"
+        })
+        .css_classes(["caption", "subagent-type-pill"])
+        .build();
+    toolbar.append(&status_pill);
+
+    if let Some(kind) = type_name.map(str::trim).filter(|s| !s.is_empty()) {
+        toolbar.append(
+            &gtk::Label::builder()
+                .label(kind)
+                .css_classes(["caption", "structured-count-pill"])
+                .build(),
+        );
+    }
+
+    let clean_model = model
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "inherit")
+        .map(str::to_string);
+    let model_badge = gtk::Label::builder()
+        .label(clean_model.as_deref().unwrap_or(""))
+        .visible(clean_model.is_some())
+        .css_classes(["caption", "structured-count-pill", "monospace"])
+        .build();
+    toolbar.append(&model_badge);
+
+    let activity_lbl = gtk::Label::builder()
+        .halign(gtk::Align::Start)
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    toolbar.append(&activity_lbl);
+
+    let auto_toggle = gtk::ToggleButton::builder()
+        .label("Автообновление")
+        .active(is_active)
+        .tooltip_text("Автоматически обновлять локальный транскрипт каждые 1.5с")
+        .focus_on_click(false)
+        .css_classes(["flat", "caption", "web-console-toggle"])
+        .build();
+    toolbar.append(&auto_toggle);
+
+    let refresh_btn = gtk::Button::builder()
+        .icon_name("view-refresh-symbolic")
+        .tooltip_text("Обновить транскрипт")
+        .focus_on_click(false)
+        .css_classes(["flat", "circular", "capsule-mini-btn"])
+        .build();
+    toolbar.append(&refresh_btn);
+
+    let copy_md_btn = gtk::Button::builder()
+        .icon_name("edit-copy-symbolic")
+        .tooltip_text("Копировать полный транскрипт как Markdown")
+        .focus_on_click(false)
+        .visible(false)
+        .css_classes(["flat", "circular", "capsule-mini-btn"])
+        .build();
+    toolbar.append(&copy_md_btn);
+
+    let open_acp_btn = gtk::Button::builder()
+        .label("Открыть чат (ACP)")
+        .tooltip_text("Открыть дочернюю сессию субагента в чате")
+        .focus_on_click(false)
+        .visible(false)
+        .css_classes(["flat", "caption", "subagent-open-btn"])
+        .build();
+    toolbar.append(&open_acp_btn);
+
+    viewer_root.append(&toolbar);
+
+    // Body scroller
+    let body_content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .margin_top(12)
+        .margin_bottom(18)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+
+    if let Some(brief) = prompt_preview.map(str::trim).filter(|s| !s.is_empty()) {
+        let brief_card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .css_classes(["step-card", "transcript-brief-card"])
+            .build();
+        let brief_title = if is_swarm {
+            format!("Задание · {role}")
+        } else {
+            "Задание субагента".to_string()
+        };
+        brief_card.append(
+            &gtk::Label::builder()
+                .label(brief_title)
+                .halign(gtk::Align::Start)
+                .xalign(0.0)
+                .css_classes(["caption", "heading", "dim-label"])
+                .build(),
+        );
+        brief_card.append(
+            &gtk::Label::builder()
+                .label(brief)
+                .halign(gtk::Align::Fill)
+                .xalign(0.0)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .selectable(true)
+                .css_classes(["caption"])
+                .build(),
+        );
+        body_content.append(&brief_card);
+    }
+
+    let steps_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .visible(false)
+        .css_classes(["step-card", "plan-box", "transcript-steps-card"])
+        .build();
+    body_content.append(&steps_box);
+
+    let feed_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .css_classes(["transcript-feed"])
+        .build();
+    body_content.append(&feed_box);
+
+    let fallback_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .visible(false)
+        .build();
+    body_content.append(&fallback_box);
+
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .vexpand(true)
+        .hexpand(true)
+        .child(&body_content)
+        .build();
+    viewer_root.append(&scroller);
+    container.append(&viewer_root);
+
+    let lookup_key = roster_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(role)
+        .to_string();
+
+    let resolved_cid = conversation_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| discover_child_conversation_id(parent_session_id, &lookup_key));
+
+    let state = Rc::new(RefCell::new(TranscriptViewerState {
+        parent_session_id: parent_session_id.to_string(),
+        lookup_key,
+        role: role.to_string(),
+        initial_model: clean_model,
+        output_preview: output_preview
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        is_active,
+        workspace_cwd,
+        code_line_numbers: Rc::clone(code_line_numbers),
+        event_handler: Rc::clone(event_handler),
+        resolved_cid,
+        parsed: None,
+        rendered_entries: 0,
+        last_byte_offset: 0,
+        viewer_root: viewer_root.clone(),
+        scroller,
+        status_pill,
+        model_badge,
+        activity_lbl,
+        copy_md_btn: copy_md_btn.clone(),
+        open_acp_btn: open_acp_btn.clone(),
+        steps_box,
+        feed_box,
+        fallback_box,
+        poll_source: None,
+    }));
+
+    // Initial load
+    refresh_transcript(&state);
+
+    // Wire manual refresh
+    {
+        let st_ref = Rc::clone(&state);
+        refresh_btn.connect_clicked(move |_| {
+            refresh_transcript(&st_ref);
+        });
+    }
+
+    // Wire Copy Markdown
+    {
+        let st_ref = Rc::clone(&state);
+        copy_md_btn.connect_clicked(move |_| {
+            let (md_opt, eh) = {
+                let st = st_ref.borrow();
+                let md = st
+                    .parsed
+                    .as_ref()
+                    .map(|p| format_transcript_as_markdown(p, &st.role));
+                (md, Rc::clone(&st.event_handler))
+            };
+            if let Some(md) = md_opt {
+                if let Some(display) = gdk::Display::default() {
+                    display.clipboard().set_text(&md);
+                }
+                emit_preview_event(
+                    &eh,
+                    PreviewEvent::Toast("Транскрипт скопирован (Markdown)".to_string()),
+                );
+            }
+        });
+    }
+
+    // Wire Open ACP session
+    {
+        let st_ref = Rc::clone(&state);
+        open_acp_btn.connect_clicked(move |_| {
+            let (cid_opt, role_owned, eh) = {
+                let st = st_ref.borrow();
+                (
+                    st.resolved_cid.clone(),
+                    st.role.clone(),
+                    Rc::clone(&st.event_handler),
+                )
+            };
+            if let Some(child_session_id) = cid_opt {
+                emit_preview_event(
+                    &eh,
+                    PreviewEvent::OpenSubagent {
+                        child_session_id,
+                        role: role_owned,
+                    },
+                );
+            }
+        });
+    }
+
+    // Wire auto-refresh toggle and widget map/unmap lifecycle
+    {
+        let st_ref = Rc::clone(&state);
+        auto_toggle.connect_toggled(move |btn| {
+            if btn.is_active() {
+                refresh_transcript(&st_ref);
+                start_polling(&st_ref, btn);
+            } else {
+                stop_polling(&st_ref);
+            }
+        });
+    }
+
+    {
+        let st_ref = Rc::clone(&state);
+        let toggle_ref = auto_toggle.clone();
+        viewer_root.connect_map(move |_| {
+            refresh_transcript(&st_ref);
+            if toggle_ref.is_active() {
+                start_polling(&st_ref, &toggle_ref);
+            }
+        });
+    }
+
+    {
+        let st_ref = Rc::clone(&state);
+        viewer_root.connect_unmap(move |_| {
+            stop_polling(&st_ref);
+        });
+    }
+
+    if auto_toggle.is_active() && viewer_root.is_mapped() {
+        start_polling(&state, &auto_toggle);
+    }
+}
+
+fn start_polling(state: &Rc<RefCell<TranscriptViewerState>>, auto_toggle: &gtk::ToggleButton) {
+    if state.borrow().poll_source.is_some() {
+        return;
+    }
+    let weak_root = state.borrow().viewer_root.downgrade();
+    let weak_toggle = auto_toggle.downgrade();
+    let st_ref = Rc::clone(state);
+
+    let sid = glib::timeout_add_local(Duration::from_millis(TRANSCRIPT_POLL_MS), move || {
+        let Some(root) = weak_root.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        let Some(toggle) = weak_toggle.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if !root.is_mapped() || !toggle.is_active() {
+            if let Ok(mut st) = st_ref.try_borrow_mut() {
+                st.poll_source = None;
+            }
+            return glib::ControlFlow::Break;
+        }
+        refresh_transcript(&st_ref);
+        glib::ControlFlow::Continue
+    });
+
+    state.borrow_mut().poll_source = Some(sid);
+}
+
+fn stop_polling(state: &Rc<RefCell<TranscriptViewerState>>) {
+    if let Some(sid) = state.borrow_mut().poll_source.take() {
+        sid.remove();
+    }
+}
+
+fn refresh_transcript(state: &Rc<RefCell<TranscriptViewerState>>) {
+    let mut st = state.borrow_mut();
+
+    if st.resolved_cid.is_none() {
+        st.resolved_cid = discover_child_conversation_id(&st.parent_session_id, &st.lookup_key);
+    }
+
+    let cid_opt = st.resolved_cid.clone();
+    st.open_acp_btn.set_visible(cid_opt.is_some());
+    if let Some(cid) = &cid_opt {
+        st.open_acp_btn
+            .set_tooltip_text(Some(&format!("Открыть дочернюю сессию ACP ({cid})")));
+    }
+
+    let mut changed = false;
+    let mut reset_feed = false;
+
+    if let Some(cid) = &cid_opt {
+        if let Some(existing) = st.parsed.as_mut() {
+            let prev_offset = existing.byte_offset;
+            if let Some(true) = read_transcript_incremental(cid, existing) {
+                changed = true;
+                if existing.byte_offset < prev_offset {
+                    reset_feed = true;
+                }
+            }
+        } else if let Some(fresh) = read_transcript(cid) {
+            st.parsed = Some(fresh);
+            changed = true;
+            reset_feed = true;
+        }
+    }
+
+    let has_local = st.parsed.is_some();
+    st.copy_md_btn.set_visible(has_local);
+    st.fallback_box.set_visible(!has_local);
+    st.feed_box.set_visible(has_local);
+
+    if let Some(parsed) = st.parsed.clone() {
+        let model_txt = st
+            .initial_model
+            .clone()
+            .or_else(|| parsed.model.clone());
+        if let Some(m) = model_txt {
+            st.model_badge.set_label(&m);
+            st.model_badge.set_visible(true);
+        }
+
+        st.status_pill.remove_css_class("tool-status-ok");
+        st.status_pill.remove_css_class("todo-status-active");
+        if st.is_active {
+            st.status_pill.set_label("● Работает");
+            st.status_pill.add_css_class("todo-status-active");
+        } else {
+            st.status_pill.set_label("Локальный транскрипт");
+            st.status_pill.add_css_class("tool-status-ok");
+        }
+
+        let summary = parsed
+            .live_activity_summary(st.is_active)
+            .unwrap_or_else(|| format!("Записей: {}", parsed.entries.len()));
+        st.activity_lbl.set_label(&summary);
+
+        if changed || st.rendered_entries == 0 {
+            let was_at_bottom = is_scrolled_near_bottom(&st.scroller);
+            render_steps_checklist(&st.steps_box, &parsed.latest_steps);
+
+            if reset_feed {
+                while let Some(c) = st.feed_box.first_child() {
+                    st.feed_box.remove(&c);
+                }
+                st.rendered_entries = 0;
+            }
+
+            if parsed.entries.len() > st.rendered_entries {
+                let start = st.rendered_entries;
+                for entry in &parsed.entries[start..] {
+                    let row = build_entry_widget(
+                        entry,
+                        st.workspace_cwd.clone(),
+                        &st.code_line_numbers,
+                        &st.event_handler,
+                    );
+                    st.feed_box.append(&row);
+                }
+                st.rendered_entries = parsed.entries.len();
+            }
+            st.last_byte_offset = parsed.byte_offset;
+
+            if was_at_bottom {
+                let adj = st.scroller.vadjustment();
+                glib::idle_add_local_once(move || {
+                    let target = (adj.upper() - adj.page_size()).max(0.0);
+                    adj.set_value(target);
+                });
+            }
+        }
+    } else {
+        st.status_pill.remove_css_class("tool-status-ok");
+        st.status_pill.remove_css_class("todo-status-active");
+        st.status_pill.set_label("Только сводка ACP");
+        st.activity_lbl.set_label(if st.is_active {
+            "Ожидание локального лога…"
+        } else {
+            "Локальный транскрипт не найден"
+        });
+        st.steps_box.set_visible(false);
+        render_acp_fallback(&st);
+    }
+}
+
+fn is_scrolled_near_bottom(scroller: &gtk::ScrolledWindow) -> bool {
+    let adj = scroller.vadjustment();
+    let overflow = adj.upper() - adj.page_size();
+    overflow <= 24.0 || (overflow - adj.value()) <= 48.0
+}
+
+fn render_steps_checklist(steps_box: &gtk::Box, steps: &[TodoItem]) {
+    while let Some(c) = steps_box.first_child() {
+        steps_box.remove(&c);
+    }
+    if steps.is_empty() {
+        steps_box.set_visible(false);
+        return;
+    }
+    let done = steps
+        .iter()
+        .filter(|s| matches!(s.status, TodoStatus::Done))
+        .count();
+    steps_box.append(
+        &gtk::Label::builder()
+            .label(format!("План шагов ({done}/{})", steps.len()))
+            .halign(gtk::Align::Start)
+            .xalign(0.0)
+            .css_classes(["caption", "heading", "dim-label"])
+            .build(),
+    );
+
+    for item in steps {
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .valign(gtk::Align::Start)
+            .build();
+        let (marker, css) = match item.status {
+            TodoStatus::Done => ("✓", "tool-status-ok"),
+            TodoStatus::InProgress => ("●", "todo-status-active"),
+            TodoStatus::Failed => ("✕", "tool-status-fail"),
+            TodoStatus::Skipped => ("–", "dim-label"),
+            TodoStatus::Pending => ("○", "dim-label"),
+        };
+        row.append(
+            &gtk::Label::builder()
+                .label(marker)
+                .css_classes(["caption", css])
+                .build(),
+        );
+        row.append(
+            &gtk::Label::builder()
+                .label(&item.title)
+                .halign(gtk::Align::Start)
+                .xalign(0.0)
+                .hexpand(true)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .css_classes(match item.status {
+                    TodoStatus::Done | TodoStatus::Skipped => vec!["caption", "dim-label"],
+                    TodoStatus::InProgress => vec!["caption", "heading"],
+                    _ => vec!["caption"],
+                })
+                .build(),
+        );
+        steps_box.append(&row);
+    }
+    steps_box.set_visible(true);
+}
+
+fn build_entry_widget(
+    entry: &TranscriptEntry,
+    workspace_cwd: Option<PathBuf>,
+    code_line_numbers: &Rc<Cell<bool>>,
+    event_handler: &PreviewEventHandler,
+) -> gtk::Widget {
+    match &entry.kind {
+        TranscriptEntryKind::UserMessage(text) => {
+            let card = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(4)
+                .css_classes(["user-prompt-card", "transcript-user-card"])
+                .build();
+            card.append(
+                &gtk::Label::builder()
+                    .label("Запрос")
+                    .halign(gtk::Align::Start)
+                    .css_classes(["caption", "heading", "dim-label"])
+                    .build(),
+            );
+            card.append(
+                &gtk::Label::builder()
+                    .label(text)
+                    .halign(gtk::Align::Fill)
+                    .xalign(0.0)
+                    .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
+                    .selectable(true)
+                    .build(),
+            );
+            card.upcast()
+        }
+        TranscriptEntryKind::Thinking(thought) => {
+            let wrap = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(2)
+                .build();
+
+            let inner_hdr = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(6)
+                .valign(gtk::Align::Center)
+                .build();
+            let bulb = gtk::Image::from_icon_name("dialog-information-symbolic");
+            bulb.add_css_class("capsule-icon");
+            inner_hdr.append(&bulb);
+            inner_hdr.append(
+                &gtk::Label::builder()
+                    .label(format!("Размышления · шаг {}", entry.step_index))
+                    .halign(gtk::Align::Start)
+                    .css_classes(["caption", "dim-label"])
+                    .build(),
+            );
+            let chev = gtk::Image::from_icon_name("pan-end-symbolic");
+            chev.add_css_class("dim-label");
+            inner_hdr.append(&chev);
+
+            let btn = gtk::Button::builder()
+                .child(&inner_hdr)
+                .halign(gtk::Align::Start)
+                .focus_on_click(false)
+                .css_classes(["flat", "quiet-disclosure-btn", "thought-capsule"])
+                .build();
+
+            let body_lbl = gtk::Label::builder()
+                .label(thought)
+                .halign(gtk::Align::Fill)
+                .xalign(0.0)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .selectable(true)
+                .css_classes(["thought-body"])
+                .build();
+
+            let rev = gtk::Revealer::builder()
+                .transition_type(gtk::RevealerTransitionType::SlideDown)
+                .transition_duration(120)
+                .reveal_child(false)
+                .child(&body_lbl)
+                .build();
+
+            let rev_c = rev.clone();
+            let chev_c = chev.clone();
+            btn.connect_clicked(move |_| {
+                let next = !rev_c.reveals_child();
+                rev_c.set_reveal_child(next);
+                chev_c.set_icon_name(Some(if next {
+                    "pan-down-symbolic"
+                } else {
+                    "pan-end-symbolic"
+                }));
+            });
+
+            wrap.append(&btn);
+            wrap.append(&rev);
+            wrap.upcast()
+        }
+        TranscriptEntryKind::ToolCall {
+            name,
+            summary,
+            args_preview,
+        } => {
+            let pill = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(0)
+                .css_classes(["step-capsule", "transcript-tool-pill"])
+                .build();
+
+            let hdr = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(7)
+                .valign(gtk::Align::Center)
+                .margin_top(5)
+                .margin_bottom(5)
+                .margin_start(9)
+                .margin_end(8)
+                .build();
+
+            let ic = gtk::Image::from_icon_name(tool_icon_for_name(name));
+            ic.add_css_class("tool-kind-icon");
+            hdr.append(&ic);
+
+            hdr.append(
+                &gtk::Label::builder()
+                    .label(summary)
+                    .halign(gtk::Align::Start)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(["caption", "capsule-title"])
+                    .build(),
+            );
+
+            if let Some(args) = args_preview {
+                let chev = gtk::Image::from_icon_name("pan-end-symbolic");
+                chev.add_css_class("dim-label");
+                let toggle = gtk::Button::builder()
+                    .child(&chev)
+                    .tooltip_text("Показать параметры вызова")
+                    .focus_on_click(false)
+                    .css_classes(["flat", "circular", "capsule-mini-btn"])
+                    .build();
+                hdr.append(&toggle);
+
+                let args_lbl = gtk::Label::builder()
+                    .label(args)
+                    .halign(gtk::Align::Fill)
+                    .xalign(0.0)
+                    .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
+                    .selectable(true)
+                    .margin_start(9)
+                    .margin_end(9)
+                    .margin_bottom(8)
+                    .css_classes(["permission-preview", "caption"])
+                    .build();
+                let rev = gtk::Revealer::builder()
+                    .transition_type(gtk::RevealerTransitionType::SlideDown)
+                    .reveal_child(false)
+                    .child(&args_lbl)
+                    .build();
+                let rev_c = rev.clone();
+                let chev_c = chev.clone();
+                toggle.connect_clicked(move |_| {
+                    let next = !rev_c.reveals_child();
+                    rev_c.set_reveal_child(next);
+                    chev_c.set_icon_name(Some(if next {
+                        "pan-down-symbolic"
+                    } else {
+                        "pan-end-symbolic"
+                    }));
+                });
+
+                pill.append(&hdr);
+                pill.append(&rev);
+            } else {
+                pill.append(&hdr);
+            }
+
+            pill.upcast()
+        }
+        TranscriptEntryKind::ToolResult { preview, failed } => {
+            let pill = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(0)
+                .css_classes(["explore-capsule", "transcript-result-pill"])
+                .build();
+
+            let first_line = preview.lines().next().unwrap_or(preview.as_str()).trim();
+            let short_line = truncate_chars(first_line, 86);
+            let is_expandable = preview.len() > short_line.len() || preview.contains('\n');
+
+            let hdr = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(7)
+                .valign(gtk::Align::Center)
+                .margin_top(4)
+                .margin_bottom(4)
+                .margin_start(9)
+                .margin_end(8)
+                .build();
+
+            let ic = gtk::Image::from_icon_name(if *failed {
+                "dialog-error-symbolic"
+            } else {
+                "emblem-ok-symbolic"
+            });
+            ic.add_css_class(if *failed {
+                "tool-status-fail"
+            } else {
+                "tool-status-ok"
+            });
+            hdr.append(&ic);
+
+            hdr.append(
+                &gtk::Label::builder()
+                    .label(short_line)
+                    .halign(gtk::Align::Start)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(["caption", "dim-label", "monospace"])
+                    .build(),
+            );
+
+            if is_expandable {
+                let chev = gtk::Image::from_icon_name("pan-end-symbolic");
+                chev.add_css_class("dim-label");
+                let toggle = gtk::Button::builder()
+                    .child(&chev)
+                    .tooltip_text("Показать полный вывод шага")
+                    .focus_on_click(false)
+                    .css_classes(["flat", "circular", "capsule-mini-btn"])
+                    .build();
+                hdr.append(&toggle);
+
+                let out_lbl = gtk::Label::builder()
+                    .label(truncate_chars(preview, MAX_TOOL_RESULT_EXPANDED_CHARS))
+                    .halign(gtk::Align::Fill)
+                    .xalign(0.0)
+                    .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
+                    .selectable(true)
+                    .margin_start(9)
+                    .margin_end(9)
+                    .margin_bottom(8)
+                    .css_classes(["permission-preview", "caption"])
+                    .build();
+                let rev = gtk::Revealer::builder()
+                    .transition_type(gtk::RevealerTransitionType::SlideDown)
+                    .reveal_child(false)
+                    .child(&out_lbl)
+                    .build();
+                let rev_c = rev.clone();
+                let chev_c = chev.clone();
+                toggle.connect_clicked(move |_| {
+                    let next = !rev_c.reveals_child();
+                    rev_c.set_reveal_child(next);
+                    chev_c.set_icon_name(Some(if next {
+                        "pan-down-symbolic"
+                    } else {
+                        "pan-end-symbolic"
+                    }));
+                });
+
+                pill.append(&hdr);
+                pill.append(&rev);
+            } else {
+                pill.append(&hdr);
+            }
+
+            pill.upcast()
+        }
+        TranscriptEntryKind::AssistantMessage(md) => {
+            let pad = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .margin_top(2)
+                .margin_bottom(2)
+                .css_classes(["assistant-message", "transcript-assistant-msg"])
+                .build();
+            render_markdown_into_pad(&pad, md, workspace_cwd, code_line_numbers, event_handler);
+            pad.upcast()
+        }
+        TranscriptEntryKind::StepsUpdate(steps) => {
+            let done = steps
+                .iter()
+                .filter(|s| matches!(s.status, TodoStatus::Done))
+                .count();
+            let row = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(6)
+                .halign(gtk::Align::Start)
+                .css_classes(["quiet-disclosure-btn"])
+                .build();
+            row.append(&gtk::Image::from_icon_name("view-list-symbolic"));
+            row.append(
+                &gtk::Label::builder()
+                    .label(format!("Обновлён план: {done}/{} выполнено", steps.len()))
+                    .css_classes(["caption", "dim-label"])
+                    .build(),
+            );
+            row.upcast()
+        }
+    }
+}
+
+fn render_acp_fallback(st: &TranscriptViewerState) {
+    while let Some(c) = st.fallback_box.first_child() {
+        st.fallback_box.remove(&c);
+    }
+
+    if let Some(out) = &st.output_preview {
+        let out_card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .css_classes(["step-card"])
+            .build();
+        out_card.append(
+            &gtk::Label::builder()
+                .label("Последний вывод ACP")
+                .halign(gtk::Align::Start)
+                .css_classes(["caption", "heading", "dim-label"])
+                .build(),
+        );
+        out_card.append(
+            &gtk::Label::builder()
+                .label(out)
+                .halign(gtk::Align::Fill)
+                .xalign(0.0)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .selectable(true)
+                .css_classes(["caption"])
+                .build(),
+        );
+        st.fallback_box.append(&out_card);
+    }
+
+    let note_card = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .css_classes(["step-card"])
+        .build();
+
+    let hdr = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .valign(gtk::Align::Center)
+        .build();
+    let ic = gtk::Image::from_icon_name("agy-subagent-symbolic");
+    ic.add_css_class("dim-label");
+    hdr.append(&ic);
+    hdr.append(
+        &gtk::Label::builder()
+            .label("Локальный транскрипт Agy не найден")
+            .halign(gtk::Align::Start)
+            .css_classes(["heading", "caption"])
+            .build(),
+    );
+    note_card.append(&hdr);
+
+    let desc = match &st.resolved_cid {
+        Some(cid) => format!(
+            "Файл ~/.gemini/antigravity-cli/brain/{cid}/.system_generated/logs/transcript.jsonl ещё не создан или используется другой ACP-бэкенд / mock-режим."
+        ),
+        None => "ID дочерней сессии ещё не передан ACP-сервером, либо используется mock-режим / сторонний ACP-бэкенд без локального журнала brain.".to_string(),
+    };
+    note_card.append(
+        &gtk::Label::builder()
+            .label(desc)
+            .halign(gtk::Align::Fill)
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .css_classes(["dim-label", "caption"])
+            .build(),
+    );
+
+    if let Some(cid) = st.resolved_cid.clone() {
+        let btn = gtk::Button::builder()
+            .label("Открыть чат (ACP)")
+            .halign(gtk::Align::Start)
+            .focus_on_click(false)
+            .css_classes(["suggested-action", "caption"])
+            .build();
+        let eh = Rc::clone(&st.event_handler);
+        let role_owned = st.role.clone();
+        btn.connect_clicked(move |_| {
+            emit_preview_event(
+                &eh,
+                PreviewEvent::OpenSubagent {
+                    child_session_id: cid.clone(),
+                    role: role_owned.clone(),
+                },
+            );
+        });
+        note_card.append(&btn);
+    }
+
+    st.fallback_box.append(&note_card);
+}
+
+fn tool_icon_for_name(name: &str) -> &'static str {
+    let lower = name.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "read_file" | "view_file" | "view_file_outline" | "view_code_item" => {
+            "text-x-generic-symbolic"
+        }
+        "edit_file"
+        | "write_file"
+        | "replace_file_content"
+        | "multi_replace_file_content"
+        | "write_to_file" => "document-edit-symbolic",
+        "run_command" | "bash" | "execute" | "command" => "utilities-terminal-symbolic",
+        "grep_search" | "find_by_name" | "list_dir" | "search_files" => "system-search-symbolic",
+        "search_web" | "read_url_content" | "fetch" => "web-browser-symbolic",
+        "swarm" | "invoke_subagent" | "spawn_agent" | "post_message" | "read_board" | "swarm_wait" => {
+            "agy-subagent-symbolic"
+        }
+        _ => "system-run-symbolic",
+    }
 }

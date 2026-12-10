@@ -470,6 +470,34 @@ impl MainWindow {
             w_open.open_subagent_session(child_sid, parent_sid.clone(), role, cwd_for_sub.clone());
         });
 
+        let w_ans = self.clone();
+        let sid_ans = session_id.clone();
+        let on_send_answer: Rc<dyn Fn(String)> = Rc::new(move |answer| {
+            let trimmed = answer.trim().to_string();
+            if trimmed.is_empty() {
+                return;
+            }
+            let (is_active, is_busy) = {
+                let st = w_ans.state.borrow();
+                let is_active = st.active_session_id.as_deref() == Some(sid_ans.as_str());
+                let is_busy = st
+                    .sessions
+                    .get(&sid_ans)
+                    .is_some_and(|s| s.status.is_busy());
+                (is_active, is_busy)
+            };
+            if is_active && !is_busy {
+                w_ans.submit_user_prompt(crate::state::ComposerSubmission {
+                    text: trimmed,
+                    attachments: Vec::new(),
+                    is_shell_command: false,
+                });
+            } else {
+                w_ans.composer.insert_prompt_text(&trimmed, false);
+                w_ans.show_toast("Ответ добавлен в поле ввода");
+            }
+        });
+
         ChatView::new(
             session_id,
             self.markdown_callbacks(session_cwd),
@@ -480,6 +508,7 @@ impl MainWindow {
             on_todos_changed,
             on_subagents_changed,
             on_open_subagent,
+            on_send_answer,
         )
     }
 

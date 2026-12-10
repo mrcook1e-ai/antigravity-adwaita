@@ -951,3 +951,77 @@ async fn flush_events_deterministically_orders_session_load_replay_before_comple
     assert_eq!(seen.last().copied(), Some("session_loaded"));
     assert!(seen[..seen.len() - 1].iter().all(|&t| t == "update"));
 }
+
+#[tokio::test]
+async fn mock_output2_turns_stream_task_terminal_clarification_and_image_blocks() {
+    let (client, mut events) = spawn_in_memory_mock(Duration::ZERO);
+    client
+        .initialize(InitializeParams::default_for_client("test-ui", "0.4"))
+        .await
+        .unwrap();
+    let sess = client
+        .session_new(SessionNewParams::new("/tmp"))
+        .await
+        .unwrap();
+
+    // 1. Multi-step task activity turn with terminal raw_output and 2 file diffs
+    let res_task = client
+        .session_prompt_text(&sess.session_id, "run task tools")
+        .await
+        .unwrap();
+    assert_eq!(res_task.stop_reason, StopReason::EndTurn);
+
+    // 2. Clarification turn
+    let res_clarify = client
+        .session_prompt_text(&sess.session_id, "clarify options")
+        .await
+        .unwrap();
+    assert_eq!(res_clarify.stop_reason, StopReason::EndTurn);
+
+    // 3. Model image block turn
+    let res_media = client
+        .session_prompt_text(&sess.session_id, "show image media")
+        .await
+        .unwrap();
+    assert_eq!(res_media.stop_reason, StopReason::EndTurn);
+
+    let mut saw_terminal_with_raw_out = false;
+    let mut saw_clarification = false;
+    let mut saw_image = false;
+    let mut diff_count = 0usize;
+
+    while let Ok(ev) = events.try_recv() {
+        if let AcpEvent::SessionUpdate(n) = ev {
+            match n.update {
+                SessionUpdate::ToolCall(tc) => {
+                    if tc.title == "ask_question" {
+                        saw_clarification = true;
+                    }
+                    for item in &tc.content {
+                        match item {
+                            ToolCallContent::Terminal { .. }
+                                if tc.raw_output.is_some() =>
+                            {
+                                saw_terminal_with_raw_out = true;
+                            }
+                            ToolCallContent::Diff { .. } => diff_count += 1,
+                            _ => {}
+                        }
+                    }
+                }
+                SessionUpdate::AgentMessageChunk {
+                    content: ContentBlock::Image { mime_type, data, .. },
+                } if mime_type == "image/png" && !data.is_empty() => {
+                    saw_image = true;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    assert!(saw_terminal_with_raw_out, "expected Terminal with raw_output");
+    assert!(diff_count >= 2, "expected >=2 diffs for RecapCard, got {diff_count}");
+    assert!(saw_clarification, "expected ask_question tool call");
+    assert!(saw_image, "expected ContentBlock::Image from model");
+    client.shutdown().await;
+}

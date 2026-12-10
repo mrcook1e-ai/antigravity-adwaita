@@ -449,7 +449,13 @@ async fn handle_prompt(state: Arc<ServerState>, id: RequestId, params: Value) {
     let stop_reason = if prompt_text.contains("slow") || prompt_text.contains("cancel") {
         run_slow_cancellable_turn(&state, &sid, &cancel).await
     } else if prompt_text.contains("permission") {
-        run_permission_turn(&state, &sid).await
+        run_permission_turn(&state, &sid, prompt_text.contains("diff")).await
+    } else if prompt_text.contains("clarify") || prompt_text.contains("question") {
+        run_clarification_turn(&state, &sid).await
+    } else if prompt_text.contains("image") || prompt_text.contains("media") {
+        run_media_turn(&state, &sid).await
+    } else if prompt_text.contains("task") || prompt_text.contains("tools") {
+        run_task_activity_turn(&state, &sid).await
     } else if prompt_text.contains("edit") {
         run_edit_turn(&state, &sid).await
     } else if prompt_text.contains("swarm") {
@@ -833,31 +839,55 @@ async fn run_swarm_turn(state: &ServerState, sid: &str) -> &'static str {
     "end_turn"
 }
 
-async fn run_permission_turn(state: &ServerState, sid: &str) -> &'static str {
-    let tool_call = ToolCallUpdateInfo {
-        tool_call_id: "tc-exec-1".into(),
-        title: Some("Run cargo test".into()),
-        kind: Some(ToolKind::Execute),
-        status: Some(ToolCallStatus::Pending),
-        content: Some(vec![ToolCallContent::Content {
-            content: ContentBlock::text("cargo test --workspace"),
-        }]),
-        locations: None,
-        raw_input: Some(json!({ "command": "cargo test --workspace" })),
-        raw_output: None,
-        extra: Default::default(),
+async fn run_permission_turn(state: &ServerState, sid: &str, with_diff: bool) -> &'static str {
+    let tool_call = if with_diff {
+        ToolCallUpdateInfo {
+            tool_call_id: "tc-perm-diff-1".into(),
+            title: Some("Edit src/config.rs".into()),
+            kind: Some(ToolKind::Edit),
+            status: Some(ToolCallStatus::Pending),
+            content: Some(vec![ToolCallContent::Diff {
+                path: "src/config.rs".into(),
+                old_text: Some("pub const SANDBOX: bool = false;\n".into()),
+                new_text: "pub const SANDBOX: bool = true;\n".into(),
+            }]),
+            locations: Some(vec![ToolCallLocation {
+                path: "src/config.rs".into(),
+                line: Some(1),
+            }]),
+            raw_input: Some(json!({ "Path": "src/config.rs" })),
+            raw_output: None,
+            extra: Default::default(),
+        }
+    } else {
+        ToolCallUpdateInfo {
+            tool_call_id: "tc-exec-1".into(),
+            title: Some("Run cargo test".into()),
+            kind: Some(ToolKind::Execute),
+            status: Some(ToolCallStatus::Pending),
+            content: Some(vec![ToolCallContent::Content {
+                content: ContentBlock::text("cargo test --workspace"),
+            }]),
+            locations: None,
+            raw_input: Some(json!({ "command": "cargo test --workspace" })),
+            raw_output: None,
+            extra: Default::default(),
+        }
     };
 
     state.send_update(
         sid,
         SessionUpdate::ToolCall(ToolCallInfo {
-            tool_call_id: "tc-exec-1".into(),
-            title: "Run cargo test".into(),
-            kind: Some(ToolKind::Execute),
+            tool_call_id: tool_call.tool_call_id.clone(),
+            title: tool_call
+                .title
+                .clone()
+                .unwrap_or_else(|| "Run cargo test".into()),
+            kind: tool_call.kind.clone(),
             status: Some(ToolCallStatus::Pending),
             content: Vec::new(),
             locations: Vec::new(),
-            raw_input: Some(json!({ "command": "cargo test --workspace" })),
+            raw_input: tool_call.raw_input.clone(),
             raw_output: None,
             extra: Default::default(),
         }),
@@ -899,7 +929,7 @@ async fn run_permission_turn(state: &ServerState, sid: &str) -> &'static str {
             state.send_update(
                 sid,
                 SessionUpdate::ToolCallUpdate(ToolCallUpdateInfo {
-                    tool_call_id: "tc-exec-1".into(),
+                    tool_call_id: tool_call.tool_call_id.clone(),
                     title: None,
                     kind: None,
                     status: Some(ToolCallStatus::Completed),
@@ -918,7 +948,7 @@ async fn run_permission_turn(state: &ServerState, sid: &str) -> &'static str {
             state.send_update(
                 sid,
                 SessionUpdate::ToolCallUpdate(ToolCallUpdateInfo {
-                    tool_call_id: "tc-exec-1".into(),
+                    tool_call_id: tool_call.tool_call_id.clone(),
                     title: None,
                     kind: None,
                     status: Some(ToolCallStatus::Failed),
@@ -969,6 +999,227 @@ async fn run_edit_turn(state: &ServerState, sid: &str) -> &'static str {
         sid,
         SessionUpdate::AgentMessageChunk {
             content: ContentBlock::text("Updated `src/main.rs`."),
+        },
+    );
+    "end_turn"
+}
+
+async fn run_task_activity_turn(state: &ServerState, sid: &str) -> &'static str {
+    state.send_update(
+        sid,
+        SessionUpdate::AgentThoughtChunk {
+            content: ContentBlock::text(
+                "### План проверки\n1. Проверю конфигурацию `agy-proxied`\n2. Обновлю конфиг и запущу тесты",
+            ),
+        },
+    );
+    state.send_update(
+        sid,
+        SessionUpdate::ToolCall(ToolCallInfo {
+            tool_call_id: "tc-task-steps-1".into(),
+            title: "update_steps".into(),
+            kind: Some(ToolKind::Other("other".into())),
+            status: Some(ToolCallStatus::Completed),
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: Some(json!({
+                "steps": [
+                    { "title": "Проверить окружение и прокси", "status": "in_progress" },
+                    { "title": "Обновить файлы конфигурации", "status": "pending" },
+                    { "title": "Прогнать проверку", "status": "pending" }
+                ]
+            })),
+            raw_output: Some(json!({ "output": "OK" })),
+            extra: Default::default(),
+        }),
+    );
+    state.send_update(
+        sid,
+        SessionUpdate::ToolCall(ToolCallInfo {
+            tool_call_id: "tc-task-read-1".into(),
+            title: "Read src/config.rs".into(),
+            kind: Some(ToolKind::Read),
+            status: Some(ToolCallStatus::Completed),
+            content: Vec::new(),
+            locations: vec![ToolCallLocation {
+                path: "src/config.rs".into(),
+                line: Some(1),
+            }],
+            raw_input: Some(json!({ "Path": "src/config.rs" })),
+            raw_output: None,
+            extra: Default::default(),
+        }),
+    );
+    state.send_update(
+        sid,
+        SessionUpdate::ToolCall(ToolCallInfo {
+            tool_call_id: "tc-task-term-1".into(),
+            title: "isled --doctor".into(),
+            kind: Some(ToolKind::Execute),
+            status: Some(ToolCallStatus::Completed),
+            content: vec![ToolCallContent::Terminal {
+                terminal_id: "term-doctor-1".into(),
+            }],
+            locations: Vec::new(),
+            raw_input: Some(json!({ "command": "isled --doctor" })),
+            raw_output: Some(json!({
+                "stdout": "isled 1.8.2\nService: running\nAntigravity: signed in",
+                "exitCode": 0
+            })),
+            extra: Default::default(),
+        }),
+    );
+    maybe_sleep(state.config.chunk_delay).await;
+
+    state.send_update(
+        sid,
+        SessionUpdate::ToolCall(ToolCallInfo {
+            tool_call_id: "tc-task-steps-2".into(),
+            title: "update_steps".into(),
+            kind: Some(ToolKind::Other("other".into())),
+            status: Some(ToolCallStatus::Completed),
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: Some(json!({
+                "steps": [
+                    { "title": "Проверить окружение и прокси", "status": "done" },
+                    { "title": "Обновить файлы конфигурации", "status": "in_progress" },
+                    { "title": "Прогнать проверку", "status": "pending" }
+                ]
+            })),
+            raw_output: Some(json!({ "output": "OK" })),
+            extra: Default::default(),
+        }),
+    );
+    state.send_update(
+        sid,
+        SessionUpdate::ToolCall(ToolCallInfo {
+            tool_call_id: "tc-task-edit-1".into(),
+            title: "Edit src/config.rs".into(),
+            kind: Some(ToolKind::Edit),
+            status: Some(ToolCallStatus::Completed),
+            content: vec![ToolCallContent::Diff {
+                path: "src/config.rs".into(),
+                old_text: Some("pub const BIN: &str = \"agy\";\n".into()),
+                new_text: "pub const BIN: &str = \"agy-proxied\";\n".into(),
+            }],
+            locations: vec![ToolCallLocation {
+                path: "src/config.rs".into(),
+                line: Some(1),
+            }],
+            raw_input: None,
+            raw_output: None,
+            extra: Default::default(),
+        }),
+    );
+    state.send_update(
+        sid,
+        SessionUpdate::ToolCall(ToolCallInfo {
+            tool_call_id: "tc-task-edit-2".into(),
+            title: "Edit src/proxy.rs".into(),
+            kind: Some(ToolKind::Edit),
+            status: Some(ToolCallStatus::Completed),
+            content: vec![ToolCallContent::Diff {
+                path: "src/proxy.rs".into(),
+                old_text: Some("let retry = 1;\n".into()),
+                new_text: "let retry = 3;\nlet backoff = true;\n".into(),
+            }],
+            locations: vec![ToolCallLocation {
+                path: "src/proxy.rs".into(),
+                line: Some(4),
+            }],
+            raw_input: None,
+            raw_output: None,
+            extra: Default::default(),
+        }),
+    );
+    state.send_update(
+        sid,
+        SessionUpdate::ToolCall(ToolCallInfo {
+            tool_call_id: "tc-task-steps-3".into(),
+            title: "update_steps".into(),
+            kind: Some(ToolKind::Other("other".into())),
+            status: Some(ToolCallStatus::Completed),
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: Some(json!({
+                "steps": [
+                    { "title": "Проверить окружение и прокси", "status": "done" },
+                    { "title": "Обновить файлы конфигурации", "status": "done" },
+                    { "title": "Прогнать проверку", "status": "done" }
+                ]
+            })),
+            raw_output: Some(json!({ "output": "OK" })),
+            extra: Default::default(),
+        }),
+    );
+
+    let msg = "Все 3 шага выполнены: прокси проверен, обновлены `src/config.rs` и `src/proxy.rs`.";
+    state.send_update(
+        sid,
+        SessionUpdate::AgentMessageChunk {
+            content: ContentBlock::text(msg),
+        },
+    );
+    if let Some(s) = state.sessions.lock().await.get_mut(sid) {
+        s.history.push(("task".to_string(), msg.to_string()));
+    }
+    "end_turn"
+}
+
+async fn run_clarification_turn(state: &ServerState, sid: &str) -> &'static str {
+    state.send_update(
+        sid,
+        SessionUpdate::ToolCall(ToolCallInfo {
+            tool_call_id: "tc-clarify-1".into(),
+            title: "ask_question".into(),
+            kind: Some(ToolKind::Other("other".into())),
+            status: Some(ToolCallStatus::InProgress),
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: Some(json!({
+                "questions": [
+                    {
+                        "question": "Какой режим песочницы использовать?",
+                        "options": ["Включить Sandbox (рекомендуется)", "Отключить Sandbox"],
+                        "is_multi_select": false
+                    },
+                    {
+                        "question": "Какие форматы экспортировать?",
+                        "options": ["Markdown", "JSON", "HTML"],
+                        "is_multi_select": true
+                    }
+                ]
+            })),
+            raw_output: None,
+            extra: Default::default(),
+        }),
+    );
+    let msg = "Выберите подходящие параметры в карточке выше.";
+    state.send_update(
+        sid,
+        SessionUpdate::AgentMessageChunk {
+            content: ContentBlock::text(msg),
+        },
+    );
+    "end_turn"
+}
+
+async fn run_media_turn(state: &ServerState, sid: &str) -> &'static str {
+    // Valid 1x1 blue PNG encoded in base64
+    const SAMPLE_PNG_B64: &str =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPj/HwADBwIAMCbHYQAAAABJRU5ErkJggg==";
+    state.send_update(
+        sid,
+        SessionUpdate::AgentMessageChunk {
+            content: ContentBlock::image(SAMPLE_PNG_B64, "image/png"),
+        },
+    );
+    let msg = "Сгенерировано превью изображения (нажмите, чтобы открыть в панели предпросмотра).";
+    state.send_update(
+        sid,
+        SessionUpdate::AgentMessageChunk {
+            content: ContentBlock::text(msg),
         },
     );
     "end_turn"

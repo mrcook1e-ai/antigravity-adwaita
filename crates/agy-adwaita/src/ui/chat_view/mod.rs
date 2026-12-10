@@ -31,9 +31,10 @@ use crate::ui::markdown::{MarkdownCallbacks, MarkdownView};
 
 use self::subagent_dock::SubagentCornerDock;
 use self::subagent_parser::SubagentToolRole;
+use self::swarm_card::InlineSwarmCard;
+use self::task_card::TaskActivityCard;
 use self::thought::ThoughtBlockWidget;
 use self::timeline_rail::TimelineRail;
-use self::tool_cards::{ExploreGroupWidget, StandaloneToolCard};
 
 #[allow(unused_imports)]
 pub use self::subagent_parser::{
@@ -44,13 +45,12 @@ pub use self::subagent_parser::{
 const SMOOTH_STREAM_FRAME_MS: u64 = 16;
 
 enum ToolHandle {
-    Grouped {
-        group: Rc<RefCell<ExploreGroupWidget>>,
-        index: usize,
+    TaskActivity {
+        card: Rc<RefCell<TaskActivityCard>>,
     },
-    Standalone(StandaloneToolCard),
     SubagentControl(SubagentToolRole),
     TodoCheckpoint,
+    Clarification,
 }
 
 struct UserReplayBlock {
@@ -62,14 +62,15 @@ struct ChatState {
     active_user_replay: Option<UserReplayBlock>,
     active_thought: Option<ThoughtBlockWidget>,
     active_assistant: Option<MarkdownView>,
-    active_explore_group: Option<Rc<RefCell<ExploreGroupWidget>>>,
+    active_task_card: Option<Rc<RefCell<TaskActivityCard>>>,
+    turn_task_cards: Vec<Rc<RefCell<TaskActivityCard>>>,
+    active_swarm_card: Option<InlineSwarmCard>,
     thought_containers: Vec<gtk::Box>,
     last_turn_markdown: String,
     tool_handles: HashMap<String, ToolHandle>,
     subagents: Vec<SubagentItem>,
     swarm_title: Option<String>,
     preview_items: Vec<PreviewItem>,
-    plan_box: Option<gtk::Box>,
     loading_row: Option<gtk::Box>,
     replaying: bool,
     pacer_running: bool,
@@ -101,6 +102,8 @@ pub struct ChatView {
     on_objects_changed: Rc<dyn Fn()>,
     on_todos_changed: Rc<dyn Fn(Vec<TodoItem>)>,
     on_subagents_changed: Rc<dyn Fn(Vec<SubagentItem>)>,
+    on_open_subagent: Rc<dyn Fn(String, String)>,
+    on_send_answer: Rc<dyn Fn(String)>,
     state: Rc<RefCell<ChatState>>,
 }
 
@@ -116,6 +119,7 @@ impl ChatView {
         on_todos_changed: Rc<dyn Fn(Vec<TodoItem>)>,
         on_subagents_changed: Rc<dyn Fn(Vec<SubagentItem>)>,
         on_open_subagent: Rc<dyn Fn(String, String)>,
+        on_send_answer: Rc<dyn Fn(String)>,
     ) -> Self {
         let messages_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -177,8 +181,10 @@ impl ChatView {
             Rc::clone(&programmatic_scroll),
         );
 
-        let subagent_dock =
-            SubagentCornerDock::new(on_open_subagent, md_callbacks.on_preview.clone());
+        let subagent_dock = SubagentCornerDock::new(
+            Rc::clone(&on_open_subagent),
+            md_callbacks.on_preview.clone(),
+        );
 
         let root = gtk::Overlay::new();
         root.set_child(Some(&scrolled));
@@ -205,18 +211,21 @@ impl ChatView {
             on_objects_changed,
             on_todos_changed,
             on_subagents_changed,
+            on_open_subagent,
+            on_send_answer,
             state: Rc::new(RefCell::new(ChatState {
                 active_user_replay: None,
                 active_thought: None,
                 active_assistant: None,
-                active_explore_group: None,
+                active_task_card: None,
+                turn_task_cards: Vec::new(),
+                active_swarm_card: None,
                 thought_containers: Vec::new(),
                 last_turn_markdown: String::new(),
                 tool_handles: HashMap::new(),
                 subagents: Vec::new(),
                 swarm_title: None,
                 preview_items: Vec::new(),
-                plan_box: None,
                 loading_row: None,
                 replaying: false,
                 pacer_running: false,
@@ -302,8 +311,11 @@ impl ChatView {
             if let Some(row) = loading_row {
                 self.messages_box.remove(&row);
             }
-            if was_replaying && !tail_md.is_empty() {
-                self.append_turn_meta_row(tail_md, None);
+            if was_replaying {
+                self.append_turn_recap_if_applicable();
+                if !tail_md.is_empty() {
+                    self.append_turn_meta_row(tail_md, None);
+                }
             }
             self.sticky_to_bottom.set(true);
             self.scroll_to_bottom();
@@ -317,7 +329,12 @@ impl ChatView {
     ) {
         self.complete_pending_finish_immediately();
         self.finalize_active_turn_blocks();
-        self.state.borrow_mut().last_turn_markdown.clear();
+        {
+            let mut st = self.state.borrow_mut();
+            st.last_turn_markdown.clear();
+            st.turn_task_cards.clear();
+            st.active_swarm_card = None;
+        }
 
         let card = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -584,22 +601,32 @@ impl ChatView {
 
         let this = self.clone();
         glib::timeout_add_local(Duration::from_millis(SMOOTH_STREAM_FRAME_MS), move || {
-            let (more_work, pending_finish) = {
-                let mut st = this.state.borrow_mut();
+            let (more_work, pending_finish, thought_status_update) = {
+                let mut st_guard = this.state.borrow_mut();
+                let st = &mut *st_guard;
                 let mut more = false;
+                let mut thought_update = None;
                 if let Some(thought) = st.active_thought.as_mut() {
                     more |= thought.step_smooth();
+                    if let Some(card) = st.active_task_card.clone() {
+                        thought_update = Some((card, thought.latest_summary_line()));
+                    }
                 }
                 if let Some(assistant) = st.active_assistant.as_mut() {
                     more |= assistant.step_smooth();
                 }
                 if !more {
                     st.pacer_running = false;
-                    (false, st.pending_finish.take())
+                    (false, st.pending_finish.take(), thought_update)
                 } else {
-                    (true, None)
+                    (true, None, thought_update)
                 }
             };
+
+            if let Some((card, summary)) = thought_status_update {
+                card.borrow_mut()
+                    .set_thinking_status(true, summary.as_deref());
+            }
 
             if let Some((reason, usage)) = pending_finish {
                 this.render_turn_finished(&reason, usage.as_ref());

@@ -1,26 +1,29 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use agy_acp::{
-    AuthMethod, PermissionOptionKind, PermissionRequest, SessionUpdate, StopReason, TokenUsage,
-    ToolCallUpdateInfo,
+    AuthMethod, ContentBlock, PermissionRequest, SessionUpdate, StopReason, TokenUsage,
 };
 use gtk4 as gtk;
 use gtk::gdk;
 use gtk::prelude::*;
 
-use crate::state::{PreviewItem, SubagentStatus, TodoItem, TodoStatus, format_tokens};
+use crate::state::{PreviewItem, SubagentStatus, format_tokens};
 use crate::ui::markdown::MarkdownView;
 
+use super::clarification_card::{build_clarification_card, extract_clarification_questions};
+use super::media_card::{build_model_audio_card, build_model_image_card};
+use super::permission_card::build_permission_card;
+use super::recap::{RecapData, RecapFileStat, build_recap_card};
 use super::subagent_parser::{
     SubagentToolRole, apply_subagent_action, apply_subagent_update, extract_subagent_message,
     extract_todos_from_plan, extract_todos_from_tool_call, parse_subagent_tool_call,
 };
+use super::swarm_card::InlineSwarmCard;
+use super::task_card::TaskActivityCard;
 use super::thought::ThoughtBlockWidget;
-use super::tool_cards::{
-    ExploreGroupWidget, StandaloneToolCard, content_to_display_text, is_groupable_explore_tool,
-    permission_preview_text,
-};
+use super::tool_cards::content_to_display_text;
 use super::{ChatView, ToolHandle, UserReplayBlock};
 
 impl ChatView {
@@ -29,90 +32,167 @@ impl ChatView {
         match update {
             SessionUpdate::AgentThoughtChunk { content } => {
                 if let Some(chunk) = content_to_display_text(&content) {
-                    let mut st = self.state.borrow_mut();
-                    st.active_user_replay = None;
-                    st.active_explore_group = None;
-                    if let Some(mut assistant) = st.active_assistant.take() {
-                        assistant.finish();
-                        append_md(&mut st.last_turn_markdown, assistant.raw_markdown());
+                    let (existing_card, newly_created_thought, thought_summary, instant) = {
+                        let mut st = self.state.borrow_mut();
+                        st.active_user_replay = None;
+                        if let Some(mut assistant) = st.active_assistant.take() {
+                            assistant.finish();
+                            append_md(&mut st.last_turn_markdown, assistant.raw_markdown());
+                        }
+                        let mut newly_created = None;
+                        if st.active_thought.is_none() {
+                            let thought = ThoughtBlockWidget::new_with_callbacks(
+                                self.md_callbacks.clone(),
+                                replaying,
+                            );
+                            thought.container.set_visible(self.show_thinking.get());
+                            let container = thought.container.clone();
+                            st.thought_containers.push(container.clone());
+                            if st.active_task_card.is_none() {
+                                self.messages_box.append(&container);
+                            } else {
+                                newly_created = Some(container);
+                            }
+                            st.active_thought = Some(thought);
+                        }
+                        let instant = replaying || !self.smooth_streaming.get();
+                        let mut summary = None;
+                        if let Some(thought) = st.active_thought.as_mut() {
+                            thought.push_chunk(&chunk);
+                            if instant {
+                                thought.flush();
+                            }
+                            summary = thought.latest_summary_line();
+                        }
+                        (st.active_task_card.clone(), newly_created, summary, instant)
+                    };
+
+                    if let Some(card) = existing_card {
+                        let mut card_ref = card.borrow_mut();
+                        if let Some(thought_box) = newly_created_thought {
+                            card_ref.attach_thought_widget(&thought_box);
+                            if !self.show_thinking.get() {
+                                thought_box.set_visible(false);
+                            }
+                        }
+                        card_ref.set_thinking_status(!replaying, thought_summary.as_deref());
                     }
-                    if st.active_thought.is_none() {
-                        let thought = if replaying {
-                            ThoughtBlockWidget::new_replayed()
-                        } else {
-                            ThoughtBlockWidget::new()
+
+                    if !instant {
+                        self.ensure_pacer_running();
+                    }
+                }
+            }
+            SessionUpdate::AgentMessageChunk { content } => match content {
+                ContentBlock::Image {
+                    data,
+                    mime_type,
+                    uri,
+                } => {
+                    self.finish_active_work_before_response();
+                    let view_for_reg = self.clone();
+                    let on_register: Rc<dyn Fn(PreviewItem)> =
+                        Rc::new(move |item| view_for_reg.register_preview_item(item));
+                    if let Some(img_card) = build_model_image_card(
+                        &data,
+                        &mime_type,
+                        uri.as_deref(),
+                        self.md_callbacks.on_preview.clone(),
+                        Some(on_register),
+                    ) {
+                        self.messages_box.append(&img_card);
+                    }
+                }
+                ContentBlock::Audio { data, mime_type } => {
+                    self.finish_active_work_before_response();
+                    if let Some(audio_card) = build_model_audio_card(
+                        &data,
+                        &mime_type,
+                        Rc::clone(&self.md_callbacks.on_toast),
+                    ) {
+                        self.messages_box.append(&audio_card);
+                    }
+                }
+                other => {
+                    if let Some(chunk) = content_to_display_text(&other) {
+                        let card_to_finish = {
+                            let mut st = self.state.borrow_mut();
+                            st.active_user_replay = None;
+                            if let Some(mut thought) = st.active_thought.take() {
+                                thought.finish();
+                            }
+                            st.active_task_card.take()
                         };
-                        thought.container.set_visible(self.show_thinking.get());
-                        self.messages_box.append(&thought.container);
-                        st.thought_containers.push(thought.container.clone());
-                        st.active_thought = Some(thought);
-                    }
-                    let instant = replaying || !self.smooth_streaming.get();
-                    if let Some(thought) = st.active_thought.as_mut() {
-                        thought.push_chunk(&chunk);
-                        if instant {
-                            thought.flush();
+                        if let Some(card) = card_to_finish {
+                            card.borrow_mut().finish();
+                        }
+
+                        let instant = {
+                            let mut st = self.state.borrow_mut();
+                            if st.active_assistant.is_none() {
+                                let assistant = MarkdownView::new(self.md_callbacks.clone());
+                                self.messages_box.append(assistant.widget());
+                                st.active_assistant = Some(assistant);
+                            }
+                            let instant = replaying || !self.smooth_streaming.get();
+                            if let Some(assistant) = st.active_assistant.as_mut() {
+                                assistant.push_chunk(&chunk);
+                                if instant {
+                                    assistant.flush();
+                                }
+                            }
+                            instant
+                        };
+                        if !instant {
+                            self.ensure_pacer_running();
                         }
                     }
-                    drop(st);
-                    if !instant {
-                        self.ensure_pacer_running();
-                    }
                 }
-            }
-            SessionUpdate::AgentMessageChunk { content } => {
-                if let Some(chunk) = content_to_display_text(&content) {
-                    let mut st = self.state.borrow_mut();
-                    st.active_user_replay = None;
-                    st.active_explore_group = None;
-                    if let Some(thought) = st.active_thought.as_mut() {
-                        thought.finish();
-                    }
-                    if st.active_assistant.is_none() {
-                        let assistant = MarkdownView::new(self.md_callbacks.clone());
-                        self.messages_box.append(assistant.widget());
-                        st.active_assistant = Some(assistant);
-                    }
-                    let instant = replaying || !self.smooth_streaming.get();
-                    if let Some(assistant) = st.active_assistant.as_mut() {
-                        assistant.push_chunk(&chunk);
-                        if instant {
-                            assistant.flush();
-                        }
-                    }
-                    drop(st);
-                    if !instant {
-                        self.ensure_pacer_running();
-                    }
-                }
-            }
+            },
             SessionUpdate::ToolCall(info) => {
-                // 1. Intercept agent Todo / `update_steps` / `TodoWrite` tool calls into live Todo state
+                // 1. Intercept agent Todo / `update_steps` / `TodoWrite` into the live Task Card
                 if let Some(todos) =
                     extract_todos_from_tool_call(&info.title, info.raw_input.as_ref())
                 {
+                    let card = self.ensure_active_task_card(replaying);
                     {
                         let mut st = self.state.borrow_mut();
                         st.active_user_replay = None;
-                        st.active_explore_group = None;
                         st.tool_handles
                             .insert(info.tool_call_id, ToolHandle::TodoCheckpoint);
                     }
-                    self.render_todos(&todos);
+                    card.borrow_mut().set_todos(&todos);
                     (self.on_todos_changed)(todos);
                     return;
                 }
 
-                // 2. Intercept spawned subagents & swarm control calls (`invoke_subagent`, `swarm`, `Agent`, `Task`)
-                // Instead of dropping large cards into the chat stream, pin them to `SubagentCornerDock`!
+                // 2. Intercept interactive Clarification / Multi-choice questions
+                if let Some(questions) =
+                    extract_clarification_questions(&info.title, info.raw_input.as_ref())
+                {
+                    self.finish_active_work_before_response();
+                    let card = build_clarification_card(
+                        &questions,
+                        replaying,
+                        Rc::clone(&self.on_send_answer),
+                    );
+                    self.messages_box.append(&card);
+                    self.state
+                        .borrow_mut()
+                        .tool_handles
+                        .insert(info.tool_call_id, ToolHandle::Clarification);
+                    return;
+                }
+
+                // 3. Intercept spawned subagents & swarm control calls (`invoke_subagent`, `swarm`, `Agent`, `Task`)
+                // Render BOTH the inline Swarm Card (with roles, stages & live logs) and the compact Corner Dock!
                 if let Some(sub_action) =
                     parse_subagent_tool_call(&info, &self.session_id, replaying)
                 {
-                    let (updated_list, swarm_title, tool_role) = {
+                    let (updated_list, swarm_title) = {
                         let mut st_guard = self.state.borrow_mut();
                         let st = &mut *st_guard;
                         st.active_user_replay = None;
-                        st.active_explore_group = None;
                         let role = apply_subagent_action(
                             &mut st.subagents,
                             &mut st.swarm_title,
@@ -122,18 +202,19 @@ impl ChatView {
                         );
                         st.tool_handles.insert(
                             info.tool_call_id.clone(),
-                            ToolHandle::SubagentControl(role.clone()),
+                            ToolHandle::SubagentControl(role),
                         );
-                        (st.subagents.clone(), st.swarm_title.clone(), role)
+                        (st.subagents.clone(), st.swarm_title.clone())
                     };
-                    let _ = tool_role;
+                    let swarm_card = self.ensure_active_swarm_card();
+                    swarm_card.render(&updated_list, swarm_title.as_deref(), replaying);
                     self.subagent_dock
                         .render(&updated_list, swarm_title.as_deref(), replaying);
                     (self.on_subagents_changed)(updated_list);
                     return;
                 }
 
-                // 2b. Also correlate `send_message` calls to known subagents/workers
+                // 3b. Correlate `send_message` calls to known subagents/workers
                 if let Some((recipient, msg_preview)) =
                     extract_subagent_message(&info.title, info.raw_input.as_ref())
                 {
@@ -152,107 +233,93 @@ impl ChatView {
                             }
                         }
                         if changed {
-                            Some((st.subagents.clone(), st.swarm_title.clone()))
+                            Some((
+                                st.subagents.clone(),
+                                st.swarm_title.clone(),
+                                st.active_swarm_card.clone(),
+                            ))
                         } else {
                             None
                         }
                     };
-                    if let Some((list, title)) = updated {
+                    if let Some((list, title, swarm_card)) = updated {
+                        if let Some(sc) = swarm_card {
+                            sc.render(&list, title.as_deref(), replaying);
+                        }
                         self.subagent_dock
                             .render(&list, title.as_deref(), replaying);
                         (self.on_subagents_changed)(list);
                     }
                 }
 
-                let is_explore = is_groupable_explore_tool(&info);
-                let mut st = self.state.borrow_mut();
-                st.active_user_replay = None;
-                if let Some(thought) = st.active_thought.as_mut() {
-                    thought.finish();
-                }
-                if let Some(mut assistant) = st.active_assistant.take() {
-                    assistant.finish();
-                    append_md(&mut st.last_turn_markdown, assistant.raw_markdown());
-                }
-
-                if is_explore {
-                    if let Some(existing_group) = st.active_explore_group.clone() {
-                        let index = existing_group.borrow_mut().push_item(&info, replaying);
-                        st.tool_handles.insert(
-                            info.tool_call_id,
-                            ToolHandle::Grouped {
-                                group: existing_group,
-                                index,
-                            },
-                        );
+                // 4. All regular tool calls group cleanly into the active inline `TaskActivityCard`!
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.active_user_replay = None;
+                    if let Some(mut thought) = st.active_thought.take() {
+                        thought.finish();
+                        // Keep the thought widget attached inside the task card if it was standalone
+                        let container = thought.container.clone();
+                        let summary = thought.latest_summary_line();
+                        drop(st);
+                        let card = self.ensure_active_task_card(replaying);
+                        if container.parent().is_some_and(|p| p == self.messages_box) {
+                            let mut card_ref = card.borrow_mut();
+                            card_ref.attach_thought_widget(&container);
+                            if !self.show_thinking.get() {
+                                container.set_visible(false);
+                            }
+                            if let Some(s) = summary {
+                                card_ref.set_thinking_status(false, Some(&s));
+                            } else {
+                                card_ref.set_thinking_status(false, None);
+                            }
+                        } else {
+                            card.borrow_mut().set_thinking_status(false, None);
+                        }
                     } else {
-                        let (container, group) = ExploreGroupWidget::new(
-                            &info,
-                            replaying,
-                            self.md_callbacks.on_preview.clone(),
-                            self.md_callbacks.session_cwd.clone(),
-                        );
-                        self.messages_box.append(&container);
-                        st.active_explore_group = Some(Rc::clone(&group));
-                        st.tool_handles.insert(
-                            info.tool_call_id,
-                            ToolHandle::Grouped { group, index: 0 },
-                        );
+                        if let Some(mut assistant) = st.active_assistant.take() {
+                            assistant.finish();
+                            append_md(&mut st.last_turn_markdown, assistant.raw_markdown());
+                        }
                     }
-                } else {
-                    st.active_explore_group = None;
-                    let view_for_reg = self.clone();
-                    let on_register: Rc<dyn Fn(PreviewItem)> =
-                        Rc::new(move |item| view_for_reg.register_preview_item(item));
-                    let on_open_preview = self.md_callbacks.on_preview.clone();
-                    let session_cwd = self.md_callbacks.session_cwd.clone();
-                    drop(st);
-
-                    let (card_box, card_widget) = StandaloneToolCard::new(
-                        &info,
-                        replaying,
-                        session_cwd.as_deref(),
-                        on_register,
-                        on_open_preview,
-                    );
-                    self.messages_box.append(&card_box);
-                    self.state
-                        .borrow_mut()
-                        .tool_handles
-                        .insert(info.tool_call_id, ToolHandle::Standalone(card_widget));
                 }
+
+                let card = self.ensure_active_task_card(replaying);
+                // Drop any state borrow before `push_tool_call` because registering diffs/outputs
+                // invokes `self.register_preview_item(...)` which borrows `self.state` mutably!
+                card.borrow_mut().push_tool_call(&info, replaying);
+                self.state.borrow_mut().tool_handles.insert(
+                    info.tool_call_id,
+                    ToolHandle::TaskActivity { card },
+                );
             }
             SessionUpdate::ToolCallUpdate(update_info) => {
                 enum Dispatch {
-                    Grouped(Rc<RefCell<ExploreGroupWidget>>, usize),
-                    Standalone,
+                    TaskActivity(Rc<RefCell<TaskActivityCard>>),
                     Subagent(SubagentToolRole),
                     Todo,
+                    Clarification,
                 }
                 let action = {
                     let st = self.state.borrow();
                     st.tool_handles
                         .get(&update_info.tool_call_id)
                         .map(|h| match h {
-                            ToolHandle::Grouped { group, index } => {
-                                Dispatch::Grouped(Rc::clone(group), *index)
+                            ToolHandle::TaskActivity { card } => {
+                                Dispatch::TaskActivity(Rc::clone(card))
                             }
-                            ToolHandle::Standalone(_) => Dispatch::Standalone,
                             ToolHandle::SubagentControl(role) => Dispatch::Subagent(role.clone()),
                             ToolHandle::TodoCheckpoint => Dispatch::Todo,
+                            ToolHandle::Clarification => Dispatch::Clarification,
                         })
                 };
                 match action {
-                    Some(Dispatch::Grouped(group, index)) => {
-                        group
-                            .borrow_mut()
-                            .update_item(index, &update_info, replaying);
-                    }
-                    Some(Dispatch::Standalone) => {
-                        self.update_standalone_tool(&update_info, replaying);
+                    Some(Dispatch::TaskActivity(card)) => {
+                        card.borrow_mut().update_tool_call(&update_info, replaying);
                     }
                     Some(Dispatch::Subagent(role)) => {
-                        let (updated_list, swarm_title) = {
+                        let (updated_list, swarm_title, swarm_card) = {
                             let mut st_guard = self.state.borrow_mut();
                             let st = &mut *st_guard;
                             apply_subagent_update(
@@ -262,8 +329,15 @@ impl ChatView {
                                 &update_info,
                                 replaying,
                             );
-                            (st.subagents.clone(), st.swarm_title.clone())
+                            (
+                                st.subagents.clone(),
+                                st.swarm_title.clone(),
+                                st.active_swarm_card.clone(),
+                            )
                         };
+                        if let Some(sc) = swarm_card {
+                            sc.render(&updated_list, swarm_title.as_deref(), replaying);
+                        }
                         self.subagent_dock
                             .render(&updated_list, swarm_title.as_deref(), replaying);
                         (self.on_subagents_changed)(updated_list);
@@ -273,21 +347,19 @@ impl ChatView {
                             update_info.title.as_deref().unwrap_or("update_steps"),
                             update_info.raw_input.as_ref(),
                         ) {
-                            self.render_todos(&todos);
+                            let card = self.ensure_active_task_card(replaying);
+                            card.borrow_mut().set_todos(&todos);
                             (self.on_todos_changed)(todos);
                         }
                     }
-                    None => {}
+                    Some(Dispatch::Clarification) | None => {}
                 }
             }
             SessionUpdate::Plan { entries } => {
-                {
-                    let mut st = self.state.borrow_mut();
-                    st.active_user_replay = None;
-                    st.active_explore_group = None;
-                }
+                self.state.borrow_mut().active_user_replay = None;
                 let todos = extract_todos_from_plan(&entries);
-                self.render_todos(&todos);
+                let card = self.ensure_active_task_card(replaying);
+                card.borrow_mut().set_todos(&todos);
                 (self.on_todos_changed)(todos);
             }
             SessionUpdate::UserMessageChunk { content } => {
@@ -295,9 +367,9 @@ impl ChatView {
                     let mut new_turn_widget: Option<(gtk::Widget, String)> = None;
                     let mut updated_turn_text: Option<String> = None;
                     let mut finalized_prev_md: Option<String> = None;
-                    {
+                    let mut started_new_turn = false;
+                    let card_to_finish = {
                         let mut st = self.state.borrow_mut();
-                        st.active_explore_group = None;
                         if let Some(mut thought) = st.active_thought.take() {
                             thought.finish();
                         }
@@ -305,12 +377,15 @@ impl ChatView {
                             assistant.finish();
                             append_md(&mut st.last_turn_markdown, assistant.raw_markdown());
                         }
+                        let card = st.active_task_card.take();
                         if let Some(user_blk) = st.active_user_replay.as_mut() {
                             let mut buf = user_blk.text.borrow_mut();
                             buf.push_str(&text);
                             user_blk.label.set_text(&buf);
                             updated_turn_text = Some(buf.clone());
                         } else {
+                            started_new_turn = true;
+                            st.active_swarm_card = None;
                             if replaying {
                                 let prev = std::mem::take(&mut st.last_turn_markdown);
                                 if !prev.is_empty() {
@@ -319,6 +394,19 @@ impl ChatView {
                             } else {
                                 st.last_turn_markdown.clear();
                             }
+                        }
+                        card
+                    };
+
+                    if let Some(card) = card_to_finish {
+                        card.borrow_mut().finish();
+                    }
+
+                    if started_new_turn {
+                        if replaying {
+                            self.append_turn_recap_if_applicable();
+                        } else {
+                            self.state.borrow_mut().turn_task_cards.clear();
                         }
                     }
 
@@ -389,20 +477,64 @@ impl ChatView {
         }
     }
 
-    fn update_standalone_tool(&self, update_info: &ToolCallUpdateInfo, replaying: bool) {
-        // Temporarily take the handle out so `apply_content` can safely call `register_preview_item`
-        // without causing a re-entrant `RefCell` borrow on `self.state`.
-        let handle = self
-            .state
-            .borrow_mut()
-            .tool_handles
-            .remove(&update_info.tool_call_id);
-        if let Some(ToolHandle::Standalone(card)) = handle {
-            card.update(update_info, replaying);
-            self.state
-                .borrow_mut()
-                .tool_handles
-                .insert(update_info.tool_call_id.clone(), ToolHandle::Standalone(card));
+    fn ensure_active_task_card(&self, replaying: bool) -> Rc<RefCell<TaskActivityCard>> {
+        if let Some(existing) = self.state.borrow().active_task_card.clone() {
+            return existing;
+        }
+        let view_for_reg = self.clone();
+        let on_register: Rc<dyn Fn(PreviewItem)> =
+            Rc::new(move |item| view_for_reg.register_preview_item(item));
+        let on_open_preview = self.md_callbacks.on_preview.clone();
+        let session_cwd = self.md_callbacks.session_cwd.clone();
+
+        let (card_box, card) =
+            TaskActivityCard::new(replaying, session_cwd, on_register, on_open_preview);
+        self.messages_box.append(&card_box);
+        {
+            let mut st = self.state.borrow_mut();
+            st.active_task_card = Some(Rc::clone(&card));
+            st.turn_task_cards.push(Rc::clone(&card));
+        }
+        card
+    }
+
+    fn ensure_active_swarm_card(&self) -> InlineSwarmCard {
+        if let Some(existing) = self.state.borrow().active_swarm_card.clone() {
+            return existing;
+        }
+        let card = InlineSwarmCard::new(
+            self.session_id.clone(),
+            Rc::clone(&self.on_open_subagent),
+            self.md_callbacks.on_preview.clone(),
+        );
+        self.messages_box.append(card.widget());
+        self.state.borrow_mut().active_swarm_card = Some(card.clone());
+        card
+    }
+
+    fn finish_active_work_before_response(&self) {
+        let card_to_finish = {
+            let mut st = self.state.borrow_mut();
+            st.active_user_replay = None;
+            if let Some(mut thought) = st.active_thought.take() {
+                thought.finish();
+            }
+            st.active_task_card.take()
+        };
+        if let Some(card) = card_to_finish {
+            card.borrow_mut().finish();
+        }
+    }
+
+    pub(super) fn append_turn_recap_if_applicable(&self) {
+        let cards = std::mem::take(&mut self.state.borrow_mut().turn_task_cards);
+        if cards.is_empty() {
+            return;
+        }
+        let merged = merge_recap_data(&cards);
+        if merged.should_display() {
+            let recap_card = build_recap_card(&merged, self.md_callbacks.on_preview.clone());
+            self.messages_box.append(&recap_card);
         }
     }
 
@@ -411,111 +543,8 @@ impl ChatView {
         F: Fn() + 'static,
     {
         self.flush_now();
-
-        let card = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(8)
-            .css_classes(["permission-card"])
-            .build();
-
-        let header = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
-            .valign(gtk::Align::Center)
-            .build();
-
-        let warn_icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
-        warn_icon.add_css_class("warning");
-
-        let title_text = req
-            .params
-            .tool_call
-            .title
-            .clone()
-            .unwrap_or_else(|| "Требуется подтверждение действия".to_string());
-        let title_lbl = gtk::Label::builder()
-            .label(&title_text)
-            .halign(gtk::Align::Start)
-            .hexpand(true)
-            .wrap(true)
-            .css_classes(["heading"])
-            .build();
-
-        header.append(&warn_icon);
-        header.append(&title_lbl);
-        card.append(&header);
-
-        if let Some(preview) = permission_preview_text(&req) {
-            let preview_lbl = gtk::Label::builder()
-                .label(&preview)
-                .halign(gtk::Align::Fill)
-                .xalign(0.0)
-                .wrap(true)
-                .wrap_mode(gtk::pango::WrapMode::WordChar)
-                .selectable(true)
-                .css_classes(["permission-preview"])
-                .build();
-            card.append(&preview_lbl);
-        }
-
-        let btn_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
-            .halign(gtk::Align::End)
-            .build();
-
-        let status_lbl = gtk::Label::builder()
-            .halign(gtk::Align::Start)
-            .css_classes(["dim-label", "caption"])
-            .visible(false)
-            .build();
-
-        let req_slot = Rc::new(RefCell::new(Some(req)));
-        let on_resolved = Rc::new(on_resolved);
-
-        let options = req_slot
-            .borrow()
-            .as_ref()
-            .map(|r| r.params.options.clone())
-            .unwrap_or_default();
-
-        for opt in options {
-            let btn = gtk::Button::builder()
-                .label(&opt.name)
-                .focus_on_click(false)
-                .build();
-            match opt.kind {
-                PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways => {
-                    btn.add_css_class("suggested-action");
-                }
-                PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways => {
-                    btn.add_css_class("destructive-action");
-                }
-                PermissionOptionKind::Other(_) => {}
-            }
-
-            let req_ref = Rc::clone(&req_slot);
-            let on_res_ref = Rc::clone(&on_resolved);
-            let btn_box_clone = btn_box.clone();
-            let status_clone = status_lbl.clone();
-            let opt_id = opt.option_id.clone();
-            let opt_name = opt.name.clone();
-
-            btn.connect_clicked(move |_| {
-                if let Some(pending) = req_ref.borrow_mut().take() {
-                    let _ = pending.select_option(opt_id.clone());
-                    btn_box_clone.set_visible(false);
-                    status_clone.set_label(&format!("Выбрано: {opt_name}"));
-                    status_clone.set_visible(true);
-                    on_res_ref();
-                }
-            });
-
-            btn_box.append(&btn);
-        }
-
-        card.append(&btn_box);
-        card.append(&status_lbl);
+        let toast_cb = Rc::clone(&self.md_callbacks.on_toast);
+        let card = build_permission_card(req, on_resolved, move |msg| toast_cb(msg));
         self.messages_box.append(&card);
         self.scroll_to_bottom();
     }
@@ -559,6 +588,7 @@ impl ChatView {
             self.messages_box.append(&lbl);
         }
 
+        self.append_turn_recap_if_applicable();
         let turn_md = std::mem::take(&mut self.state.borrow_mut().last_turn_markdown);
         self.append_turn_meta_row(turn_md, usage);
     }
@@ -670,122 +700,59 @@ impl ChatView {
         self.mark_active_subagents_stopped();
     }
 
-    fn render_todos(&self, items: &[TodoItem]) {
-        if items.is_empty() {
-            return;
-        }
-        let mut st = self.state.borrow_mut();
-        let plan_box = match &st.plan_box {
-            Some(existing) => existing.clone(),
-            None => {
-                let b = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Vertical)
-                    .spacing(4)
-                    .css_classes(["step-card"])
-                    .build();
-                self.messages_box.append(&b);
-                st.plan_box = Some(b.clone());
-                b
-            }
-        };
-        drop(st);
-
-        while let Some(c) = plan_box.first_child() {
-            plan_box.remove(&c);
-        }
-
-        let done = items.iter().filter(|i| i.status == TodoStatus::Done).count();
-        let heading = gtk::Label::builder()
-            .label(format!("План и задачи ({done}/{})", items.len()))
-            .halign(gtk::Align::Start)
-            .css_classes(["heading", "caption"])
-            .build();
-        plan_box.append(&heading);
-
-        for entry in items {
-            let row = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(6)
-                .build();
-            let marker = match entry.status {
-                TodoStatus::Done => "✓",
-                TodoStatus::InProgress => "▸",
-                TodoStatus::Failed => "✕",
-                TodoStatus::Skipped => "–",
-                TodoStatus::Pending => "○",
-            };
-            let m_lbl = gtk::Label::new(Some(marker));
-            let c_lbl = gtk::Label::builder()
-                .label(&entry.title)
-                .halign(gtk::Align::Start)
-                .wrap(true)
-                .css_classes(["caption"])
-                .build();
-            match entry.status {
-                TodoStatus::Done => {
-                    m_lbl.add_css_class("tool-status-ok");
-                    c_lbl.add_css_class("dim-label");
-                }
-                TodoStatus::Failed => {
-                    m_lbl.add_css_class("tool-status-fail");
-                }
-                TodoStatus::InProgress => {
-                    m_lbl.add_css_class("todo-status-active");
-                }
-                TodoStatus::Skipped | TodoStatus::Pending => {
-                    m_lbl.add_css_class("dim-label");
-                }
-            }
-            row.append(&m_lbl);
-            row.append(&c_lbl);
-            plan_box.append(&row);
-        }
-    }
-
     pub(super) fn finalize_active_turn_blocks(&self) {
         self.flush_now();
-        let mut st = self.state.borrow_mut();
-        st.active_user_replay = None;
-        st.active_explore_group = None;
-        if let Some(mut thought) = st.active_thought.take() {
-            thought.finish();
-        }
-        if let Some(mut assistant) = st.active_assistant.take() {
-            assistant.finish();
-            append_md(&mut st.last_turn_markdown, assistant.raw_markdown());
-        }
-        let replaying = st.replaying;
-        for handle in st.tool_handles.values() {
-            match handle {
-                ToolHandle::Standalone(card) => card.finalize_spinner(),
-                ToolHandle::Grouped { group, .. } => group.borrow_mut().finalize_spinners(),
-                // Only finalize background subagent spinners during history replay;
-                // live background subagents / swarm workers keep running after the coordinator turn ends!
-                ToolHandle::SubagentControl(_) | ToolHandle::TodoCheckpoint => {}
+        let (active_card, replay_subagents) = {
+            let mut st = self.state.borrow_mut();
+            st.active_user_replay = None;
+            if let Some(mut thought) = st.active_thought.take() {
+                thought.finish();
             }
-        }
-        if replaying {
-            let mut changed = false;
-            for sa in &mut st.subagents {
-                if sa.status.is_active() {
-                    sa.status = SubagentStatus::Completed;
-                    changed = true;
+            if let Some(mut assistant) = st.active_assistant.take() {
+                assistant.finish();
+                append_md(&mut st.last_turn_markdown, assistant.raw_markdown());
+            }
+            let active_card = st.active_task_card.take();
+            let replaying = st.replaying;
+            let replay_subagents = if replaying {
+                let mut changed = false;
+                for sa in &mut st.subagents {
+                    if sa.status.is_active() {
+                        sa.status = SubagentStatus::Completed;
+                        changed = true;
+                    }
                 }
+                if changed {
+                    Some((
+                        st.subagents.clone(),
+                        st.swarm_title.clone(),
+                        st.active_swarm_card.clone(),
+                    ))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            (active_card, replay_subagents)
+        };
+
+        if let Some(card) = active_card {
+            card.borrow_mut().finish();
+        }
+        if let Some((list, title, swarm_card)) = replay_subagents {
+            if let Some(sc) = swarm_card {
+                sc.render(&list, title.as_deref(), true);
             }
-            if changed {
-                let list = st.subagents.clone();
-                let title = st.swarm_title.clone();
-                drop(st);
-                self.subagent_dock.render(&list, title.as_deref(), true);
-                (self.on_subagents_changed)(list);
-            }
+            self.subagent_dock.render(&list, title.as_deref(), true);
+            (self.on_subagents_changed)(list);
         }
     }
 
     /// Marks any still-active background subagents/swarm workers as stopped when the
     /// underlying ACP backend process disconnects or crashes.
     pub fn mark_active_subagents_stopped(&self) {
-        let (list, title) = {
+        let (list, title, swarm_card) = {
             let mut st = self.state.borrow_mut();
             let mut changed = false;
             for sa in &mut st.subagents {
@@ -797,11 +764,65 @@ impl ChatView {
             if !changed {
                 return;
             }
-            (st.subagents.clone(), st.swarm_title.clone())
+            (
+                st.subagents.clone(),
+                st.swarm_title.clone(),
+                st.active_swarm_card.clone(),
+            )
         };
+        if let Some(sc) = swarm_card {
+            sc.render(&list, title.as_deref(), false);
+        }
         self.subagent_dock.render(&list, title.as_deref(), false);
         (self.on_subagents_changed)(list);
     }
+}
+
+fn merge_recap_data(cards: &[Rc<RefCell<TaskActivityCard>>]) -> RecapData {
+    let mut merged = RecapData::default();
+    let mut file_indices: HashMap<String, usize> = HashMap::new();
+    let mut elapsed_sum = 0.0f32;
+    let mut has_elapsed = false;
+
+    for card in cards {
+        let snap = card.borrow().snapshot_recap();
+        merged.commands_ok += snap.commands_ok;
+        merged.commands_failed += snap.commands_failed;
+        merged.total_actions += snap.total_actions;
+        if snap.total_steps > 0 {
+            merged.completed_steps = snap.completed_steps;
+            merged.total_steps = snap.total_steps;
+        }
+        if let Some(secs) = snap.elapsed_secs {
+            elapsed_sum += secs;
+            has_elapsed = true;
+        }
+        for file in snap.files {
+            if let Some(&idx) = file_indices.get(&file.path) {
+                let existing = &mut merged.files[idx];
+                existing.added += file.added;
+                existing.removed += file.removed;
+                if file.preview.is_some() {
+                    existing.preview = file.preview;
+                }
+            } else {
+                let idx = merged.files.len();
+                file_indices.insert(file.path.clone(), idx);
+                merged.files.push(RecapFileStat {
+                    path: file.path,
+                    display_name: file.display_name,
+                    added: file.added,
+                    removed: file.removed,
+                    preview: file.preview,
+                });
+            }
+        }
+    }
+
+    if has_elapsed {
+        merged.elapsed_secs = Some(elapsed_sum);
+    }
+    merged
 }
 
 fn append_md(target: &mut String, piece: &str) {

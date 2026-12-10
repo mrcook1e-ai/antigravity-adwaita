@@ -1883,3 +1883,362 @@ label.inbox-kind-done {
     border-radius: 14px;
     padding: 18px 20px;
 }
+
+/* ============================================================================
+ * Phase 3 Iteration A — Output 2.0: Task/Activity Cards, Recap, Swarm & Media
+ * ============================================================================ */
+
+/* Inline Task / Activity Card */
+.task-activity-card {
+    background-color: color-mix(in srgb, currentColor 2.5%, var(--card-bg-color));
+    border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+    border-radius: 13px;
+    padding: 8px 11px;
+    box-shadow: 0 1px 2px color-mix(in srgb, black 4%, transparent);
+}
+
+.task-activity-header {
+    min-height: 28px;
+}
+
+.task-activity-title {
+    font-weight: 600;
+    font-size: 0.93em;
+}
+
+.task-activity-meta {
+    padding: 1px 7px;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, currentColor 7%, transparent);
+    font-variant-numeric: tabular-nums;
+}
+
+.task-activity-error-badge {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-weight: 600;
+    background-color: color-mix(in srgb, var(--error-bg-color) 18%, transparent);
+    color: var(--error-color);
+}
+
+.task-activity-details-toggle {
+    padding: 2px 8px;
+    min-height: 24px;
+    border-radius: 8px;
+}
+
+.task-activity-steps {
+    padding: 6px 8px;
+    border-radius: 9px;
+    background-color: color-mix(in srgb, currentColor 3%, transparent);
+    border: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+}
+
+.task-activity-progress {
+    min-height: 4px;
+}
+
+.task-activity-progress trough,
+.swarm-progress-bar trough {
+    min-height: 4px;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.task-activity-progress progress,
+.swarm-progress-bar progress {
+    min-height: 4px;
+    border-radius: 999px;
+    background-color: var(--accent-bg-color);
+}
+
+.task-activity-step-row {
+    padding: 1px 2px;
+}
+
+.task-activity-step-caption {
+    margin-left: 18px;
+    opacity: 0.72;
+}
+
+.task-activity-files-strip {
+    padding: 2px 0;
+}
+
+.task-file-chip {
+    padding: 3px 9px;
+    min-height: 25px;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, var(--accent-bg-color) 10%, var(--card-bg-color));
+    border: 1px solid color-mix(in srgb, var(--accent-bg-color) 24%, transparent);
+    transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.task-file-chip:hover {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 18%, var(--card-bg-color));
+    border-color: color-mix(in srgb, var(--accent-bg-color) 42%, transparent);
+}
+
+.task-activity-details {
+    padding-top: 6px;
+    margin-top: 2px;
+    border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.task-activity-step-group-hdr {
+    margin-top: 4px;
+    padding: 2px 4px;
+    opacity: 0.72;
+}
+
+.task-activity-thought-row {
+    padding: 2px 4px;
+}
+
+/* Turn Recap Card («Итоги правок») */
+.recap-card {
+    background-color: color-mix(in srgb, var(--success-bg-color) 5%, var(--card-bg-color));
+    border: 1px solid color-mix(in srgb, var(--success-bg-color) 26%, transparent);
+    border-radius: 13px;
+    padding: 10px 13px;
+}
+
+.recap-card-header {
+    min-height: 24px;
+}
+
+.recap-card-title {
+    font-size: 0.94em;
+}
+
+.recap-meta-pill {
+    padding: 1px 7px;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, currentColor 7%, transparent);
+    font-variant-numeric: tabular-nums;
+}
+
+.recap-summary {
+    opacity: 0.78;
+}
+
+.recap-files-list {
+    margin-top: 2px;
+}
+
+.recap-file-row {
+    padding: 4px 8px;
+    border-radius: 8px;
+}
+
+.recap-file-btn:hover {
+    background-color: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.recap-file-name {
+    font-weight: 600;
+    font-size: 0.9em;
+}
+
+/* Inline Swarm Card & Right-Pane Swarm Board */
+.swarm-inline-card {
+    border-left: 3px solid var(--accent-color);
+    border-radius: 12px;
+}
+
+.swarm-card-header {
+    min-height: 30px;
+}
+
+.swarm-progress-pill {
+    font-variant-numeric: tabular-nums;
+}
+
+.swarm-card-body {
+    padding-top: 2px;
+}
+
+.swarm-thread-group {
+    padding: 6px 8px;
+    border-radius: 9px;
+    background-color: color-mix(in srgb, currentColor 3%, transparent);
+    border: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+}
+
+.swarm-thread-header {
+    padding: 0 2px 2px 2px;
+}
+
+.swarm-worker-row {
+    padding: 6px 9px;
+}
+
+.swarm-action-btn {
+    padding: 2px 7px;
+    min-height: 24px;
+    border-radius: 7px;
+}
+
+.swarm-board-summary {
+    padding: 8px 10px;
+    border-radius: 10px;
+}
+
+.swarm-board-list {
+    background: transparent;
+    padding: 0;
+}
+
+.swarm-board-worker {
+    padding: 6px 8px;
+    border-radius: 9px;
+}
+
+/* Live Subagent Transcript Viewer */
+.transcript-viewer {
+    background-color: var(--view-bg-color);
+}
+
+.transcript-toolbar {
+    padding: 5px 10px;
+}
+
+.transcript-brief-card,
+.transcript-steps-card {
+    padding: 8px 11px;
+    border-radius: 10px;
+}
+
+.transcript-feed {
+    padding: 2px 0;
+}
+
+.transcript-user-card {
+    padding: 8px 11px;
+}
+
+.transcript-tool-pill {
+    border-radius: 9px;
+    padding: 4px 8px;
+}
+
+.transcript-result-pill {
+    margin-left: 14px;
+    opacity: 0.88;
+}
+
+.transcript-assistant-msg {
+    padding: 4px 2px;
+}
+
+/* Enhanced Permission Card & Clarification Card */
+.permission-badge {
+    padding: 1px 7px;
+    border-radius: 7px;
+    background-color: color-mix(in srgb, currentColor 8%, transparent);
+    opacity: 0.85;
+}
+
+.permission-preview-scroll {
+    border-radius: 8px;
+    background-color: color-mix(in srgb, currentColor 4.5%, transparent);
+}
+
+.permission-allowlist-btn {
+    border-radius: 8px;
+}
+
+.keycap-hint {
+    padding: 0 5px;
+    margin-left: 4px;
+    border-radius: 5px;
+    font-size: 0.78em;
+    font-family: monospace;
+    background-color: color-mix(in srgb, currentColor 14%, transparent);
+    opacity: 0.82;
+}
+
+.clarification-card {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 6%, var(--card-bg-color));
+    border: 1.5px solid color-mix(in srgb, var(--accent-bg-color) 38%, transparent);
+    border-radius: 13px;
+    padding: 12px 14px;
+}
+
+.clarification-question-block {
+    padding: 4px 0;
+}
+
+.clarification-question {
+    font-weight: 600;
+}
+
+.clarification-options {
+    margin-top: 2px;
+}
+
+.clarification-custom-entry {
+    margin-top: 4px;
+}
+
+/* Model Media & Scrollable Terminal Output */
+.media-card {
+    background-color: var(--card-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 11%, transparent);
+    border-radius: 12px;
+}
+
+.media-image-btn {
+    padding: 4px;
+    border-radius: 11px 11px 0 0;
+}
+
+.media-caption-bar {
+    padding: 5px 10px;
+    border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+    background-color: color-mix(in srgb, currentColor 3%, transparent);
+}
+
+.media-audio-card {
+    padding: 10px 12px;
+}
+
+.media-pill {
+    padding: 1px 7px;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.terminal-output-card {
+    background-color: var(--view-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+    border-radius: 9px;
+}
+
+.terminal-output-header {
+    padding: 3px 8px;
+    background-color: color-mix(in srgb, currentColor 4%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.terminal-output-view {
+    background-color: transparent;
+    font-size: 0.86em;
+}
+
+.terminal-exit-badge {
+    padding: 0 6px;
+    border-radius: 999px;
+    font-size: 0.78em;
+    font-weight: 600;
+}
+
+.terminal-exit-badge.exit-ok {
+    background-color: color-mix(in srgb, var(--success-bg-color) 16%, transparent);
+    color: var(--success-color);
+}
+
+.terminal-exit-badge.exit-fail {
+    background-color: color-mix(in srgb, var(--error-bg-color) 18%, transparent);
+    color: var(--error-color);
+}

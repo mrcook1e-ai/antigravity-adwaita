@@ -6,6 +6,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 
 use crate::state::{PreviewItem, PreviewObjectKind, SubagentItem, SubagentStatus, truncate_chars};
+use crate::transcript::discover_child_conversation_id;
 
 /// Corner-pinned floating dock rendered over the top-right corner of [`super::ChatView`] for active
 /// and recent spawned subagents / `swarm` workers (`invoke_subagent`, `swarm`, `Agent`, `Task`),
@@ -355,58 +356,70 @@ impl SubagentCornerDock {
 
             row.append(&text_col);
 
-            if let Some(child_sid) = &sa.child_session_id {
-                let open_btn = gtk::Button::builder()
-                    .icon_name("go-next-symbolic")
-                    .tooltip_text(format!("Открыть сессию ({child_sid})"))
-                    .valign(gtk::Align::Center)
-                    .focus_on_click(false)
-                    .css_classes(["flat", "circular", "subagent-open-btn"])
-                    .build();
-                let cb = Rc::clone(&self.on_open_subagent);
-                let sid_owned = child_sid.clone();
-                let role_owned = sa.role.clone();
-                open_btn.connect_clicked(move |_| cb(sid_owned.clone(), role_owned.clone()));
-                row.append(&open_btn);
-            } else if let Some(open_prev) = self.on_preview.clone()
-                && (sa.prompt_preview.is_some() || sa.output_preview.is_some())
-            {
+            let lookup_key = sa.roster_name.as_deref().unwrap_or(&sa.role);
+            let resolved_cid = sa.child_session_id.clone().or_else(|| {
+                if sa.parent_session_id.is_empty() {
+                    None
+                } else {
+                    discover_child_conversation_id(&sa.parent_session_id, lookup_key)
+                }
+            });
+
+            if let Some(open_prev) = self.on_preview.clone() {
                 let eye_btn = gtk::Button::builder()
                     .icon_name("view-reveal-symbolic")
-                    .tooltip_text("Посмотреть задание и статус субагента")
+                    .tooltip_text("Открыть живой транскрипт субагента")
                     .valign(gtk::Align::Center)
                     .focus_on_click(false)
                     .css_classes(["flat", "circular", "capsule-mini-btn"])
                     .build();
                 let sa_clone = sa.clone();
+                let cid_for_log = resolved_cid.clone();
+                let is_active = eff_status.is_active();
                 eye_btn.connect_clicked(move |_| {
-                    let mut md = format!("### {}\n\n", sa_clone.role);
-                    if let Some(t) = &sa_clone.type_name {
-                        md.push_str(&format!("- **Тип:** `{t}`\n"));
-                    }
-                    if let Some(m) = &sa_clone.model {
-                        md.push_str(&format!("- **Модель:** `{m}`\n"));
-                    }
-                    if let Some(p) = &sa_clone.prompt_preview {
-                        md.push_str(&format!("\n#### Задание\n\n{p}\n"));
-                    }
-                    if let Some(o) = &sa_clone.output_preview {
-                        md.push_str(&format!("\n#### Статус / Вывод\n\n{o}\n"));
-                    }
+                    let model = sa_clone
+                        .model
+                        .clone()
+                        .filter(|m| !m.trim().is_empty() && m != "inherit");
                     open_prev(PreviewItem {
-                        id: format!("subagent:{}", sa_clone.tool_call_id),
+                        id: format!("subagent-transcript:{}", sa_clone.tool_call_id),
                         title: sa_clone.role.clone(),
                         subtitle: Some(if sa_clone.is_swarm {
                             "Swarm-воркер".into()
                         } else {
                             "Субагент".into()
                         }),
-                        icon_name: "system-users-symbolic",
-                        badge: sa_clone.type_name.clone(),
-                        kind: PreviewObjectKind::MarkdownText { markdown: md },
+                        icon_name: "agy-subagent-symbolic",
+                        badge: model.clone().or_else(|| sa_clone.type_name.clone()),
+                        kind: PreviewObjectKind::SubagentTranscript {
+                            conversation_id: cid_for_log.clone(),
+                            parent_session_id: sa_clone.parent_session_id.clone(),
+                            role: sa_clone.role.clone(),
+                            roster_name: sa_clone.roster_name.clone(),
+                            type_name: sa_clone.type_name.clone(),
+                            model,
+                            prompt_preview: sa_clone.prompt_preview.clone(),
+                            output_preview: sa_clone.output_preview.clone(),
+                            is_swarm: sa_clone.is_swarm,
+                            is_active,
+                        },
                     });
                 });
                 row.append(&eye_btn);
+            }
+
+            if let Some(child_sid) = resolved_cid {
+                let open_btn = gtk::Button::builder()
+                    .icon_name("go-next-symbolic")
+                    .tooltip_text(format!("Открыть сессию ACP ({child_sid})"))
+                    .valign(gtk::Align::Center)
+                    .focus_on_click(false)
+                    .css_classes(["flat", "circular", "subagent-open-btn"])
+                    .build();
+                let cb = Rc::clone(&self.on_open_subagent);
+                let role_owned = sa.role.clone();
+                open_btn.connect_clicked(move |_| cb(child_sid.clone(), role_owned.clone()));
+                row.append(&open_btn);
             }
 
             self.rows_box.append(&row);

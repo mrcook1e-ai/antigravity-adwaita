@@ -15,290 +15,13 @@ use crate::state::{
     PreviewItem, PreviewObjectKind, compact_path, folder_display_name, truncate_chars,
 };
 
+use super::media_card::{
+    build_model_audio_card, build_model_image_card, build_scrollable_terminal_output,
+    extract_terminal_output,
+};
+
 const MAX_INLINE_DIFF_LINES: usize = 14;
 const MAX_INLINE_OUTPUT_CHARS: usize = 600;
-
-/// Collapsible capsule grouping consecutive `read` / `search` / `fetch` / web-search steps,
-/// with smart globe (`web-browser-symbolic`), search (`system-search-symbolic`), or file icons
-/// and clickable rows that open referenced files in the right Preview Pane.
-struct ExploreGroupItem {
-    title: String,
-    kind: Option<ToolKind>,
-    is_web: bool,
-    status: ToolCallStatus,
-    row_label: gtk::Label,
-    row_spinner: adw::Spinner,
-    row_icon: gtk::Image,
-}
-
-pub(super) struct ExploreGroupWidget {
-    spinner: adw::Spinner,
-    group_icon: gtk::Image,
-    header_label: gtk::Label,
-    rows_box: gtk::Box,
-    items: Vec<ExploreGroupItem>,
-    on_preview: Option<Rc<dyn Fn(PreviewItem)>>,
-    session_cwd: Option<PathBuf>,
-}
-
-impl ExploreGroupWidget {
-    pub(super) fn new(
-        first: &ToolCallInfo,
-        replaying: bool,
-        on_preview: Option<Rc<dyn Fn(PreviewItem)>>,
-        session_cwd: Option<PathBuf>,
-    ) -> (gtk::Box, Rc<RefCell<Self>>) {
-        let container = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
-            .build();
-
-        let header_row = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(6)
-            .valign(gtk::Align::Center)
-            .build();
-
-        let spinner = adw::Spinner::new();
-        let group_icon = gtk::Image::from_icon_name("system-search-symbolic");
-        group_icon.add_css_class("capsule-icon");
-        let header_label = gtk::Label::builder()
-            .halign(gtk::Align::Start)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .css_classes(["caption"])
-            .build();
-        let chevron = gtk::Image::from_icon_name("pan-end-symbolic");
-
-        header_row.append(&spinner);
-        header_row.append(&group_icon);
-        header_row.append(&header_label);
-        header_row.append(&chevron);
-
-        let toggle_btn = gtk::Button::builder()
-            .child(&header_row)
-            .halign(gtk::Align::Start)
-            .focus_on_click(false)
-            .css_classes(["flat", "quiet-disclosure-btn", "explore-capsule"])
-            .build();
-
-        let rows_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
-            .css_classes(["explore-group-items"])
-            .build();
-
-        let revealer = gtk::Revealer::builder()
-            .transition_type(gtk::RevealerTransitionType::SlideDown)
-            .transition_duration(130)
-            .reveal_child(false)
-            .child(&rows_box)
-            .build();
-
-        let rev_clone = revealer.clone();
-        let chev_clone = chevron.clone();
-        toggle_btn.connect_clicked(move |_| {
-            let next = !rev_clone.reveals_child();
-            rev_clone.set_reveal_child(next);
-            chev_clone.set_icon_name(Some(if next {
-                "pan-down-symbolic"
-            } else {
-                "pan-end-symbolic"
-            }));
-        });
-
-        container.append(&toggle_btn);
-        container.append(&revealer);
-
-        let group = Rc::new(RefCell::new(Self {
-            spinner,
-            group_icon,
-            header_label,
-            rows_box,
-            items: Vec::new(),
-            on_preview,
-            session_cwd,
-        }));
-
-        group.borrow_mut().push_item(first, replaying);
-        (container, group)
-    }
-
-    pub(super) fn push_item(&mut self, info: &ToolCallInfo, replaying: bool) -> usize {
-        let status = info.status.clone().unwrap_or_else(|| {
-            if replaying {
-                ToolCallStatus::Completed
-            } else {
-                ToolCallStatus::InProgress
-            }
-        });
-        let is_web = is_web_tool(info);
-        let running = !replaying
-            && !matches!(status, ToolCallStatus::Completed | ToolCallStatus::Failed);
-
-        let row = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(6)
-            .valign(gtk::Align::Center)
-            .css_classes(["explore-row"])
-            .build();
-
-        let row_spinner = adw::Spinner::new();
-        row_spinner.set_visible(running);
-
-        let row_icon_name = if is_web {
-            "web-browser-symbolic"
-        } else {
-            tool_kind_icon(info.kind.as_ref(), &info.title)
-        };
-        let row_icon = gtk::Image::from_icon_name(row_icon_name);
-        row_icon.add_css_class("capsule-icon");
-        row_icon.set_visible(!running);
-
-        let label_text = format_explore_item_line(&info.title, info.kind.as_ref(), is_web);
-        let row_label = gtk::Label::builder()
-            .label(&label_text)
-            .halign(gtk::Align::Start)
-            .hexpand(true)
-            .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .build();
-
-        row.append(&row_spinner);
-        row.append(&row_icon);
-        row.append(&row_label);
-
-        // If this read/search step targets a concrete local file, allow opening it in Preview Pane
-        let maybe_file = extract_tool_file_path(info, self.session_cwd.as_deref());
-        if let (Some(file_path), Some(preview_cb)) = (maybe_file, self.on_preview.clone()) {
-            let preview_btn = gtk::Button::builder()
-                .icon_name("view-reveal-symbolic")
-                .tooltip_text(format!("Открыть {} в панели", folder_display_name(&file_path)))
-                .focus_on_click(false)
-                .css_classes(["flat", "circular", "capsule-mini-btn"])
-                .build();
-            preview_btn.connect_clicked(move |_| {
-                preview_cb(PreviewItem {
-                    id: format!("file:{}", file_path.display()),
-                    title: folder_display_name(&file_path),
-                    subtitle: Some(compact_path(&file_path)),
-                    icon_name: "text-x-generic-symbolic",
-                    badge: file_path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .map(|s| s.to_ascii_lowercase()),
-                    kind: PreviewObjectKind::File {
-                        path: file_path.clone(),
-                    },
-                });
-            });
-            row.append(&preview_btn);
-        }
-
-        self.rows_box.append(&row);
-
-        let idx = self.items.len();
-        self.items.push(ExploreGroupItem {
-            title: info.title.clone(),
-            kind: info.kind.clone(),
-            is_web,
-            status,
-            row_label,
-            row_spinner,
-            row_icon,
-        });
-        self.refresh_summary();
-        idx
-    }
-
-    pub(super) fn update_item(
-        &mut self,
-        idx: usize,
-        update: &ToolCallUpdateInfo,
-        replaying: bool,
-    ) {
-        if let Some(item) = self.items.get_mut(idx) {
-            if let Some(title) = &update.title {
-                item.title = title.clone();
-                item.row_label.set_label(&format_explore_item_line(
-                    &item.title,
-                    item.kind.as_ref(),
-                    item.is_web,
-                ));
-            }
-            if let Some(status) = &update.status {
-                item.status = status.clone();
-                let running = !replaying
-                    && !matches!(
-                        item.status,
-                        ToolCallStatus::Completed | ToolCallStatus::Failed
-                    );
-                item.row_spinner.set_visible(running);
-                item.row_icon.set_visible(!running);
-            }
-        }
-        self.refresh_summary();
-    }
-
-    pub(super) fn finalize_spinners(&mut self) {
-        for item in &mut self.items {
-            if !matches!(item.status, ToolCallStatus::Completed | ToolCallStatus::Failed) {
-                item.status = ToolCallStatus::Completed;
-            }
-            item.row_spinner.set_visible(false);
-            item.row_icon.set_visible(true);
-        }
-        self.refresh_summary();
-    }
-
-    fn refresh_summary(&self) {
-        let any_running = self
-            .items
-            .iter()
-            .any(|i| !matches!(i.status, ToolCallStatus::Completed | ToolCallStatus::Failed));
-        self.spinner.set_visible(any_running);
-
-        let any_web = self.items.iter().any(|i| i.is_web);
-        let all_read = !self.items.is_empty()
-            && self
-                .items
-                .iter()
-                .all(|i| matches!(i.kind, Some(ToolKind::Read)));
-
-        let icon_name = if any_web {
-            "web-browser-symbolic"
-        } else if all_read {
-            "document-open-symbolic"
-        } else {
-            "system-search-symbolic"
-        };
-        self.group_icon.set_icon_name(Some(icon_name));
-        self.group_icon.set_visible(!any_running);
-
-        let n = self.items.len();
-        let text = if n == 1 {
-            let only = &self.items[0];
-            if only.is_web {
-                if any_running {
-                    format!("Ищет в сети: {}", truncate_chars(&only.title, 54))
-                } else {
-                    format!("Поиск в сети · {}", truncate_chars(&only.title, 54))
-                }
-            } else {
-                truncate_chars(&only.title, 62)
-            }
-        } else if any_web {
-            if any_running {
-                format!("Ищет в сети ({n} шагов)…")
-            } else {
-                format!("Поиск в сети · {n} шагов")
-            }
-        } else if any_running {
-            format!("Исследует {n} шагов…")
-        } else {
-            format!("Исследовано {n} шагов")
-        };
-        self.header_label.set_label(&text);
-    }
-}
 
 pub(super) fn is_web_tool(info: &ToolCallInfo) -> bool {
     if matches!(info.kind, Some(ToolKind::Fetch)) {
@@ -329,24 +52,6 @@ pub(super) fn is_web_tool(info: &ToolCallInfo) -> bool {
         }
     }
     false
-}
-
-fn format_explore_item_line(title: &str, kind: Option<&ToolKind>, is_web: bool) -> String {
-    let prefix = if is_web {
-        "Веб"
-    } else {
-        match kind {
-            Some(ToolKind::Read) => "Чтение",
-            Some(ToolKind::Search) => "Поиск",
-            Some(ToolKind::Fetch) => "Запрос",
-            _ => "Шаг",
-        }
-    };
-    if title.to_lowercase().starts_with(&prefix.to_lowercase()) {
-        title.to_string()
-    } else {
-        format!("{prefix} · {title}")
-    }
 }
 
 /// Auto-collapsed hairline capsule for file diffs, terminal commands, and standalone tool steps:
@@ -561,7 +266,7 @@ impl StandaloneToolCard {
         }
 
         widget.apply_status(info.status.as_ref(), replaying);
-        widget.apply_content(&info.content);
+        widget.apply_content(&info.content, info.raw_output.as_ref(), &info.extra);
         (card, widget)
     }
 
@@ -573,7 +278,13 @@ impl StandaloneToolCard {
             self.apply_status(Some(status), replaying);
         }
         if let Some(content) = &update.content {
-            self.apply_content(content);
+            self.apply_content(content, update.raw_output.as_ref(), &update.extra);
+        } else if update.raw_output.is_some() || !update.extra.is_empty() {
+            let (maybe_out, exit_code) =
+                extract_terminal_output("", update.raw_output.as_ref(), &update.extra);
+            if let Some(out) = maybe_out {
+                self.apply_terminal_fallback_output(&out, exit_code);
+            }
         }
     }
 
@@ -622,7 +333,54 @@ impl StandaloneToolCard {
         }
     }
 
-    fn apply_content(&self, items: &[ToolCallContent]) {
+    fn apply_terminal_fallback_output(&self, output: &str, exit_code: Option<i64>) {
+        let trimmed = output.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        while let Some(c) = self.body_box.first_child() {
+            self.body_box.remove(&c);
+        }
+        let cmd = self
+            .raw_command
+            .clone()
+            .unwrap_or_else(|| self.title_label.label().to_string());
+        let failed = self.is_failed.get() || exit_code.is_some_and(|c| c != 0);
+        let lines = trimmed.lines().count();
+        let preview_item = PreviewItem {
+            id: format!("out:{}", self.tool_call_id),
+            title: truncate_chars(&cmd, 46),
+            subtitle: Some(format!("{lines} строк вывода")),
+            icon_name: "utilities-terminal-symbolic",
+            badge: Some(format!("{lines}L")),
+            kind: PreviewObjectKind::CommandOutput {
+                command: cmd.clone(),
+                output: trimmed.to_string(),
+                failed,
+            },
+        };
+        let on_full = self.on_open_preview.clone().map(|cb| {
+            let item = preview_item.clone();
+            let f: Rc<dyn Fn()> = Rc::new(move || cb(item.clone()));
+            f
+        });
+        let term_box =
+            build_scrollable_terminal_output(&truncate_chars(&cmd, 56), trimmed, exit_code, failed, None, on_full);
+        self.body_box.append(&term_box);
+
+        *self.latest_preview.borrow_mut() = Some(preview_item.clone());
+        self.preview_btn
+            .set_visible(self.on_open_preview.is_some());
+        (self.on_register_object)(preview_item);
+        self.chevron.set_visible(true);
+    }
+
+    fn apply_content(
+        &self,
+        items: &[ToolCallContent],
+        raw_output: Option<&serde_json::Value>,
+        extra: &serde_json::Map<String, serde_json::Value>,
+    ) {
         if items.is_empty() {
             return;
         }
@@ -635,6 +393,7 @@ impl StandaloneToolCard {
         let mut rendered_any = false;
         let mut first_diff_preview: Option<PreviewItem> = None;
         let mut collected_output = String::new();
+        let (_, inferred_exit_code) = extract_terminal_output("", raw_output, extra);
 
         for item in items {
             match item {
@@ -693,38 +452,134 @@ impl StandaloneToolCard {
                     }
                     rendered_any = true;
                 }
-                ToolCallContent::Content { content } => {
-                    if let Some(t) = content.as_text() {
-                        let trimmed = t.trim();
+                ToolCallContent::Content { content } => match content {
+                    ContentBlock::Image {
+                        data,
+                        mime_type,
+                        uri,
+                    } => {
+                        if let Some(img_card) = build_model_image_card(
+                            data,
+                            mime_type,
+                            uri.as_deref(),
+                            self.on_open_preview.clone(),
+                            Some(Rc::clone(&self.on_register_object)),
+                        ) {
+                            self.body_box.append(&img_card);
+                            rendered_any = true;
+                        }
+                    }
+                    ContentBlock::Audio { data, mime_type } => {
+                        if let Some(audio_card) =
+                            build_model_audio_card(data, mime_type, Rc::new(|_| {}))
+                        {
+                            self.body_box.append(&audio_card);
+                            rendered_any = true;
+                        }
+                    }
+                    _ => {
+                        if let Some(t) = content.as_text() {
+                            let trimmed = t.trim();
+                            if !trimmed.is_empty() {
+                                if !collected_output.is_empty() {
+                                    collected_output.push('\n');
+                                }
+                                collected_output.push_str(trimmed);
+
+                                let line_count = trimmed.lines().count();
+                                let use_terminal_view = matches!(self.kind, Some(ToolKind::Execute))
+                                    || line_count > 4
+                                    || trimmed.len() > 260;
+
+                                if use_terminal_view {
+                                    let cmd_lbl = self
+                                        .raw_command
+                                        .clone()
+                                        .unwrap_or_else(|| self.title_label.label().to_string());
+                                    let on_full = self.on_open_preview.clone().map(|cb| {
+                                        let preview_ref = Rc::clone(&self.latest_preview);
+                                        let f: Rc<dyn Fn()> = Rc::new(move || {
+                                            if let Some(it) = preview_ref.borrow().clone() {
+                                                cb(it);
+                                            }
+                                        });
+                                        f
+                                    });
+                                    let term_w = build_scrollable_terminal_output(
+                                        &truncate_chars(&cmd_lbl, 56),
+                                        trimmed,
+                                        inferred_exit_code,
+                                        self.is_failed.get(),
+                                        None,
+                                        on_full,
+                                    );
+                                    self.body_box.append(&term_w);
+                                } else {
+                                    let snippet = truncate_chars(trimmed, MAX_INLINE_OUTPUT_CHARS);
+                                    let lbl = gtk::Label::builder()
+                                        .label(&snippet)
+                                        .halign(gtk::Align::Fill)
+                                        .xalign(0.0)
+                                        .wrap(true)
+                                        .wrap_mode(gtk::pango::WrapMode::WordChar)
+                                        .selectable(true)
+                                        .css_classes(["permission-preview"])
+                                        .build();
+                                    self.body_box.append(&lbl);
+                                }
+                                rendered_any = true;
+                            }
+                        }
+                    }
+                },
+                ToolCallContent::Terminal { terminal_id } => {
+                    let (term_out, exit_code) =
+                        extract_terminal_output(terminal_id, raw_output, extra);
+                    let cmd_lbl = self
+                        .raw_command
+                        .clone()
+                        .unwrap_or_else(|| format!("Терминал · {terminal_id}"));
+                    if let Some(out_text) = term_out {
+                        let trimmed = out_text.trim();
                         if !trimmed.is_empty() {
                             if !collected_output.is_empty() {
                                 collected_output.push('\n');
                             }
                             collected_output.push_str(trimmed);
-
-                            let snippet = truncate_chars(trimmed, MAX_INLINE_OUTPUT_CHARS);
-                            let lbl = gtk::Label::builder()
-                                .label(&snippet)
-                                .halign(gtk::Align::Fill)
-                                .xalign(0.0)
-                                .wrap(true)
-                                .wrap_mode(gtk::pango::WrapMode::WordChar)
-                                .selectable(true)
-                                .css_classes(["permission-preview"])
-                                .build();
-                            self.body_box.append(&lbl);
+                            let on_full = self.on_open_preview.clone().map(|cb| {
+                                let preview_ref = Rc::clone(&self.latest_preview);
+                                let f: Rc<dyn Fn()> = Rc::new(move || {
+                                    if let Some(it) = preview_ref.borrow().clone() {
+                                        cb(it);
+                                    }
+                                });
+                                f
+                            });
+                            let term_w = build_scrollable_terminal_output(
+                                &truncate_chars(&cmd_lbl, 56),
+                                trimmed,
+                                exit_code,
+                                self.is_failed.get() || exit_code.is_some_and(|c| c != 0),
+                                None,
+                                on_full,
+                            );
+                            self.body_box.append(&term_w);
                             rendered_any = true;
                         }
+                    } else {
+                        let status_line = if self.spinner.is_visible() {
+                            format!("Терминал {terminal_id} · выполняется…")
+                        } else {
+                            format!("Терминал {terminal_id} · нет вывода")
+                        };
+                        let lbl = gtk::Label::builder()
+                            .label(status_line)
+                            .halign(gtk::Align::Start)
+                            .css_classes(["dim-label", "caption", "monospace"])
+                            .build();
+                        self.body_box.append(&lbl);
+                        rendered_any = true;
                     }
-                }
-                ToolCallContent::Terminal { terminal_id } => {
-                    let lbl = gtk::Label::builder()
-                        .label(format!("Терминал: {terminal_id}"))
-                        .halign(gtk::Align::Start)
-                        .css_classes(["dim-label", "caption", "monospace"])
-                        .build();
-                    self.body_box.append(&lbl);
-                    rendered_any = true;
                 }
                 ToolCallContent::Other(_) => {}
             }
@@ -856,20 +711,6 @@ pub(super) fn format_diff_badge(added: usize, removed: usize) -> Option<String> 
         (false, true) => Some(format!("-{removed}")),
         (false, false) => None,
     }
-}
-
-pub(super) fn is_groupable_explore_tool(info: &ToolCallInfo) -> bool {
-    let has_rich_content = info
-        .content
-        .iter()
-        .any(|c| matches!(c, ToolCallContent::Diff { .. } | ToolCallContent::Terminal { .. }));
-    if has_rich_content {
-        return false;
-    }
-    matches!(
-        info.kind,
-        Some(ToolKind::Read | ToolKind::Search | ToolKind::Fetch)
-    ) || is_web_tool(info)
 }
 
 pub(super) fn clean_file_title(raw: &str) -> String {

@@ -102,7 +102,7 @@ flowchart TB
 
 ## 2. Модуль чата — Окно Output (Лента диалога, инструменты, агенты)
 
-Кодовая база: `crates/agy-adwaita/src/ui/chat_view/` (7 подмодулей), `markdown.rs`, `code_block.rs`.
+Кодовая база: `crates/agy-adwaita/src/ui/chat_view/` (`task_card.rs`, `recap.rs`, `swarm_card.rs`, `permission_card.rs`, `clarification_card.rs`, `media_card.rs`, `thought.rs`, `tool_cards.rs`, `subagent_dock.rs`, `subagent_parser.rs`), `transcript.rs`, `ui/preview_pane/viewer/transcript_view.rs`, `markdown.rs`, `code_block.rs`.
 
 ### 2.1. Рендеринг текста, кода и медиа
 | Фича / подмодуль | Референсы | Статус | Детали / пробелы |
@@ -110,24 +110,24 @@ flowchart TB
 | Нативный инкрементальный Markdown + 60 FPS сглаженный стриминг | Zed | `✅` | Заголовки, списки, таблицы, GFM Alerts, сноски, `<details>`, `file://` и `conversation://` |
 | Блоки кода (`GtkSourceView5`, 40+ языков, авто-тема, Copy, Open in Pane) | Claude Desktop, OpenCode | `✅` | Инкрементальное обновление без перехвата скролла |
 | **Визуальные диаграммы (Mermaid) и математика (LaTeX/KaTeX)** | Claude Desktop, Cherry Studio, Cursor | `✅` | Клик по `mermaid` или `$$...$$` открывает рендер в изолированном `Просмотр` + экспорт SVG/PNG (чат остаётся 100% без WebView) |
-| **Медиа от модели**: `ContentBlock::Image`, `Audio`, удалённые `http(s)`-картинки | Claude Desktop, Antigravity, Cherry Studio | `⬜` | Сейчас `Image`/`Audio` от модели отбрасываются в `content_to_display_text` |
-| **Artifact Cards в ленте** (рукопожатие чат ↔ правая панель + версии v1/v2) | Claude Artifacts, Antigravity Artifacts | `🟡` | Объекты попадают в правый список, но нет карточек артефактов с версионированием |
+| **Медиа от модели**: `ContentBlock::Image`, `Audio`, удалённые `http(s)`-картинки | Claude Desktop, Antigravity, Cherry Studio | `✅` | `media_card.rs`: нативный рендер `Image` (клик → `Просмотр` с зумом и «Сохранить как…») и `Audio` (`gtk::MediaControls`) |
+| **Artifact Cards в ленте** (рукопожатие чат ↔ правая панель + версии v1/v2) | Claude Artifacts, Antigravity Artifacts | `🟡` | Объекты и чипы файлов открываются в правой панели, версионирование артефактов работает в `Просмотр` |
 
 ### 2.2. Рассуждения, вызовы инструментов и гейты одобрения
 | Фича / подмодуль | Референсы | Статус | Детали / пробелы |
 |---|---|---|---|
-| Блок рассуждений (`ThoughtBlock`) с таймером и авто-сворачиванием | Claude Desktop, OpenCode | `✅` | Plain text (без Markdown внутри мыслей) |
-| Группировка последовательных explore-шагов + капсулы инструментов | Claude Code, OpenCode, Windsurf | `✅` | `ExploreGroupWidget` + `StandaloneToolCard` + inline-диффы |
-| **Живой стриминг вывода команд / `ToolCallContent::Terminal`** | Cursor, Windsurf, Warp, Claude Code | `🟡` | `ToolCallContent::Terminal` сейчас заглушка `"Терминал: <id>"` |
-| **Inline Permission Cards** (`session/request_permission`) | OpenCode, Claude Code | `🟡` | Нет inline-diff для файловых правок, нет хоткеев (`Enter`/`Esc`/`1-3`) и «Добавить в allowlist» |
-| **Интерактивные вопросы от агента (Clarification / Multi-choice Cards)** | Claude Code, Antigravity | `⬜` | Нет нативных карточек выбора вариантов |
+| Блок рассуждений (`ThoughtBlock`) с таймером и авто-сворачиванием | Claude Desktop, OpenCode | `✅` | Нативный GTK4 Markdown (`MarkdownView`) без WebView + сводка текущей мысли в шапке `TaskActivityCard` |
+| Встроенная **Task / Activity Card** + чипы файлов + шторка «Подробности» | Antigravity, Claude Code, OpenCode | `✅` | `TaskActivityCard` объединяет мысли, шаги плана и все вызовы инструментов в одну карточку; чипы изменённых файлов (`+N -M`) всегда видны снаружи; хронологический лог инструментов скрыт под «Подробности (N)» |
+| **Живой стриминг вывода команд / `ToolCallContent::Terminal`** | Cursor, Windsurf, Warp, Claude Code | `✅` | `media_card.rs`: извлечение реального вывода и кода возврата из `raw_output` / `extra` + скроллируемая область (≤ 260px) с кнопкой «Открыть целиком» |
+| **Inline Permission Cards** (`session/request_permission`) | OpenCode, Claude Code | `✅` | `permission_card.rs`: inline-diff со статистикой `+N -M`, хоткеи (`Enter` / `Esc` / `1..9`) с подсказками-клавишами, «Всегда разрешать» с записью в `settings.json` allowlist |
+| **Интерактивные вопросы от агента (Clarification / Multi-choice Cards)** | Claude Code, Antigravity | `✅` | `clarification_card.rs`: нативные Libadwaita-карточки single/multi-choice + свой вариант и отправка структурированного ответа |
 
 ### 2.3. Планы, Todo, Субагенты и Swarms
 | Фича / подмодуль | Референсы | Статус | Детали / пробелы |
 |---|---|---|---|
-| План / чек-лист (`plan`, `update_steps`, `TodoWrite`) | Claude Code, Antigravity, Cursor | `✅` | Inline + sticky-полоса над композером + правая панель |
-| Карточка итогов / Walkthrough | Antigravity, Claude Code Recap | `⬜` | Нет авто-сводки по итогам серии правок |
-| Субагенты (`SubagentCornerDock`) и управление роями (**Swarm Board**) | Cursor Subagents, Antigravity | `🟡` | Есть dock и переход в дочерний чат; нет управления из UI (`send_message`/kill) и обзорной доски роя |
+| План / чек-лист (`plan`, `update_steps`, `TodoWrite`) | Claude Code, Antigravity, Cursor | `✅` | Встроен прямо в `TaskActivityCard` + sticky-полоса над композером + правая панель |
+| Карточка итогов / Walkthrough | Antigravity, Claude Code Recap | `✅` | `recap.rs`: авто-сводка «Итоги правок» (файлы, `+N -M`, переходы в diff, открытие сводки в `Просмотр`) |
+| Субагенты (`SubagentCornerDock`), **Inline Swarm Card**, **Swarm Board** и **Live Transcripts** | Cursor Subagents, Antigravity | `✅` | `swarm_card.rs` + `agent_panel.rs` + `transcript.rs` + `transcript_view.rs`: встроенная карточка роя с этапами из `swarm/plan.json`, живой просмотр `transcript.jsonl` в «Просмотр» с авто-обновлением и быстрые действия (`Лог` / `Чат` / `Написать` / `Статус` / `Стоп`) |
 
 ### 2.4. История, Checkpoints, Навигация и Производительность
 | Фича / подмодуль | Референсы | Статус | Детали / пробелы |
