@@ -1,0 +1,395 @@
+use std::rc::Rc;
+
+use agy_acp::{SessionConfigOption, SessionModesState};
+use gtk4 as gtk;
+use gtk::prelude::*;
+use serde_json::Value;
+
+use crate::state::{ComposerAttachment, SendKeyPref};
+
+use super::Composer;
+
+pub(super) struct ActionRowWidgets {
+    pub row: gtk::Box,
+    pub plus_popover: gtk::Popover,
+    pub plus_pop_box: gtk::Box,
+    pub controls_box: gtk::Box,
+    pub action_btn: gtk::Button,
+}
+
+/// Builds the bottom action strip inside the composer (`+` menu, dynamic selectors, Send/Stop).
+pub(super) fn build_action_row() -> ActionRowWidgets {
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(4)
+        .valign(gtk::Align::Center)
+        .build();
+
+    let plus_pop_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .width_request(256)
+        .build();
+    let plus_popover = gtk::Popover::builder()
+        .has_arrow(false)
+        .position(gtk::PositionType::Bottom)
+        .css_classes(["composer-ac-popover"])
+        .child(&plus_pop_box)
+        .build();
+
+    let plus_btn = gtk::MenuButton::builder()
+        .icon_name("list-add-symbolic")
+        .popover(&plus_popover)
+        .tooltip_text("Добавить контекст, файл, изображение или команду (+)")
+        .focus_on_click(false)
+        .css_classes(["flat", "circular", "composer-plus-btn"])
+        .build();
+
+    let controls_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(2)
+        .valign(gtk::Align::Center)
+        .build();
+
+    let spacer = gtk::Box::builder().hexpand(true).build();
+
+    let action_btn = gtk::Button::builder()
+        .icon_name("go-up-symbolic")
+        .tooltip_text("Отправить (Enter)")
+        .focus_on_click(false)
+        .css_classes(["circular", "composer-send-btn", "composer-send-idle"])
+        .sensitive(false)
+        .build();
+
+    row.append(&plus_btn);
+    row.append(&controls_box);
+    row.append(&spacer);
+    row.append(&action_btn);
+
+    ActionRowWidgets {
+        row,
+        plus_popover,
+        plus_pop_box,
+        controls_box,
+        action_btn,
+    }
+}
+
+impl Composer {
+    /// Rebuilds the clean flat `Model ▾` / `Thinking ▾` / `Mode ▾` dropdowns from ACP session state.
+    pub fn set_session_controls(
+        &self,
+        modes: Option<&SessionModesState>,
+        config_options: &[SessionConfigOption],
+    ) {
+        self.suppress_dropdowns.set(true);
+        while let Some(child) = self.controls_box.first_child() {
+            self.controls_box.remove(&child);
+        }
+
+        let mut has_mode_in_config = false;
+
+        // Sort configOptions so Model comes first, then Thinking Level, then Mode, then others.
+        let mut sorted: Vec<&SessionConfigOption> = config_options
+            .iter()
+            .filter(|o| !o.options.is_empty())
+            .collect();
+        sorted.sort_by_key(|o| match o.category.as_deref().unwrap_or(o.id.as_str()) {
+            "model" => 0,
+            "thought_level" => 1,
+            "mode" => 2,
+            _ => 3,
+        });
+
+        for opt in sorted {
+            if opt.category.as_deref() == Some("mode") || opt.id == "mode" {
+                has_mode_in_config = true;
+            }
+            let names: Vec<&str> = opt.options.iter().map(|o| o.name.as_str()).collect();
+            let values: Vec<Value> = opt.options.iter().map(|o| o.value.clone()).collect();
+            let model = gtk::StringList::new(&names);
+            let dropdown = gtk::DropDown::builder()
+                .model(&model)
+                .focus_on_click(false)
+                .tooltip_text(&opt.name)
+                .css_classes(["composer-dropdown"])
+                .build();
+
+            if let Some(curr) = &opt.current_value {
+                if let Some(idx) = values.iter().position(|v| v == curr) {
+                    dropdown.set_selected(idx as u32);
+                }
+            }
+
+            let config_id = opt.id.clone();
+            let suppress = Rc::clone(&self.suppress_dropdowns);
+            let on_cfg = Rc::clone(&self.on_config_changed);
+            dropdown.connect_selected_notify(move |dd| {
+                if suppress.get() {
+                    return;
+                }
+                let idx = dd.selected() as usize;
+                if let Some(val) = values.get(idx) {
+                    if let Some(cb) = on_cfg.borrow().as_ref() {
+                        cb(config_id.clone(), val.clone());
+                    }
+                }
+            });
+
+            self.controls_box.append(&dropdown);
+        }
+
+        // Fallback to `modes` when `configOptions` didn't already include a mode selector.
+        if !has_mode_in_config {
+            if let Some(modes_state) = modes {
+                if !modes_state.available_modes.is_empty() {
+                    let names: Vec<&str> = modes_state
+                        .available_modes
+                        .iter()
+                        .map(|m| m.name.as_str())
+                        .collect();
+                    let ids: Vec<String> = modes_state
+                        .available_modes
+                        .iter()
+                        .map(|m| m.id.clone())
+                        .collect();
+                    let model = gtk::StringList::new(&names);
+                    let dropdown = gtk::DropDown::builder()
+                        .model(&model)
+                        .focus_on_click(false)
+                        .tooltip_text("Режим работы агента")
+                        .css_classes(["composer-dropdown"])
+                        .build();
+
+                    if let Some(idx) = ids.iter().position(|id| id == &modes_state.current_mode_id)
+                    {
+                        dropdown.set_selected(idx as u32);
+                    }
+
+                    let suppress = Rc::clone(&self.suppress_dropdowns);
+                    let on_mode = Rc::clone(&self.on_mode_changed);
+                    dropdown.connect_selected_notify(move |dd| {
+                        if suppress.get() {
+                            return;
+                        }
+                        let idx = dd.selected() as usize;
+                        if let Some(id) = ids.get(idx) {
+                            if let Some(cb) = on_mode.borrow().as_ref() {
+                                cb(id.clone());
+                            }
+                        }
+                    });
+
+                    self.controls_box.append(&dropdown);
+                }
+            }
+        }
+
+        self.suppress_dropdowns.set(false);
+    }
+
+    pub(super) fn populate_plus_menu(&self, menu_box: &gtk::Box, popover: &gtk::Popover) {
+        let add_item = |icon: &str, title: &str, subtitle: &str| -> gtk::Button {
+            let row = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(9)
+                .valign(gtk::Align::Center)
+                .build();
+            let ic = gtk::Image::from_icon_name(icon);
+            ic.add_css_class("sidebar-nav-icon");
+            let col = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(1)
+                .hexpand(true)
+                .build();
+            col.append(
+                &gtk::Label::builder()
+                    .label(title)
+                    .halign(gtk::Align::Start)
+                    .css_classes(["caption", "heading"])
+                    .build(),
+            );
+            col.append(
+                &gtk::Label::builder()
+                    .label(subtitle)
+                    .halign(gtk::Align::Start)
+                    .css_classes(["dim-label", "caption"])
+                    .build(),
+            );
+            row.append(&ic);
+            row.append(&col);
+            let btn = gtk::Button::builder()
+                .child(&row)
+                .focus_on_click(false)
+                .css_classes(["flat"])
+                .build();
+            menu_box.append(&btn);
+            btn
+        };
+
+        // 1. `@` Mention files/rules/skills
+        let b_at = add_item(
+            "mail-attachment-symbolic",
+            "Упомянуть контекст (@)",
+            "Файлы проекта, правила и навыки",
+        );
+        {
+            let this = self.clone();
+            let pop = popover.clone();
+            b_at.connect_clicked(move |_| {
+                pop.popdown();
+                this.set_shell_mode(false);
+                this.insert_trigger_prefix("@");
+            });
+        }
+
+        // 2. `/` Slash command
+        let b_slash = add_item(
+            "application-x-addon-symbolic",
+            "Команды и навыки (/)",
+            "Slash-команды агента и быстрые действия",
+        );
+        {
+            let this = self.clone();
+            let pop = popover.clone();
+            b_slash.connect_clicked(move |_| {
+                pop.popdown();
+                this.set_shell_mode(false);
+                let buf = this.text_view.buffer();
+                if buf.char_count() == 0 {
+                    buf.set_text("/");
+                } else {
+                    this.insert_trigger_prefix("/");
+                }
+                this.focus_input();
+                this.refresh_autocomplete();
+            });
+        }
+
+        // 3. `!` Shell command mode
+        let b_bang = add_item(
+            "utilities-terminal-symbolic",
+            "Команда терминала (!)",
+            "Выполнить локально и показать вывод в чате",
+        );
+        {
+            let this = self.clone();
+            let pop = popover.clone();
+            b_bang.connect_clicked(move |_| {
+                pop.popdown();
+                this.set_shell_mode(!this.shell_mode.get());
+                this.focus_input();
+            });
+        }
+
+        menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+
+        // 4. Attach file from disk
+        let b_file = add_item(
+            "document-open-symbolic",
+            "Прикрепить файл…",
+            "Вложить текст или код в контекст",
+        );
+        {
+            let this = self.clone();
+            let pop = popover.clone();
+            b_file.connect_clicked(move |_| {
+                pop.popdown();
+                this.open_attachment_dialog(false);
+            });
+        }
+
+        // 5. Attach image from disk
+        let b_img = add_item(
+            "insert-image-symbolic",
+            "Прикрепить изображение…",
+            "PNG/JPG/WebP (также Ctrl+V или перетаскивание)",
+        );
+        {
+            let this = self.clone();
+            let pop = popover.clone();
+            b_img.connect_clicked(move |_| {
+                pop.popdown();
+                this.open_attachment_dialog(true);
+            });
+        }
+
+        // 6. Attach Git diff
+        let b_diff = add_item(
+            "document-edit-symbolic",
+            "Прикрепить Git diff",
+            "Добавить текущие изменения репозитория",
+        );
+        {
+            let this = self.clone();
+            let pop = popover.clone();
+            b_diff.connect_clicked(move |_| {
+                pop.popdown();
+                let cwd = this.cwd.borrow().clone();
+                this.add_attachment(ComposerAttachment::GitDiff {
+                    cwd,
+                    label: "Git diff".to_string(),
+                });
+                this.focus_input();
+            });
+        }
+    }
+
+    pub(super) fn apply_action_button_icon(&self) {
+        if self.is_streaming.get() {
+            self.action_btn
+                .set_icon_name("media-playback-stop-symbolic");
+            self.action_btn
+                .set_tooltip_text(Some("Остановить генерацию (Esc)"));
+            self.action_btn.remove_css_class("suggested-action");
+            self.action_btn.remove_css_class("composer-send-idle");
+            self.action_btn.add_css_class("destructive-action");
+        } else if self.shell_mode.get() {
+            self.action_btn.set_icon_name("utilities-terminal-symbolic");
+            self.action_btn
+                .set_tooltip_text(Some("Выполнить команду в терминале (Enter)"));
+            self.action_btn.remove_css_class("destructive-action");
+        } else {
+            self.action_btn.set_icon_name("go-up-symbolic");
+            let tip = match self.send_key.get() {
+                SendKeyPref::Enter => "Отправить (Enter, перенос — Shift+Enter)",
+                SendKeyPref::CtrlEnter => "Отправить (Ctrl+Enter)",
+            };
+            self.action_btn.set_tooltip_text(Some(tip));
+            self.action_btn.remove_css_class("destructive-action");
+        }
+    }
+
+    pub(super) fn refresh_button_state(&self) {
+        if self.is_busy_creating.get() {
+            self.action_btn.remove_css_class("suggested-action");
+            self.action_btn.remove_css_class("destructive-action");
+            self.action_btn.add_css_class("composer-send-idle");
+            self.action_btn.set_sensitive(false);
+            return;
+        }
+        if self.is_streaming.get() {
+            self.action_btn.set_sensitive(true);
+            return;
+        }
+        let buf = self.text_view.buffer();
+        let has_text = !buf
+            .text(&buf.start_iter(), &buf.end_iter(), false)
+            .trim()
+            .is_empty();
+        let has_attachments = !self.attachments.borrow().is_empty();
+        let ready = if self.shell_mode.get() {
+            has_text
+        } else {
+            self.is_connected.get() && (has_text || has_attachments)
+        };
+        self.action_btn.set_sensitive(ready);
+        if ready {
+            self.action_btn.remove_css_class("composer-send-idle");
+            self.action_btn.add_css_class("suggested-action");
+        } else {
+            self.action_btn.remove_css_class("suggested-action");
+            self.action_btn.add_css_class("composer-send-idle");
+        }
+    }
+}
