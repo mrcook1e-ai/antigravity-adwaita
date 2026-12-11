@@ -424,6 +424,7 @@ pub(in crate::ui::preview_pane) struct DevServersPanel {
     poll_source: Rc<RefCell<Option<glib::SourceId>>>,
     count_callbacks: Rc<RefCell<Vec<Rc<dyn Fn(usize)>>>>,
     last_count: Rc<Cell<Option<usize>>>,
+    last_entries: Rc<RefCell<Option<Vec<DevServerEntry>>>>,
     event_handler: PreviewEventHandler,
 }
 
@@ -534,6 +535,7 @@ impl DevServersPanel {
             poll_source: Rc::new(RefCell::new(None)),
             count_callbacks: Rc::new(RefCell::new(Vec::new())),
             last_count: Rc::new(Cell::new(None)),
+            last_entries: Rc::new(RefCell::new(None)),
             event_handler,
         };
 
@@ -634,6 +636,11 @@ impl DevServersPanel {
     }
 
     fn apply_entries(&self, servers: &[DevServerEntry]) {
+        if self.last_entries.borrow().as_deref() == Some(servers) {
+            return;
+        }
+        *self.last_entries.borrow_mut() = Some(servers.to_vec());
+
         while let Some(child) = self.list_box.first_child() {
             self.list_box.remove(&child);
         }

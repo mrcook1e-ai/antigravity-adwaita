@@ -596,7 +596,9 @@ impl PreviewPane {
 
         if let Some(getter) = live_text_getter {
             append_copy_button(&meta_bar, &self.event_handler, move || getter());
-        } else if let Some(copy_text) = extract_copyable_text(&item.kind) {
+        } else if !matches!(item.kind, PreviewObjectKind::SubagentTranscript { .. })
+            && let Some(copy_text) = extract_copyable_text(&item.kind)
+        {
             append_copy_button(&meta_bar, &self.event_handler, move || copy_text.clone());
         }
 

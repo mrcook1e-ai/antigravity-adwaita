@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
@@ -15,6 +15,10 @@ use crate::state::{TodoItem, TodoStatus, truncate_chars};
 
 const MAX_TRANSCRIPT_LINE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TRANSCRIPT_TOOL_RESULT_CHARS: usize = 16 * 1024;
+const MAX_TRANSCRIPT_ENTRY_TEXT_BYTES: usize = 64 * 1024;
+const MAX_TRANSCRIPT_ENTRIES: usize = 2000;
+const MAX_PENDING_SPAWNS: usize = 16;
+const MAX_PENDING_SPAWN_GENERIC_STEPS: u8 = 16;
 const MAX_UNWRAP_JSON_STR_BYTES: usize = 64 * 1024;
 const MAX_SUMMARY_CACHE_ENTRIES: usize = 64;
 
@@ -209,7 +213,15 @@ pub struct ParsedTranscript {
     pub total_tool_calls: usize,
     pub model: Option<String>,
     pub byte_offset: u64,
+    pub dropped_entries: usize,
     pub discovered_children: HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingSpawn {
+    target: String,
+    turns_elapsed: u8,
+    generic_seen: u8,
 }
 
 /// Compact metadata-only projection of a local `transcript.jsonl` used by Swarm cards,
@@ -224,7 +236,7 @@ pub struct TranscriptSummary {
     pub byte_offset: u64,
     last_file_len: u64,
     last_modified_ns: Option<u128>,
-    pending_spawns: Vec<String>,
+    pending_spawns: Vec<PendingSpawn>,
 }
 
 impl TranscriptSummary {
@@ -303,6 +315,81 @@ impl ParsedTranscript {
             is_active,
         )
     }
+
+    /// Returns `true` when the latest parsed entry is a completed assistant response
+    /// with no active tool execution or thinking in progress.
+    pub fn indicates_completion(&self) -> bool {
+        if self.current_activity.is_some() {
+            return false;
+        }
+        let Some(last) = self.entries.last() else {
+            return false;
+        };
+        let is_done = last.status.as_deref().is_some_and(|s| {
+            let trimmed = s.trim();
+            trimmed.eq_ignore_ascii_case("DONE") || trimmed.eq_ignore_ascii_case("COMPLETED")
+        });
+        is_done && matches!(last.kind, TranscriptEntryKind::AssistantMessage(_))
+    }
+
+    /// Applies an incremental [`TranscriptDelta`] onto this transcript in place.
+    /// Returns `(changed, reset_feed)`.
+    pub fn apply_delta(&mut self, delta: TranscriptDelta) -> (bool, bool) {
+        match delta {
+            TranscriptDelta::Unchanged => (false, false),
+            TranscriptDelta::Reset(fresh) => {
+                *self = fresh;
+                (true, true)
+            }
+            TranscriptDelta::Appended {
+                new_entries,
+                latest_steps,
+                current_activity,
+                added_tool_calls,
+                model,
+                byte_offset,
+            } => {
+                let prev_entries = self.entries.len();
+                let prev_dropped = self.dropped_entries;
+                let prev_offset = self.byte_offset;
+                let prev_activity = self.current_activity.clone();
+
+                for entry in new_entries {
+                    push_transcript_entry(self, entry);
+                }
+                if let Some(steps) = latest_steps {
+                    self.latest_steps = steps;
+                }
+                if let Some(m) = model {
+                    self.model = Some(m);
+                }
+                self.current_activity = current_activity;
+                self.total_tool_calls += added_tool_calls;
+                self.byte_offset = byte_offset;
+
+                let changed = self.entries.len() != prev_entries
+                    || self.dropped_entries != prev_dropped
+                    || self.byte_offset != prev_offset
+                    || self.current_activity != prev_activity;
+                (changed, false)
+            }
+        }
+    }
+}
+
+/// Incremental read result from `transcript.jsonl` suitable for background worker threads.
+#[derive(Debug, Clone)]
+pub enum TranscriptDelta {
+    Unchanged,
+    Reset(ParsedTranscript),
+    Appended {
+        new_entries: Vec<TranscriptEntry>,
+        latest_steps: Option<Vec<TodoItem>>,
+        current_activity: Option<String>,
+        added_tool_calls: usize,
+        model: Option<String>,
+        byte_offset: u64,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -340,13 +427,15 @@ struct RawTranscriptLine {
 }
 
 struct ParseCursor {
-    pending_spawns: Vec<String>,
+    pending_spawns: Vec<PendingSpawn>,
+    last_planner_step: Option<u64>,
 }
 
 impl ParseCursor {
     fn new() -> Self {
         Self {
             pending_spawns: Vec::new(),
+            last_planner_step: None,
         }
     }
 }
@@ -372,9 +461,8 @@ pub fn parse_transcript_jsonl(raw: &str) -> ParsedTranscript {
                 offset += chunk.len();
             }
             Err(_) => {
-                // If this is a partial/corrupted trailing line (especially without newline),
-                // stop advancing byte_offset so an incremental tailer can re-read it later.
-                if !ended_with_newline || offset + chunk.len() == raw.len() {
+                // Only stop advancing when the trailing line has no '\n' (partial write).
+                if !ended_with_newline {
                     break;
                 }
                 offset += chunk.len();
@@ -400,16 +488,9 @@ pub fn read_transcript_in(base_dir: &Path, conversation_id: &str) -> Option<Pars
 }
 
 /// Incrementally tails `transcript.jsonl` from `parsed.byte_offset`.
-/// Returns `Ok(true)` if new entries or state were appended, `Ok(false)` if unchanged.
+/// Returns `Some(true)` if new entries or state were appended, `Some(false)` if unchanged.
 /// If the file shrank (rotated/rewritten), resets and reads from byte 0.
-pub fn read_transcript_incremental(
-    conversation_id: &str,
-    parsed: &mut ParsedTranscript,
-) -> Option<bool> {
-    let root = brain_root_dir()?;
-    read_transcript_incremental_in(&root, conversation_id, parsed)
-}
-
+#[cfg(test)]
 pub fn read_transcript_incremental_in(
     base_dir: &Path,
     conversation_id: &str,
@@ -417,6 +498,116 @@ pub fn read_transcript_incremental_in(
 ) -> Option<bool> {
     let path = transcript_path_in(base_dir, conversation_id)?;
     read_transcript_append_file(&path, parsed).ok()
+}
+
+enum BoundedLine {
+    Eof,
+    Line {
+        bytes_read: usize,
+        ended_with_newline: bool,
+    },
+    Oversized {
+        bytes_consumed: u64,
+        ended_with_newline: bool,
+    },
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<BoundedLine> {
+    buf.clear();
+    let limit = (max_bytes as u64).saturating_add(1);
+    let n = reader.by_ref().take(limit).read_until(b'\n', buf)?;
+    if n == 0 {
+        return Ok(BoundedLine::Eof);
+    }
+    if buf.len() <= max_bytes {
+        let ended_with_newline = buf.ends_with(b"\n");
+        return Ok(BoundedLine::Line {
+            bytes_read: n,
+            ended_with_newline,
+        });
+    }
+
+    // Drain remaining bytes up to '\n' (or EOF) without growing `buf`.
+    let mut bytes_consumed = n as u64;
+    let mut ended_with_newline = buf.ends_with(b"\n");
+    buf.clear();
+    if buf.capacity() > 64 * 1024 {
+        *buf = Vec::new();
+    }
+    while !ended_with_newline {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            break;
+        }
+        if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+            let take_len = pos + 1;
+            bytes_consumed += take_len as u64;
+            reader.consume(take_len);
+            ended_with_newline = true;
+        } else {
+            let len = chunk.len();
+            bytes_consumed += len as u64;
+            reader.consume(len);
+        }
+    }
+
+    Ok(BoundedLine::Oversized {
+        bytes_consumed,
+        ended_with_newline,
+    })
+}
+
+/// Reads an incremental delta from `transcript.jsonl` starting at `from_offset` without cloning
+/// previously parsed entries.
+pub fn read_transcript_delta(
+    conversation_id: &str,
+    from_offset: u64,
+    prev_activity: Option<String>,
+) -> Option<TranscriptDelta> {
+    let root = brain_root_dir()?;
+    read_transcript_delta_in(&root, conversation_id, from_offset, prev_activity)
+}
+
+pub fn read_transcript_delta_in(
+    base_dir: &Path,
+    conversation_id: &str,
+    from_offset: u64,
+    prev_activity: Option<String>,
+) -> Option<TranscriptDelta> {
+    let path = transcript_path_in(base_dir, conversation_id)?;
+    let meta = std::fs::metadata(&path).ok()?;
+    let file_len = meta.len();
+
+    if from_offset == 0 || file_len < from_offset {
+        let mut parsed = ParsedTranscript::default();
+        read_transcript_append_file(&path, &mut parsed).ok()?;
+        return Some(TranscriptDelta::Reset(parsed));
+    }
+    if file_len == from_offset {
+        return Some(TranscriptDelta::Unchanged);
+    }
+
+    let mut delta_parsed = ParsedTranscript {
+        current_activity: prev_activity,
+        byte_offset: from_offset,
+        ..Default::default()
+    };
+    let changed = read_transcript_append_file(&path, &mut delta_parsed).ok()?;
+    if !changed {
+        return Some(TranscriptDelta::Unchanged);
+    }
+    Some(TranscriptDelta::Appended {
+        new_entries: delta_parsed.entries,
+        latest_steps: (!delta_parsed.latest_steps.is_empty()).then_some(delta_parsed.latest_steps),
+        current_activity: delta_parsed.current_activity,
+        added_tool_calls: delta_parsed.total_tool_calls,
+        model: delta_parsed.model,
+        byte_offset: delta_parsed.byte_offset,
+    })
 }
 
 fn read_transcript_append_file(path: &Path, parsed: &mut ParsedTranscript) -> std::io::Result<bool> {
@@ -436,25 +627,30 @@ fn read_transcript_append_file(path: &Path, parsed: &mut ParsedTranscript) -> st
     let mut buf = Vec::new();
     let mut cursor = ParseCursor::new();
     let prev_entries = parsed.entries.len();
+    let prev_dropped = parsed.dropped_entries;
     let prev_offset = parsed.byte_offset;
     let prev_activity = parsed.current_activity.clone();
     let mut current_offset = parsed.byte_offset;
 
     loop {
-        buf.clear();
-        let n = reader.read_until(b'\n', &mut buf)?;
-        if n == 0 {
-            break;
-        }
-        if buf.len() > MAX_TRANSCRIPT_LINE_BYTES {
-            // Skip oversized single line without OOMing.
-            if buf.ends_with(b"\n") {
-                current_offset += n as u64;
+        let (n, ended_with_newline) = match read_bounded_line(&mut reader, &mut buf, MAX_TRANSCRIPT_LINE_BYTES)? {
+            BoundedLine::Eof => break,
+            BoundedLine::Oversized {
+                bytes_consumed,
+                ended_with_newline,
+            } => {
+                if !ended_with_newline {
+                    break;
+                }
+                current_offset += bytes_consumed;
+                continue;
             }
-            continue;
-        }
+            BoundedLine::Line {
+                bytes_read,
+                ended_with_newline,
+            } => (bytes_read, ended_with_newline),
+        };
 
-        let ended_with_newline = buf.ends_with(b"\n");
         let text = String::from_utf8_lossy(&buf);
         let trimmed = text.trim_end_matches(['\r', '\n']);
 
@@ -469,9 +665,7 @@ fn read_transcript_append_file(path: &Path, parsed: &mut ParsedTranscript) -> st
                 current_offset += n as u64;
             }
             Err(_) => {
-                // Ignore partial trailing write without advancing past it.
-                let at_eof = current_offset + (n as u64) >= file_len;
-                if !ended_with_newline || at_eof {
+                if !ended_with_newline {
                     break;
                 }
                 current_offset += n as u64;
@@ -481,6 +675,7 @@ fn read_transcript_append_file(path: &Path, parsed: &mut ParsedTranscript) -> st
 
     parsed.byte_offset = current_offset;
     Ok(parsed.entries.len() != prev_entries
+        || parsed.dropped_entries != prev_dropped
         || parsed.byte_offset != prev_offset
         || parsed.current_activity != prev_activity)
 }
@@ -559,25 +754,33 @@ fn read_transcript_summary_append_file(
         total_tool_calls: summary.total_tool_calls,
         model: summary.model.take(),
         byte_offset: summary.byte_offset,
+        dropped_entries: 0,
         discovered_children: std::mem::take(&mut summary.discovered_children),
     };
     let mut cursor = ParseCursor {
         pending_spawns: std::mem::take(&mut summary.pending_spawns),
+        last_planner_step: None,
     };
 
     loop {
-        buf.clear();
-        let n = reader.read_until(b'\n', &mut buf)?;
-        if n == 0 {
-            break;
-        }
-        if buf.len() > MAX_TRANSCRIPT_LINE_BYTES {
-            if buf.ends_with(b"\n") {
-                current_offset += n as u64;
-            }
-            continue;
-        }
-        let ended_with_newline = buf.ends_with(b"\n");
+        let (n, ended_with_newline) =
+            match read_bounded_line(&mut reader, &mut buf, MAX_TRANSCRIPT_LINE_BYTES)? {
+                BoundedLine::Eof => break,
+                BoundedLine::Oversized {
+                    bytes_consumed,
+                    ended_with_newline,
+                } => {
+                    if !ended_with_newline {
+                        break;
+                    }
+                    current_offset += bytes_consumed;
+                    continue;
+                }
+                BoundedLine::Line {
+                    bytes_read,
+                    ended_with_newline,
+                } => (bytes_read, ended_with_newline),
+            };
         let text = String::from_utf8_lossy(&buf);
         let trimmed = text.trim_end_matches(['\r', '\n']);
         if trimmed.trim().is_empty() {
@@ -590,8 +793,7 @@ fn read_transcript_summary_append_file(
                 current_offset += n as u64;
             }
             Err(_) => {
-                let at_eof = current_offset + (n as u64) >= file_len;
-                if !ended_with_newline || at_eof {
+                if !ended_with_newline {
                     break;
                 }
                 current_offset += n as u64;
@@ -643,6 +845,31 @@ pub fn discover_child_conversation_id_in(
         .map(|(_, v)| v.clone())
 }
 
+fn cap_transcript_text(text: String) -> String {
+    if text.len() <= MAX_TRANSCRIPT_ENTRY_TEXT_BYTES {
+        return text;
+    }
+    let mut end = MAX_TRANSCRIPT_ENTRY_TEXT_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let truncated_bytes = text.len() - end;
+    format!(
+        "{}\n\n… [обрезано ещё {} байт]",
+        text[..end].trim_end(),
+        truncated_bytes
+    )
+}
+
+fn push_transcript_entry(parsed: &mut ParsedTranscript, entry: TranscriptEntry) {
+    parsed.entries.push(entry);
+    if parsed.entries.len() > MAX_TRANSCRIPT_ENTRIES {
+        let excess = parsed.entries.len() - MAX_TRANSCRIPT_ENTRIES;
+        parsed.entries.drain(..excess);
+        parsed.dropped_entries += excess;
+    }
+}
+
 fn process_raw_line(
     raw: RawTranscriptLine,
     parsed: &mut ParsedTranscript,
@@ -684,17 +911,22 @@ fn process_raw_line_inner(
         line_type == "USER_INPUT" || source == "USER_EXPLICIT" || source.eq_ignore_ascii_case("USER");
 
     if is_user {
+        cursor.pending_spawns.clear();
+        cursor.last_planner_step = None;
         if let Some(raw_text) = raw.content.as_deref() {
             let clean = unwrap_user_request(raw_text);
             if !clean.is_empty() {
                 if collect_entries {
-                    parsed.entries.push(TranscriptEntry {
-                        step_index: raw.step_index,
-                        created_at: raw.created_at,
-                        model: raw.model,
-                        status: raw.status,
-                        kind: TranscriptEntryKind::UserMessage(clean),
-                    });
+                    push_transcript_entry(
+                        parsed,
+                        TranscriptEntry {
+                            step_index: raw.step_index,
+                            created_at: raw.created_at,
+                            model: raw.model,
+                            status: raw.status,
+                            kind: TranscriptEntryKind::UserMessage(cap_transcript_text(clean)),
+                        },
+                    );
                 }
                 parsed.current_activity = Some("Читает запрос…".to_string());
             }
@@ -703,6 +935,14 @@ fn process_raw_line_inner(
     }
 
     if line_type == "PLANNER_RESPONSE" || raw.thinking.is_some() || raw.tool_calls.is_some() {
+        if cursor.last_planner_step != Some(raw.step_index) {
+            cursor.last_planner_step = Some(raw.step_index);
+            cursor.pending_spawns.retain_mut(|spawn| {
+                spawn.turns_elapsed = spawn.turns_elapsed.saturating_add(1);
+                spawn.turns_elapsed < 1
+            });
+        }
+
         let mut emitted_thinking = false;
         if let Some(thinking) = raw
             .thinking
@@ -711,13 +951,18 @@ fn process_raw_line_inner(
             .filter(|s| !s.is_empty())
         {
             if collect_entries {
-                parsed.entries.push(TranscriptEntry {
-                    step_index: raw.step_index,
-                    created_at: raw.created_at.clone(),
-                    model: raw.model.clone(),
-                    status: raw.status.clone(),
-                    kind: TranscriptEntryKind::Thinking(thinking.to_string()),
-                });
+                push_transcript_entry(
+                    parsed,
+                    TranscriptEntry {
+                        step_index: raw.step_index,
+                        created_at: raw.created_at.clone(),
+                        model: raw.model.clone(),
+                        status: raw.status.clone(),
+                        kind: TranscriptEntryKind::Thinking(cap_transcript_text(
+                            thinking.to_string(),
+                        )),
+                    },
+                );
             }
             emitted_thinking = true;
         }
@@ -733,37 +978,50 @@ fn process_raw_line_inner(
                 {
                     parsed.latest_steps = steps.clone();
                     if collect_entries {
-                        parsed.entries.push(TranscriptEntry {
-                            step_index: raw.step_index,
-                            created_at: raw.created_at.clone(),
-                            model: raw.model.clone(),
-                            status: raw.status.clone(),
-                            kind: TranscriptEntryKind::StepsUpdate(steps),
-                        });
+                        push_transcript_entry(
+                            parsed,
+                            TranscriptEntry {
+                                step_index: raw.step_index,
+                                created_at: raw.created_at.clone(),
+                                model: raw.model.clone(),
+                                status: raw.status.clone(),
+                                kind: TranscriptEntryKind::StepsUpdate(steps),
+                            },
+                        );
                     }
                     last_tool_activity = Some("Обновляет план…".to_string());
                     continue;
                 }
 
                 if let Some(spawn_target) = extract_spawn_target(&tc.name, &unwrapped_args) {
-                    cursor.pending_spawns.push(spawn_target);
+                    if cursor.pending_spawns.len() >= MAX_PENDING_SPAWNS {
+                        cursor.pending_spawns.remove(0);
+                    }
+                    cursor.pending_spawns.push(PendingSpawn {
+                        target: spawn_target,
+                        turns_elapsed: 0,
+                        generic_seen: 0,
+                    });
                 }
 
                 let (summary, activity) = format_tool_summary_and_activity(&tc.name, &unwrapped_args);
                 last_tool_activity = Some(activity);
                 if collect_entries {
                     let args_preview = format_args_preview(&unwrapped_args);
-                    parsed.entries.push(TranscriptEntry {
-                        step_index: raw.step_index,
-                        created_at: raw.created_at.clone(),
-                        model: raw.model.clone(),
-                        status: raw.status.clone(),
-                        kind: TranscriptEntryKind::ToolCall {
-                            name: tc.name,
-                            summary,
-                            args_preview,
+                    push_transcript_entry(
+                        parsed,
+                        TranscriptEntry {
+                            step_index: raw.step_index,
+                            created_at: raw.created_at.clone(),
+                            model: raw.model.clone(),
+                            status: raw.status.clone(),
+                            kind: TranscriptEntryKind::ToolCall {
+                                name: tc.name,
+                                summary,
+                                args_preview,
+                            },
                         },
-                    });
+                    );
                 }
             }
         }
@@ -783,13 +1041,18 @@ fn process_raw_line_inner(
 
         if let Some(text) = assistant_text {
             if collect_entries {
-                parsed.entries.push(TranscriptEntry {
-                    step_index: raw.step_index,
-                    created_at: raw.created_at.clone(),
-                    model: raw.model.clone(),
-                    status: raw.status.clone(),
-                    kind: TranscriptEntryKind::AssistantMessage(text.to_string()),
-                });
+                push_transcript_entry(
+                    parsed,
+                    TranscriptEntry {
+                        step_index: raw.step_index,
+                        created_at: raw.created_at.clone(),
+                        model: raw.model.clone(),
+                        status: raw.status.clone(),
+                        kind: TranscriptEntryKind::AssistantMessage(cap_transcript_text(
+                            text.to_string(),
+                        )),
+                    },
+                );
             }
             if last_tool_activity.is_none() && status_upper != "RUNNING" {
                 parsed.current_activity = None;
@@ -813,7 +1076,13 @@ fn process_raw_line_inner(
         .unwrap_or("");
     let cleaned = strip_tool_timestamps(raw_body);
 
-    correlate_child_conversation(raw_body, &cleaned, parsed, cursor);
+    correlate_child_conversation(&cleaned, failed, parsed, cursor);
+    if !cursor.pending_spawns.is_empty() {
+        cursor.pending_spawns.retain_mut(|spawn| {
+            spawn.generic_seen = spawn.generic_seen.saturating_add(1);
+            spawn.generic_seen < MAX_PENDING_SPAWN_GENERIC_STEPS
+        });
+    }
 
     if collect_entries && !cleaned.is_empty() {
         let preview = if cleaned.len() > MAX_TRANSCRIPT_TOOL_RESULT_CHARS {
@@ -821,13 +1090,16 @@ fn process_raw_line_inner(
         } else {
             cleaned
         };
-        parsed.entries.push(TranscriptEntry {
-            step_index: raw.step_index,
-            created_at: raw.created_at,
-            model: raw.model,
-            status: raw.status,
-            kind: TranscriptEntryKind::ToolResult { preview, failed },
-        });
+        push_transcript_entry(
+            parsed,
+            TranscriptEntry {
+                step_index: raw.step_index,
+                created_at: raw.created_at,
+                model: raw.model,
+                status: raw.status,
+                kind: TranscriptEntryKind::ToolResult { preview, failed },
+            },
+        );
     }
 }
 
@@ -977,15 +1249,20 @@ fn extract_spawn_target(name: &str, args: &Value) -> Option<String> {
 }
 
 fn correlate_child_conversation(
-    raw_body: &str,
     cleaned: &str,
+    failed: bool,
     parsed: &mut ParsedTranscript,
     cursor: &mut ParseCursor,
 ) {
     // 1. JSON payload from `swarm{action:"add"}` or subagent result: `{"name": "...", "conversation_id": "..."}`
-    for candidate in [cleaned, raw_body] {
-        if let Some(json_start) = candidate.find('{')
-            && let Ok(val) = serde_json::from_str::<Value>(&candidate[json_start..])
+    if let Some(json_start) = cleaned.find('{') {
+        let slice = cleaned[json_start..].trim_end();
+        if slice.ends_with('}')
+            && (slice.contains("conversation_id")
+                || slice.contains("conversationId")
+                || slice.contains("sessionId")
+                || slice.contains("session_id"))
+            && let Ok(val) = serde_json::from_str::<Value>(slice)
         {
             let cid = val
                 .get("conversation_id")
@@ -1008,12 +1285,16 @@ fn correlate_child_conversation(
                     parsed
                         .discovered_children
                         .insert(name.to_string(), cid.to_string());
-                    if let Some(pos) = cursor.pending_spawns.iter().position(|p| p == name) {
+                    if let Some(pos) = cursor
+                        .pending_spawns
+                        .iter()
+                        .position(|p| p.target == name)
+                    {
                         cursor.pending_spawns.remove(pos);
                     }
                     return;
                 } else if !cursor.pending_spawns.is_empty() {
-                    let target = cursor.pending_spawns.remove(0);
+                    let target = cursor.pending_spawns.remove(0).target;
                     parsed.discovered_children.insert(target, cid.to_string());
                     return;
                 }
@@ -1022,10 +1303,11 @@ fn correlate_child_conversation(
     }
 
     // 2. Plain-text correlation (`conversation://<uuid>` or raw UUID) paired with pending spawn
-    if !cursor.pending_spawns.is_empty()
-        && let Some(cid) = find_conversation_id_in_text(raw_body)
+    if !failed
+        && !cursor.pending_spawns.is_empty()
+        && let Some(cid) = find_conversation_id_in_text(cleaned)
     {
-        let target = cursor.pending_spawns.remove(0);
+        let target = cursor.pending_spawns.remove(0).target;
         parsed.discovered_children.insert(target, cid);
     }
 }
@@ -1445,6 +1727,156 @@ mod tests {
             Some("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
         );
         assert!(s2.byte_offset > s1.byte_offset);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn skips_oversized_line_with_bounded_reader_and_parses_following_line() {
+        let dir = temp_brain_dir("oversized_line");
+        let cid = "oversized-worker-1";
+        let path = transcript_path_in(&dir, cid).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        let big_payload = "x".repeat(MAX_TRANSCRIPT_LINE_BYTES + 4096);
+        let huge_line = format!(
+            r#"{{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","response":"{big_payload}"}}"#
+        );
+        assert!(huge_line.len() > MAX_TRANSCRIPT_LINE_BYTES);
+        let valid_line = r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","response":"После гигантской строки"}"#;
+        std::fs::write(&path, format!("{huge_line}\n{valid_line}\n")).unwrap();
+
+        let parsed = read_transcript_in(&dir, cid).expect("parsed after oversized line");
+        assert_eq!(parsed.entries.len(), 1);
+        assert!(matches!(
+            &parsed.entries[0].kind,
+            TranscriptEntryKind::AssistantMessage(msg) if msg == "После гигантской строки"
+        ));
+        assert_eq!(
+            parsed.byte_offset,
+            (huge_line.len() + 1 + valid_line.len() + 1) as u64
+        );
+
+        let summary = read_transcript_summary_cached_in(&dir, cid).expect("summary after oversized");
+        assert_eq!(summary.byte_offset, parsed.byte_offset);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn advances_byte_offset_past_corrupt_newline_terminated_last_line() {
+        let dir = temp_brain_dir("corrupt_last_nl");
+        let cid = "corrupt-last-worker";
+        let path = transcript_path_in(&dir, cid).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        let line1 = r#"{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","response":"OK"}"#;
+        let corrupt = r#"{"step_index":1,"broken":not-valid-json"#;
+        let full = format!("{line1}\n{corrupt}\n");
+        std::fs::write(&path, &full).unwrap();
+
+        let mut parsed = read_transcript_in(&dir, cid).expect("parsed with corrupt line");
+        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(parsed.byte_offset, full.len() as u64);
+
+        // Subsequent incremental poll must report unchanged without re-reading corrupt line
+        let changed = read_transcript_incremental_in(&dir, cid, &mut parsed).unwrap();
+        assert!(!changed);
+
+        // Summary cache must also advance past the corrupt newline-terminated line
+        let summary = read_transcript_summary_cached_in(&dir, cid).expect("summary");
+        assert_eq!(summary.byte_offset, full.len() as u64);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn caps_entry_text_and_total_entries_and_expires_stale_pending_spawns() {
+        let huge = "a".repeat(MAX_TRANSCRIPT_ENTRY_TEXT_BYTES + 1024);
+        let raw_huge = format!(
+            r#"{{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","response":"{huge}"}}"#
+        );
+        let parsed_huge = parse_transcript_jsonl(&format!("{raw_huge}\n"));
+        assert_eq!(parsed_huge.entries.len(), 1);
+        match &parsed_huge.entries[0].kind {
+            TranscriptEntryKind::AssistantMessage(msg) => {
+                assert!(msg.len() <= MAX_TRANSCRIPT_ENTRY_TEXT_BYTES + 128);
+                assert!(msg.contains("обрезано"));
+            }
+            other => panic!("unexpected kind: {other:?}"),
+        }
+
+        // Test entry cap at MAX_TRANSCRIPT_ENTRIES
+        let mut many = String::new();
+        for i in 0..(MAX_TRANSCRIPT_ENTRIES + 50) {
+            many.push_str(&format!(
+                r#"{{"step_index":{i},"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","response":"msg {i}"}}"#
+            ));
+            many.push('\n');
+        }
+        let parsed_many = parse_transcript_jsonl(&many);
+        assert_eq!(parsed_many.entries.len(), MAX_TRANSCRIPT_ENTRIES);
+        assert_eq!(parsed_many.dropped_entries, 50);
+        assert!(matches!(
+            &parsed_many.entries[0].kind,
+            TranscriptEntryKind::AssistantMessage(msg) if msg == "msg 50"
+        ));
+
+        // Stale pending_spawn from turn 1 must NOT bind to random UUID in turn 2
+        let stale_test = concat!(
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"StaleWorker"}}]}"#,
+            "\n",
+            r#"{"step_index":2,"source":"MODEL","type":"GENERIC","status":"ERROR","error":"failed without id"}"#,
+            "\n",
+            r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"CommandLine":"echo uuid"}}]}"#,
+            "\n",
+            r#"{"step_index":4,"source":"MODEL","type":"GENERIC","status":"DONE","content":"log line 99999999-8888-7777-6666-555555555555"}"#,
+            "\n"
+        );
+        let parsed_stale = parse_transcript_jsonl(stale_test);
+        assert!(
+            !parsed_stale.discovered_children.contains_key("StaleWorker"),
+            "stale pending spawn must expire before later unrelated tool output"
+        );
+    }
+
+    #[test]
+    fn incremental_delta_and_completion_detection_work_cleanly() {
+        let dir = temp_brain_dir("delta_completion");
+        let cid = "delta-worker-1";
+        let path = transcript_path_in(&dir, cid).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        let line1 = r#"{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"RUNNING","thinking":"Checking","tool_calls":[{"name":"read_file","args":{"Path":"src/lib.rs"}}]}"#;
+        std::fs::write(&path, format!("{line1}\n")).unwrap();
+
+        let delta1 = read_transcript_delta_in(&dir, cid, 0, None).unwrap();
+        let mut parsed = ParsedTranscript::default();
+        let (changed, reset) = parsed.apply_delta(delta1);
+        assert!(changed && reset);
+        assert!(!parsed.indicates_completion());
+
+        let unchanged = read_transcript_delta_in(
+            &dir,
+            cid,
+            parsed.byte_offset,
+            parsed.current_activity.clone(),
+        )
+        .unwrap();
+        assert!(matches!(unchanged, TranscriptDelta::Unchanged));
+
+        let line2 = r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","response":"Все готово."}"#;
+        std::fs::write(&path, format!("{line1}\n{line2}\n")).unwrap();
+        let delta2 = read_transcript_delta_in(
+            &dir,
+            cid,
+            parsed.byte_offset,
+            parsed.current_activity.clone(),
+        )
+        .unwrap();
+        let (changed2, reset2) = parsed.apply_delta(delta2);
+        assert!(changed2 && !reset2);
+        assert!(parsed.indicates_completion());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -3,7 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use gtk4 as gtk;
@@ -14,8 +14,8 @@ use libadwaita as adw;
 
 use crate::state::{TodoItem, TodoStatus, truncate_chars};
 use crate::transcript::{
-    ParsedTranscript, TranscriptEntry, TranscriptEntryKind, discover_child_conversation_id,
-    format_transcript_as_markdown, read_transcript, read_transcript_incremental,
+    ParsedTranscript, TranscriptDelta, TranscriptEntry, TranscriptEntryKind,
+    discover_child_conversation_id, format_transcript_as_markdown, read_transcript_delta,
 };
 
 use super::super::{PreviewEvent, PreviewEventHandler, emit_preview_event};
@@ -24,6 +24,8 @@ use super::render::render_markdown_into_pad;
 const TRANSCRIPT_POLL_MS: u64 = 1500;
 const MAX_TOOL_RESULT_EXPANDED_CHARS: usize = 6000;
 const MAX_INITIAL_TRANSCRIPT_ENTRIES: usize = 80;
+const IDLE_SPINNER_POLLS: u32 = 20;
+const COMPLETION_SPINNER_POLLS: u32 = 2;
 
 struct TranscriptViewerState {
     parent_session_id: String,
@@ -40,18 +42,46 @@ struct TranscriptViewerState {
     rendered_entries: usize,
     visible_start_idx: usize,
     last_byte_offset: u64,
-    viewer_root: gtk::Box,
-    scroller: gtk::ScrolledWindow,
-    status_pill: gtk::Label,
-    model_badge: gtk::Label,
-    activity_lbl: gtk::Label,
-    copy_md_btn: gtk::Button,
-    open_acp_btn: gtk::Button,
-    load_earlier_btn: gtk::Button,
-    steps_box: gtk::Box,
-    feed_box: gtk::Box,
-    fallback_box: gtk::Box,
+    last_fallback_key: Option<(Option<String>, Option<String>)>,
+    unchanged_polls: u32,
+    fetch_gen: u64,
+    in_flight: bool,
+    pending_refresh: bool,
+    disposed: bool,
+    viewer_root: glib::WeakRef<gtk::Box>,
+    scroller: glib::WeakRef<gtk::ScrolledWindow>,
+    auto_toggle: glib::WeakRef<gtk::ToggleButton>,
+    status_spinner: glib::WeakRef<adw::Spinner>,
+    status_pill: glib::WeakRef<gtk::Label>,
+    model_badge: glib::WeakRef<gtk::Label>,
+    activity_lbl: glib::WeakRef<gtk::Label>,
+    copy_md_btn: glib::WeakRef<gtk::Button>,
+    open_acp_btn: glib::WeakRef<gtk::Button>,
+    load_earlier_btn: glib::WeakRef<gtk::Button>,
+    steps_box: glib::WeakRef<gtk::Box>,
+    feed_box: glib::WeakRef<gtk::Box>,
+    fallback_box: glib::WeakRef<gtk::Box>,
     poll_source: Option<glib::SourceId>,
+}
+
+impl TranscriptViewerState {
+    fn dispose(&mut self) {
+        self.disposed = true;
+        self.in_flight = false;
+        self.pending_refresh = false;
+        self.fetch_gen = self.fetch_gen.wrapping_add(1);
+        if let Some(sid) = self.poll_source.take() {
+            sid.remove();
+        }
+        self.parsed = None;
+        self.output_preview = None;
+        self.last_fallback_key = None;
+    }
+}
+
+struct TranscriptFetchOutcome {
+    discovered_cid: Option<String>,
+    delta: Option<TranscriptDelta>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -283,8 +313,7 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
     let resolved_cid = conversation_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| discover_child_conversation_id(parent_session_id, &lookup_key));
+        .map(str::to_string);
 
     let state = Rc::new(RefCell::new(TranscriptViewerState {
         parent_session_id: parent_session_id.to_string(),
@@ -304,42 +333,61 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
         rendered_entries: 0,
         visible_start_idx: 0,
         last_byte_offset: 0,
-        viewer_root: viewer_root.clone(),
-        scroller,
-        status_pill,
-        model_badge,
-        activity_lbl,
-        copy_md_btn: copy_md_btn.clone(),
-        open_acp_btn: open_acp_btn.clone(),
-        load_earlier_btn: load_earlier_btn.clone(),
-        steps_box,
-        feed_box,
-        fallback_box,
+        last_fallback_key: None,
+        unchanged_polls: 0,
+        fetch_gen: 0,
+        in_flight: false,
+        pending_refresh: false,
+        disposed: false,
+        viewer_root: viewer_root.downgrade(),
+        scroller: scroller.downgrade(),
+        auto_toggle: auto_toggle.downgrade(),
+        status_spinner: status_spinner.downgrade(),
+        status_pill: status_pill.downgrade(),
+        model_badge: model_badge.downgrade(),
+        activity_lbl: activity_lbl.downgrade(),
+        copy_md_btn: copy_md_btn.downgrade(),
+        open_acp_btn: open_acp_btn.downgrade(),
+        load_earlier_btn: load_earlier_btn.downgrade(),
+        steps_box: steps_box.downgrade(),
+        feed_box: feed_box.downgrade(),
+        fallback_box: fallback_box.downgrade(),
         poll_source: None,
     }));
 
-    // Initial load
-    refresh_transcript(&state);
+    // Render immediate placeholder/ACP fallback and trigger async background load
+    {
+        let mut st = state.borrow_mut();
+        update_ui_from_state(&mut st, false, false);
+    }
+    refresh_transcript(&state, false);
 
     {
-        let st_ref = Rc::clone(&state);
+        let weak_st = Rc::downgrade(&state);
         load_earlier_btn.connect_clicked(move |_| {
-            load_earlier_entries(&st_ref);
+            if let Some(st_ref) = weak_st.upgrade() {
+                load_earlier_entries(&st_ref);
+            }
         });
     }
 
     // Wire manual refresh
     {
-        let st_ref = Rc::clone(&state);
+        let weak_st = Rc::downgrade(&state);
         refresh_btn.connect_clicked(move |_| {
-            refresh_transcript(&st_ref);
+            if let Some(st_ref) = weak_st.upgrade() {
+                refresh_transcript(&st_ref, true);
+            }
         });
     }
 
     // Wire Copy Markdown
     {
-        let st_ref = Rc::clone(&state);
+        let weak_st = Rc::downgrade(&state);
         copy_md_btn.connect_clicked(move |_| {
+            let Some(st_ref) = weak_st.upgrade() else {
+                return;
+            };
             let (md_opt, eh) = {
                 let st = st_ref.borrow();
                 let md = st
@@ -362,8 +410,11 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
 
     // Wire Open ACP session
     {
-        let st_ref = Rc::clone(&state);
+        let weak_st = Rc::downgrade(&state);
         open_acp_btn.connect_clicked(move |_| {
+            let Some(st_ref) = weak_st.upgrade() else {
+                return;
+            };
             let (cid_opt, role_owned, eh) = {
                 let st = st_ref.borrow();
                 (
@@ -384,13 +435,16 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
         });
     }
 
-    // Wire auto-refresh toggle and widget map/unmap lifecycle
+    // Wire auto-refresh toggle and widget map/unmap/destroy lifecycle
     {
-        let st_ref = Rc::clone(&state);
+        let weak_st = Rc::downgrade(&state);
         auto_toggle.connect_toggled(move |btn| {
+            let Some(st_ref) = weak_st.upgrade() else {
+                return;
+            };
             if btn.is_active() {
-                refresh_transcript(&st_ref);
-                start_polling(&st_ref, btn);
+                refresh_transcript(&st_ref, false);
+                start_polling(&st_ref);
             } else {
                 stop_polling(&st_ref);
             }
@@ -398,50 +452,73 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
     }
 
     {
-        let st_ref = Rc::clone(&state);
-        let toggle_ref = auto_toggle.clone();
+        let weak_st = Rc::downgrade(&state);
         viewer_root.connect_map(move |_| {
-            refresh_transcript(&st_ref);
-            if toggle_ref.is_active() {
-                start_polling(&st_ref, &toggle_ref);
+            let Some(st_ref) = weak_st.upgrade() else {
+                return;
+            };
+            refresh_transcript(&st_ref, false);
+            let should_poll = st_ref
+                .borrow()
+                .auto_toggle
+                .upgrade()
+                .is_some_and(|t| t.is_active());
+            if should_poll {
+                start_polling(&st_ref);
             }
         });
     }
 
     {
-        let st_ref = Rc::clone(&state);
+        let weak_st = Rc::downgrade(&state);
         viewer_root.connect_unmap(move |_| {
-            stop_polling(&st_ref);
+            if let Some(st_ref) = weak_st.upgrade() {
+                stop_polling(&st_ref);
+            }
+        });
+    }
+
+    {
+        let state_owner = Rc::clone(&state);
+        viewer_root.connect_destroy(move |_| {
+            if let Ok(mut st) = state_owner.try_borrow_mut() {
+                st.dispose();
+            }
         });
     }
 
     if auto_toggle.is_active() && viewer_root.is_mapped() {
-        start_polling(&state, &auto_toggle);
+        start_polling(&state);
     }
 }
 
-fn start_polling(state: &Rc<RefCell<TranscriptViewerState>>, auto_toggle: &gtk::ToggleButton) {
-    if state.borrow().poll_source.is_some() {
+fn start_polling(state: &Rc<RefCell<TranscriptViewerState>>) {
+    if state.borrow().poll_source.is_some() || state.borrow().disposed {
         return;
     }
-    let weak_root = state.borrow().viewer_root.downgrade();
-    let weak_toggle = auto_toggle.downgrade();
-    let st_ref = Rc::clone(state);
+    let weak_st: Weak<RefCell<TranscriptViewerState>> = Rc::downgrade(state);
 
     let sid = glib::timeout_add_local(Duration::from_millis(TRANSCRIPT_POLL_MS), move || {
-        let Some(root) = weak_root.upgrade() else {
+        let Some(st_ref) = weak_st.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        let Some(toggle) = weak_toggle.upgrade() else {
-            return glib::ControlFlow::Break;
+        let keep_going = {
+            let st = st_ref.borrow();
+            if st.disposed {
+                false
+            } else {
+                let mapped = st.viewer_root.upgrade().is_some_and(|r| r.is_mapped());
+                let active = st.auto_toggle.upgrade().is_some_and(|t| t.is_active());
+                mapped && active
+            }
         };
-        if !root.is_mapped() || !toggle.is_active() {
+        if !keep_going {
             if let Ok(mut st) = st_ref.try_borrow_mut() {
                 st.poll_source = None;
             }
             return glib::ControlFlow::Break;
         }
-        refresh_transcript(&st_ref);
+        refresh_transcript(&st_ref, false);
         glib::ControlFlow::Continue
     });
 
@@ -454,153 +531,324 @@ fn stop_polling(state: &Rc<RefCell<TranscriptViewerState>>) {
     }
 }
 
-fn refresh_transcript(state: &Rc<RefCell<TranscriptViewerState>>) {
-    let mut st = state.borrow_mut();
+fn refresh_transcript(state: &Rc<RefCell<TranscriptViewerState>>, force: bool) {
+    let (my_gen, parent_session_id, lookup_key, known_cid, from_offset, prev_activity) = {
+        let mut st = state.borrow_mut();
+        if st.disposed {
+            return;
+        }
+        if st.in_flight && !force {
+            st.pending_refresh = true;
+            return;
+        }
+        st.fetch_gen = st.fetch_gen.wrapping_add(1);
+        st.in_flight = true;
+        st.pending_refresh = false;
+        let from_offset = st.parsed.as_ref().map_or(0, |p| p.byte_offset);
+        let prev_activity = st
+            .parsed
+            .as_ref()
+            .and_then(|p| p.current_activity.clone());
+        (
+            st.fetch_gen,
+            st.parent_session_id.clone(),
+            st.lookup_key.clone(),
+            st.resolved_cid.clone(),
+            from_offset,
+            prev_activity,
+        )
+    };
 
-    if st.resolved_cid.is_none() {
-        st.resolved_cid = discover_child_conversation_id(&st.parent_session_id, &st.lookup_key);
-    }
+    let (tx, rx) = async_channel::bounded::<TranscriptFetchOutcome>(1);
+    std::thread::spawn(move || {
+        let discovered_cid = known_cid
+            .or_else(|| discover_child_conversation_id(&parent_session_id, &lookup_key));
+        let delta = discovered_cid
+            .as_deref()
+            .and_then(|cid| read_transcript_delta(cid, from_offset, prev_activity));
+        let _ = tx.send_blocking(TranscriptFetchOutcome {
+            discovered_cid,
+            delta,
+        });
+    });
 
-    let cid_opt = st.resolved_cid.clone();
-    st.open_acp_btn.set_visible(cid_opt.is_some());
-    if let Some(cid) = &cid_opt {
-        st.open_acp_btn
-            .set_tooltip_text(Some(&format!("Открыть дочернюю сессию ACP ({cid})")));
+    let weak_st = Rc::downgrade(state);
+    glib::spawn_future_local(async move {
+        let Ok(outcome) = rx.recv().await else {
+            return;
+        };
+        let Some(st_ref) = weak_st.upgrade() else {
+            return;
+        };
+        let followup = {
+            let mut st = st_ref.borrow_mut();
+            if st.disposed || st.fetch_gen != my_gen {
+                return;
+            }
+            st.in_flight = false;
+            let followup = st.pending_refresh;
+            st.pending_refresh = false;
+            apply_fetch_outcome(&mut st, outcome);
+            followup
+        };
+        if followup {
+            refresh_transcript(&st_ref, false);
+        }
+    });
+}
+
+fn apply_fetch_outcome(st: &mut TranscriptViewerState, outcome: TranscriptFetchOutcome) {
+    if st.resolved_cid.is_none() && outcome.discovered_cid.is_some() {
+        st.resolved_cid = outcome.discovered_cid;
     }
 
     let mut changed = false;
     let mut reset_feed = false;
+    let mut dropped_delta = 0usize;
 
-    if let Some(cid) = &cid_opt {
+    if let Some(delta) = outcome.delta {
         if let Some(existing) = st.parsed.as_mut() {
-            let prev_offset = existing.byte_offset;
-            if let Some(true) = read_transcript_incremental(cid, existing) {
-                changed = true;
-                if existing.byte_offset < prev_offset {
+            let prev_dropped = existing.dropped_entries;
+            let (d_changed, d_reset) = existing.apply_delta(delta);
+            changed = d_changed;
+            reset_feed = d_reset;
+            if !d_reset {
+                dropped_delta = existing.dropped_entries.saturating_sub(prev_dropped);
+            }
+        } else {
+            match delta {
+                TranscriptDelta::Reset(fresh) => {
+                    st.parsed = Some(fresh);
+                    changed = true;
                     reset_feed = true;
                 }
+                TranscriptDelta::Appended {
+                    new_entries,
+                    latest_steps,
+                    current_activity,
+                    added_tool_calls,
+                    model,
+                    byte_offset,
+                } => {
+                    let mut fresh = ParsedTranscript::default();
+                    fresh.apply_delta(TranscriptDelta::Appended {
+                        new_entries,
+                        latest_steps,
+                        current_activity,
+                        added_tool_calls,
+                        model,
+                        byte_offset,
+                    });
+                    st.parsed = Some(fresh);
+                    changed = true;
+                    reset_feed = true;
+                }
+                TranscriptDelta::Unchanged => {}
             }
-        } else if let Some(fresh) = read_transcript(cid) {
-            st.parsed = Some(fresh);
-            changed = true;
+        }
+    }
+
+    if !reset_feed && dropped_delta > 0 {
+        if dropped_delta <= st.visible_start_idx {
+            st.visible_start_idx -= dropped_delta;
+            st.rendered_entries = st.rendered_entries.saturating_sub(dropped_delta);
+        } else {
             reset_feed = true;
         }
     }
 
+    if changed {
+        st.unchanged_polls = 0;
+    } else {
+        st.unchanged_polls = st.unchanged_polls.saturating_add(1);
+    }
+
+    update_ui_from_state(st, changed, reset_feed);
+}
+
+fn update_ui_from_state(st: &mut TranscriptViewerState, changed: bool, reset_feed: bool) {
+    let cid_opt = st.resolved_cid.clone();
+    if let Some(open_acp_btn) = st.open_acp_btn.upgrade() {
+        open_acp_btn.set_visible(cid_opt.is_some());
+        if let Some(cid) = &cid_opt {
+            open_acp_btn.set_tooltip_text(Some(&format!("Открыть дочернюю сессию ACP ({cid})")));
+        }
+    }
+
     let has_local = st.parsed.is_some();
-    st.copy_md_btn.set_visible(has_local);
-    st.fallback_box.set_visible(!has_local);
-    st.feed_box.set_visible(has_local);
+    if let Some(copy_md_btn) = st.copy_md_btn.upgrade() {
+        copy_md_btn.set_visible(has_local);
+    }
+    if let Some(fallback_box) = st.fallback_box.upgrade() {
+        fallback_box.set_visible(!has_local);
+        if has_local && st.last_fallback_key.is_some() {
+            while let Some(c) = fallback_box.first_child() {
+                fallback_box.remove(&c);
+            }
+            st.last_fallback_key = None;
+        }
+    }
+    if let Some(feed_box) = st.feed_box.upgrade() {
+        feed_box.set_visible(has_local);
+    }
+
+    let effective_active = if !st.is_active {
+        false
+    } else if let Some(parsed) = st.parsed.as_ref() {
+        if parsed.indicates_completion() && st.unchanged_polls >= COMPLETION_SPINNER_POLLS {
+            false
+        } else if parsed.current_activity.is_none() && st.unchanged_polls >= 10 {
+            false
+        } else {
+            st.unchanged_polls < IDLE_SPINNER_POLLS
+        }
+    } else {
+        st.unchanged_polls < IDLE_SPINNER_POLLS
+    };
+
+    if let Some(spinner) = st.status_spinner.upgrade() {
+        spinner.set_visible(effective_active);
+    }
 
     if st.parsed.is_some() {
         let model_txt = st
             .initial_model
             .clone()
             .or_else(|| st.parsed.as_ref().and_then(|p| p.model.clone()));
-        if let Some(m) = model_txt {
-            st.model_badge.set_label(&m);
-            st.model_badge.set_tooltip_text(Some(&m));
-            st.model_badge.set_visible(true);
+        if let Some(m) = model_txt
+            && let Some(model_badge) = st.model_badge.upgrade()
+        {
+            model_badge.set_label(&m);
+            model_badge.set_tooltip_text(Some(&m));
+            model_badge.set_visible(true);
         }
 
-        st.status_pill.remove_css_class("tool-status-ok");
-        st.status_pill.remove_css_class("todo-status-active");
-        if st.is_active {
-            st.status_pill.set_label("● Работает");
-            st.status_pill.add_css_class("todo-status-active");
-        } else {
-            st.status_pill.set_label("✓ Лог");
-            st.status_pill.add_css_class("tool-status-ok");
+        if let Some(status_pill) = st.status_pill.upgrade() {
+            status_pill.remove_css_class("tool-status-ok");
+            status_pill.remove_css_class("todo-status-active");
+            if effective_active {
+                status_pill.set_label("● Работает");
+                status_pill.add_css_class("todo-status-active");
+            } else {
+                status_pill.set_label("✓ Лог");
+                status_pill.add_css_class("tool-status-ok");
+            }
         }
 
         let summary = st
             .parsed
             .as_ref()
             .and_then(|p| {
-                p.live_activity_summary(st.is_active)
+                p.live_activity_summary(effective_active)
                     .or_else(|| Some(format!("Записей: {}", p.entries.len())))
             })
             .unwrap_or_default();
-        st.activity_lbl.set_label(&summary);
-        st.activity_lbl
-            .set_tooltip_text((!summary.is_empty()).then_some(summary.as_str()));
-        st.activity_lbl.set_visible(true);
+        if let Some(activity_lbl) = st.activity_lbl.upgrade() {
+            activity_lbl.set_label(&summary);
+            activity_lbl.set_tooltip_text((!summary.is_empty()).then_some(summary.as_str()));
+            activity_lbl.set_visible(true);
+        }
 
         if changed || st.rendered_entries == 0 {
-            let was_at_bottom = is_scrolled_near_bottom(&st.scroller);
+            let was_at_bottom = st
+                .scroller
+                .upgrade()
+                .is_some_and(|s| is_scrolled_near_bottom(&s));
             let total_entries = st.parsed.as_ref().map_or(0, |p| p.entries.len());
             let new_byte_offset = st.parsed.as_ref().map_or(0, |p| p.byte_offset);
-            if let Some(parsed) = st.parsed.as_ref() {
-                render_steps_checklist(&st.steps_box, &parsed.latest_steps);
+            if let Some(parsed) = st.parsed.as_ref()
+                && let Some(steps_box) = st.steps_box.upgrade()
+            {
+                render_steps_checklist(&steps_box, &parsed.latest_steps);
             }
 
-            if reset_feed {
-                while let Some(c) = st.feed_box.first_child() {
-                    st.feed_box.remove(&c);
-                }
-                let start = total_entries.saturating_sub(MAX_INITIAL_TRANSCRIPT_ENTRIES);
-                st.visible_start_idx = start;
-                st.rendered_entries = start;
-            }
-
-            if total_entries > st.rendered_entries {
-                let start = st.rendered_entries;
-                let cwd = st.workspace_cwd.clone();
-                let line_nums = Rc::clone(&st.code_line_numbers);
-                let eh = Rc::clone(&st.event_handler);
-                if let Some(parsed) = st.parsed.as_ref() {
-                    for entry in &parsed.entries[start..] {
-                        let row = build_entry_widget(entry, cwd.clone(), &line_nums, &eh);
-                        st.feed_box.append(&row);
+            if let Some(feed_box) = st.feed_box.upgrade() {
+                if reset_feed {
+                    while let Some(c) = feed_box.first_child() {
+                        feed_box.remove(&c);
                     }
+                    let start = total_entries.saturating_sub(MAX_INITIAL_TRANSCRIPT_ENTRIES);
+                    st.visible_start_idx = start;
+                    st.rendered_entries = start;
                 }
-                st.rendered_entries = total_entries;
+
+                if total_entries > st.rendered_entries {
+                    let start = st.rendered_entries;
+                    let cwd = st.workspace_cwd.clone();
+                    let line_nums = Rc::clone(&st.code_line_numbers);
+                    let eh = Rc::clone(&st.event_handler);
+                    if let Some(parsed) = st.parsed.as_ref() {
+                        for entry in &parsed.entries[start..] {
+                            let row = build_entry_widget(entry, cwd.clone(), &line_nums, &eh);
+                            feed_box.append(&row);
+                        }
+                    }
+                    st.rendered_entries = total_entries;
+                }
             }
             st.last_byte_offset = new_byte_offset;
-            update_earlier_button(&st);
+            update_earlier_button(st);
 
-            if was_at_bottom {
-                let adj = st.scroller.vadjustment();
+            if was_at_bottom
+                && let Some(scroller) = st.scroller.upgrade()
+            {
+                let adj_weak = scroller.vadjustment().downgrade();
                 glib::idle_add_local_once(move || {
-                    let target = (adj.upper() - adj.page_size()).max(0.0);
-                    adj.set_value(target);
+                    if let Some(adj) = adj_weak.upgrade() {
+                        let target = (adj.upper() - adj.page_size()).max(0.0);
+                        adj.set_value(target);
+                    }
                 });
             }
         }
     } else {
-        st.status_pill.remove_css_class("tool-status-ok");
-        st.status_pill.remove_css_class("todo-status-active");
-        st.status_pill.set_label("Сводка ACP");
-        st.activity_lbl.set_label(if st.is_active {
-            "Ожидание локального лога…"
-        } else {
-            "Локальный транскрипт не найден"
-        });
-        st.activity_lbl.set_visible(true);
-        st.steps_box.set_visible(false);
-        st.load_earlier_btn.set_visible(false);
-        render_acp_fallback(&st);
+        if let Some(status_pill) = st.status_pill.upgrade() {
+            status_pill.remove_css_class("tool-status-ok");
+            status_pill.remove_css_class("todo-status-active");
+            status_pill.set_label("Сводка ACP");
+        }
+        if let Some(activity_lbl) = st.activity_lbl.upgrade() {
+            activity_lbl.set_label(if effective_active {
+                "Ожидание локального лога…"
+            } else {
+                "Локальный транскрипт не найден"
+            });
+            activity_lbl.set_visible(true);
+        }
+        if let Some(steps_box) = st.steps_box.upgrade() {
+            steps_box.set_visible(false);
+        }
+        if let Some(load_earlier_btn) = st.load_earlier_btn.upgrade() {
+            load_earlier_btn.set_visible(false);
+        }
+        render_acp_fallback(st);
     }
 }
 
 fn update_earlier_button(st: &TranscriptViewerState) {
+    let Some(load_earlier_btn) = st.load_earlier_btn.upgrade() else {
+        return;
+    };
     if st.visible_start_idx > 0 {
         let batch = st.visible_start_idx.min(MAX_INITIAL_TRANSCRIPT_ENTRIES);
-        st.load_earlier_btn.set_label(&format!(
+        load_earlier_btn.set_label(&format!(
             "Показать ранние записи (+{batch}, скрыто: {})",
             st.visible_start_idx
         ));
-        st.load_earlier_btn.set_visible(true);
+        load_earlier_btn.set_visible(true);
     } else {
-        st.load_earlier_btn.set_visible(false);
+        load_earlier_btn.set_visible(false);
     }
 }
 
 fn load_earlier_entries(state: &Rc<RefCell<TranscriptViewerState>>) {
     let mut st = state.borrow_mut();
-    if st.visible_start_idx == 0 {
+    if st.disposed || st.visible_start_idx == 0 {
         return;
     }
+    let Some(feed_box) = st.feed_box.upgrade() else {
+        return;
+    };
     let end = st.visible_start_idx;
     let start = end.saturating_sub(MAX_INITIAL_TRANSCRIPT_ENTRIES);
     let cwd = st.workspace_cwd.clone();
@@ -614,7 +862,7 @@ fn load_earlier_entries(state: &Rc<RefCell<TranscriptViewerState>>) {
         }
     }
     for row in rows.into_iter().rev() {
-        st.feed_box.prepend(&row);
+        feed_box.prepend(&row);
     }
     st.visible_start_idx = start;
     update_earlier_button(&st);
@@ -769,16 +1017,21 @@ fn build_entry_widget(
                 .child(&body_lbl)
                 .build();
 
-            let rev_c = rev.clone();
-            let chev_c = chev.clone();
+            let rev_c = rev.downgrade();
+            let chev_c = chev.downgrade();
             btn.connect_clicked(move |_| {
-                let next = !rev_c.reveals_child();
-                rev_c.set_reveal_child(next);
-                chev_c.set_icon_name(Some(if next {
-                    "agy-chevron-down-symbolic"
-                } else {
-                    "agy-chevron-right-symbolic"
-                }));
+                let Some(rev_obj) = rev_c.upgrade() else {
+                    return;
+                };
+                let next = !rev_obj.reveals_child();
+                rev_obj.set_reveal_child(next);
+                if let Some(chev_obj) = chev_c.upgrade() {
+                    chev_obj.set_icon_name(Some(if next {
+                        "agy-chevron-down-symbolic"
+                    } else {
+                        "agy-chevron-right-symbolic"
+                    }));
+                }
             });
 
             wrap.append(&btn);
@@ -850,16 +1103,21 @@ fn build_entry_widget(
                     .reveal_child(false)
                     .child(&args_lbl)
                     .build();
-                let rev_c = rev.clone();
-                let chev_c = chev.clone();
+                let rev_c = rev.downgrade();
+                let chev_c = chev.downgrade();
                 toggle.connect_clicked(move |_| {
-                    let next = !rev_c.reveals_child();
-                    rev_c.set_reveal_child(next);
-                    chev_c.set_icon_name(Some(if next {
-                        "agy-chevron-down-symbolic"
-                    } else {
-                        "agy-chevron-right-symbolic"
-                    }));
+                    let Some(rev_obj) = rev_c.upgrade() else {
+                        return;
+                    };
+                    let next = !rev_obj.reveals_child();
+                    rev_obj.set_reveal_child(next);
+                    if let Some(chev_obj) = chev_c.upgrade() {
+                        chev_obj.set_icon_name(Some(if next {
+                            "agy-chevron-down-symbolic"
+                        } else {
+                            "agy-chevron-right-symbolic"
+                        }));
+                    }
                 });
 
                 pill.append(&hdr);
@@ -943,16 +1201,21 @@ fn build_entry_widget(
                     .reveal_child(false)
                     .child(&out_lbl)
                     .build();
-                let rev_c = rev.clone();
-                let chev_c = chev.clone();
+                let rev_c = rev.downgrade();
+                let chev_c = chev.downgrade();
                 toggle.connect_clicked(move |_| {
-                    let next = !rev_c.reveals_child();
-                    rev_c.set_reveal_child(next);
-                    chev_c.set_icon_name(Some(if next {
-                        "agy-chevron-down-symbolic"
-                    } else {
-                        "agy-chevron-right-symbolic"
-                    }));
+                    let Some(rev_obj) = rev_c.upgrade() else {
+                        return;
+                    };
+                    let next = !rev_obj.reveals_child();
+                    rev_obj.set_reveal_child(next);
+                    if let Some(chev_obj) = chev_c.upgrade() {
+                        chev_obj.set_icon_name(Some(if next {
+                            "agy-chevron-down-symbolic"
+                        } else {
+                            "agy-chevron-right-symbolic"
+                        }));
+                    }
                 });
 
                 pill.append(&hdr);
@@ -996,9 +1259,18 @@ fn build_entry_widget(
     }
 }
 
-fn render_acp_fallback(st: &TranscriptViewerState) {
-    while let Some(c) = st.fallback_box.first_child() {
-        st.fallback_box.remove(&c);
+fn render_acp_fallback(st: &mut TranscriptViewerState) {
+    let key = (st.resolved_cid.clone(), st.output_preview.clone());
+    if st.last_fallback_key.as_ref() == Some(&key) {
+        return;
+    }
+    let Some(fallback_box) = st.fallback_box.upgrade() else {
+        return;
+    };
+    st.last_fallback_key = Some(key);
+
+    while let Some(c) = fallback_box.first_child() {
+        fallback_box.remove(&c);
     }
 
     if let Some(out) = &st.output_preview {
@@ -1025,7 +1297,7 @@ fn render_acp_fallback(st: &TranscriptViewerState) {
                 .css_classes(["caption"])
                 .build(),
         );
-        st.fallback_box.append(&out_card);
+        fallback_box.append(&out_card);
     }
 
     let note_card = gtk::Box::builder()
@@ -1089,7 +1361,7 @@ fn render_acp_fallback(st: &TranscriptViewerState) {
         note_card.append(&btn);
     }
 
-    st.fallback_box.append(&note_card);
+    fallback_box.append(&note_card);
 }
 
 fn tool_icon_for_name(name: &str) -> &'static str {

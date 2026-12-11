@@ -194,22 +194,9 @@ pub(super) fn extract_copyable_text(kind: &PreviewObjectKind) -> Option<String> 
         PreviewObjectKind::Diff { new_text, .. } => Some(new_text.clone()),
         PreviewObjectKind::RawDiff { diff_text, .. } => Some(diff_text.clone()),
         PreviewObjectKind::File { path } => std::fs::read_to_string(path).ok(),
-        PreviewObjectKind::Image { .. } | PreviewObjectKind::InlineImage { .. } => None,
-        PreviewObjectKind::SubagentTranscript {
-            conversation_id,
-            role,
-            prompt_preview,
-            output_preview,
-            ..
-        } => {
-            if let Some(cid) = conversation_id.as_deref()
-                && let Some(parsed) = crate::transcript::read_transcript(cid)
-            {
-                Some(crate::transcript::format_transcript_as_markdown(&parsed, role))
-            } else {
-                output_preview.clone().or_else(|| prompt_preview.clone())
-            }
-        }
+        PreviewObjectKind::Image { .. }
+        | PreviewObjectKind::InlineImage { .. }
+        | PreviewObjectKind::SubagentTranscript { .. } => None,
         PreviewObjectKind::WebPreview { url, html_path } => url
             .clone()
             .or_else(|| html_path.as_ref().and_then(|p| std::fs::read_to_string(p).ok())),

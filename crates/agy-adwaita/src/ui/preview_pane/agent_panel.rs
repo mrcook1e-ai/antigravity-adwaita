@@ -1,10 +1,12 @@
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gtk4 as gtk;
+use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
@@ -13,12 +15,62 @@ use crate::state::{
     TodoStatus, truncate_chars,
 };
 use crate::transcript::{
-    SwarmPlan, discover_child_conversation_id, load_swarm_plan, read_transcript_summary_cached,
+    SwarmPlan, TranscriptSummary, discover_child_conversation_id, load_swarm_plan,
+    read_transcript_summary_cached,
 };
 
 use super::{PreviewEvent, PreviewEventHandler, PreviewPane, build_empty_placeholder};
 
 const SWARM_BOARD_SUMMARY_NAME: &str = "swarm-board-summary";
+const AGENT_DISK_REFRESH_MIN_INTERVAL_MS: u64 = 800;
+
+#[derive(Clone, Default)]
+struct WorkerDiskSnapshot {
+    resolved_cid: Option<String>,
+    summary: Option<TranscriptSummary>,
+}
+
+#[derive(Default)]
+struct AgentPanelCacheEntry {
+    fetch_gen: u64,
+    in_flight: bool,
+    pending_refresh: bool,
+    last_fetch_at: Option<Instant>,
+    last_worker_count: usize,
+    session_id: Option<String>,
+    swarm_title: Option<String>,
+    todos: Vec<TodoItem>,
+    subagents: Vec<SubagentItem>,
+    plan: Option<SwarmPlan>,
+    workers: HashMap<String, WorkerDiskSnapshot>,
+}
+
+thread_local! {
+    static AGENT_PANEL_CACHE: RefCell<HashMap<usize, AgentPanelCacheEntry>> =
+        RefCell::new(HashMap::new());
+}
+
+fn remove_agent_cache(key: usize) {
+    AGENT_PANEL_CACHE.with(|cache| {
+        cache.borrow_mut().remove(&key);
+    });
+}
+
+fn lookup_cached_worker(key: usize, tool_call_id: &str) -> (Option<String>, Option<String>) {
+    AGENT_PANEL_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .get(&key)
+            .and_then(|entry| entry.workers.get(tool_call_id))
+            .map(|snap| {
+                (
+                    snap.resolved_cid.clone(),
+                    snap.summary.as_ref().and_then(|s| s.model.clone()),
+                )
+            })
+            .unwrap_or((None, None))
+    })
+}
 
 pub(super) struct AgentPanelWidgets {
     pub scroll: gtk::ScrolledWindow,
@@ -114,6 +166,7 @@ pub(super) fn wire_agent_panel(
 ) {
     let subagents_for_sel = Rc::clone(agent_subagents);
     let pane_cb = pane.clone();
+    let cache_key = widgets.subagents_list.as_ptr() as usize;
 
     widgets.subagents_list.connect_row_activated(move |_lb, row| {
         let name = row.widget_name();
@@ -124,9 +177,14 @@ pub(super) fn wire_agent_panel(
             return;
         };
         if let Some(sa) = subagents_for_sel.borrow().get(idx).cloned() {
-            let item = build_transcript_preview_item(&sa, None, None);
+            let (cached_cid, cached_model) = lookup_cached_worker(cache_key, &sa.tool_call_id);
+            let item = build_transcript_preview_item(&sa, cached_cid, cached_model);
             pane_cb.show_item(item);
         }
+    });
+
+    widgets.subagents_list.connect_destroy(move |_| {
+        remove_agent_cache(cache_key);
     });
 }
 
@@ -135,14 +193,7 @@ fn build_transcript_preview_item(
     resolved_cid: Option<String>,
     resolved_model: Option<String>,
 ) -> PreviewItem {
-    let lookup_key = sa.roster_name.as_deref().unwrap_or(&sa.role);
-    let cid = resolved_cid.or_else(|| sa.child_session_id.clone()).or_else(|| {
-        if sa.parent_session_id.is_empty() {
-            None
-        } else {
-            discover_child_conversation_id(&sa.parent_session_id, lookup_key)
-        }
-    });
+    let cid = resolved_cid.or_else(|| sa.child_session_id.clone());
     let model = resolved_model.or_else(|| {
         sa.model
             .clone()
@@ -181,26 +232,217 @@ impl PreviewPane {
         todos: &[TodoItem],
         subagents: &[SubagentItem],
     ) {
-        let plan: Option<SwarmPlan> = if !subagents.is_empty() {
-            session_id
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .and_then(load_swarm_plan)
-        } else {
-            None
+        let cache_key = self.agent_subagents_list.as_ptr() as usize;
+        let clean_sid = session_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let should_fetch = AGENT_PANEL_CACHE.with(|cache| {
+            let mut map = cache.borrow_mut();
+            let entry = map.entry(cache_key).or_default();
+
+            let session_changed = entry.session_id != clean_sid;
+            if session_changed {
+                entry.session_id = clean_sid.clone();
+                entry.plan = None;
+                entry.workers.clear();
+                entry.last_fetch_at = None;
+                entry.last_worker_count = 0;
+                entry.in_flight = false;
+                entry.pending_refresh = false;
+                entry.fetch_gen = entry.fetch_gen.wrapping_add(1);
+            }
+
+            entry.swarm_title = swarm_title.map(str::to_string);
+            entry.todos = todos.to_vec();
+            entry.subagents = subagents.to_vec();
+
+            if subagents.is_empty() {
+                entry.plan = None;
+                entry.workers.clear();
+                entry.last_worker_count = 0;
+                entry.pending_refresh = false;
+                entry.fetch_gen = entry.fetch_gen.wrapping_add(1);
+            }
+
+            let fp = compute_agent_state_fingerprint(
+                clean_sid.as_deref(),
+                swarm_title,
+                todos,
+                subagents,
+                entry.plan.as_ref(),
+                &entry.workers,
+            );
+            if *self.agent_state_fingerprint.borrow() != Some(fp) {
+                *self.agent_state_fingerprint.borrow_mut() = Some(fp);
+                self.render_agent_panel(entry);
+            }
+
+            if subagents.is_empty() {
+                return false;
+            }
+            let count_changed = entry.last_worker_count != subagents.len();
+            let has_unresolved = subagents
+                .iter()
+                .any(|sa| !entry.workers.contains_key(&sa.tool_call_id));
+            let interval_elapsed = entry
+                .last_fetch_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(AGENT_DISK_REFRESH_MIN_INTERVAL_MS));
+            if entry.in_flight {
+                if count_changed || has_unresolved || session_changed {
+                    entry.pending_refresh = true;
+                }
+                false
+            } else {
+                session_changed || count_changed || has_unresolved || interval_elapsed
+            }
+        });
+
+        if should_fetch {
+            self.spawn_agent_disk_refresh(cache_key);
+        }
+    }
+
+    fn spawn_agent_disk_refresh(&self, cache_key: usize) {
+        struct WorkerQuery {
+            tool_call_id: String,
+            parent_sid: String,
+            lookup_key: String,
+            known_cid: Option<String>,
+        }
+        struct FetchResult {
+            fetch_gen: u64,
+            session_id: Option<String>,
+            plan: Option<SwarmPlan>,
+            workers: HashMap<String, WorkerDiskSnapshot>,
+        }
+
+        let job = AGENT_PANEL_CACHE.with(|cache| {
+            let mut map = cache.borrow_mut();
+            let entry = map.entry(cache_key).or_default();
+            if entry.subagents.is_empty() || entry.in_flight {
+                return None;
+            }
+            entry.fetch_gen = entry.fetch_gen.wrapping_add(1);
+            entry.in_flight = true;
+            entry.pending_refresh = false;
+            entry.last_fetch_at = Some(Instant::now());
+            entry.last_worker_count = entry.subagents.len();
+
+            let queries: Vec<WorkerQuery> = entry
+                .subagents
+                .iter()
+                .map(|sa| {
+                    let parent_sid = if !sa.parent_session_id.is_empty() {
+                        sa.parent_session_id.clone()
+                    } else {
+                        entry.session_id.clone().unwrap_or_default()
+                    };
+                    let lookup_key = sa.roster_name.as_deref().unwrap_or(&sa.role).to_string();
+                    let known_cid = sa.child_session_id.clone().or_else(|| {
+                        entry
+                            .workers
+                            .get(&sa.tool_call_id)
+                            .and_then(|w| w.resolved_cid.clone())
+                    });
+                    WorkerQuery {
+                        tool_call_id: sa.tool_call_id.clone(),
+                        parent_sid,
+                        lookup_key,
+                        known_cid,
+                    }
+                })
+                .collect();
+
+            Some((entry.fetch_gen, entry.session_id.clone(), queries))
+        });
+
+        let Some((my_gen, sid_opt, queries)) = job else {
+            return;
         };
 
-        let fingerprint = compute_agent_state_fingerprint(
-            session_id,
-            swarm_title,
-            todos,
-            subagents,
-            plan.as_ref(),
-        );
-        if *self.agent_state_fingerprint.borrow() == Some(fingerprint) {
-            return;
-        }
-        *self.agent_state_fingerprint.borrow_mut() = Some(fingerprint);
+        let (tx, rx) = async_channel::bounded::<FetchResult>(1);
+        std::thread::spawn(move || {
+            let plan = sid_opt.as_deref().and_then(load_swarm_plan);
+            let mut workers = HashMap::with_capacity(queries.len());
+            for q in queries {
+                let resolved_cid = q.known_cid.or_else(|| {
+                    if q.parent_sid.is_empty() {
+                        None
+                    } else {
+                        discover_child_conversation_id(&q.parent_sid, &q.lookup_key)
+                    }
+                });
+                let summary = resolved_cid
+                    .as_deref()
+                    .and_then(read_transcript_summary_cached);
+                workers.insert(
+                    q.tool_call_id,
+                    WorkerDiskSnapshot {
+                        resolved_cid,
+                        summary,
+                    },
+                );
+            }
+            let _ = tx.send_blocking(FetchResult {
+                fetch_gen: my_gen,
+                session_id: sid_opt,
+                plan,
+                workers,
+            });
+        });
+
+        let pane = self.clone();
+        let list_weak = self.agent_subagents_list.downgrade();
+        glib::spawn_future_local(async move {
+            let Ok(res) = rx.recv().await else {
+                return;
+            };
+            if list_weak.upgrade().is_none() {
+                return;
+            }
+            let trigger_followup = AGENT_PANEL_CACHE.with(|cache| {
+                let mut map = cache.borrow_mut();
+                let Some(entry) = map.get_mut(&cache_key) else {
+                    return false;
+                };
+                if entry.fetch_gen != res.fetch_gen || entry.session_id != res.session_id {
+                    return false;
+                }
+                entry.in_flight = false;
+                entry.plan = res.plan;
+                entry.workers = res.workers;
+
+                let fp = compute_agent_state_fingerprint(
+                    entry.session_id.as_deref(),
+                    entry.swarm_title.as_deref(),
+                    &entry.todos,
+                    &entry.subagents,
+                    entry.plan.as_ref(),
+                    &entry.workers,
+                );
+                if *pane.agent_state_fingerprint.borrow() != Some(fp) {
+                    *pane.agent_state_fingerprint.borrow_mut() = Some(fp);
+                    pane.render_agent_panel(entry);
+                }
+
+                let followup = entry.pending_refresh && !entry.subagents.is_empty();
+                entry.pending_refresh = false;
+                followup
+            });
+            if trigger_followup {
+                pane.spawn_agent_disk_refresh(cache_key);
+            }
+        });
+    }
+
+    fn render_agent_panel(&self, cache: &AgentPanelCacheEntry) {
+        let session_id = cache.session_id.as_deref();
+        let swarm_title = cache.swarm_title.as_deref();
+        let todos = &cache.todos;
+        let subagents = &cache.subagents;
+        let plan = cache.plan.as_ref();
 
         while let Some(c) = self.agent_todo_box.first_child() {
             self.agent_todo_box.remove(&c);
@@ -295,7 +537,7 @@ impl PreviewPane {
             if any_swarm || subagents.len() > 1 {
                 let summary_card = self.build_swarm_summary_card(
                     swarm_title,
-                    plan.as_ref(),
+                    plan,
                     done_cnt,
                     active_cnt,
                     subagents.len(),
@@ -305,7 +547,7 @@ impl PreviewPane {
             }
 
             let mut rendered_indices: HashSet<usize> = HashSet::new();
-            if let Some(plan_ref) = &plan
+            if let Some(plan_ref) = plan
                 && !plan_ref.threads.is_empty()
             {
                 for thread in &plan_ref.threads {
@@ -328,11 +570,12 @@ impl PreviewPane {
                     self.agent_subagents_list
                         .append(&build_thread_header_row(thread));
                     for (idx, sa) in matched {
+                        let disk_info = cache.workers.get(&sa.tool_call_id);
                         self.agent_subagents_list.append(&self.build_worker_row(
                             idx,
                             sa,
-                            session_id,
-                            plan.as_ref(),
+                            plan,
+                            disk_info,
                         ));
                     }
                 }
@@ -361,15 +604,17 @@ impl PreviewPane {
                     );
                 }
                 for (idx, sa) in remaining {
+                    let disk_info = cache.workers.get(&sa.tool_call_id);
                     self.agent_subagents_list.append(&self.build_worker_row(
                         idx,
                         sa,
-                        session_id,
-                        plan.as_ref(),
+                        plan,
+                        disk_info,
                     ));
                 }
             }
         }
+        let _ = session_id;
     }
 
     fn build_swarm_summary_card(
@@ -464,8 +709,8 @@ impl PreviewPane {
         &self,
         idx: usize,
         sa: &SubagentItem,
-        session_id: Option<&str>,
         plan: Option<&SwarmPlan>,
+        disk_info: Option<&WorkerDiskSnapshot>,
     ) -> gtk::ListBoxRow {
         let outer = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -520,22 +765,11 @@ impl PreviewPane {
             }
         }
 
-        let parent_sid = if !sa.parent_session_id.is_empty() {
-            sa.parent_session_id.as_str()
-        } else {
-            session_id.unwrap_or("")
-        };
-        let lookup_key = sa.roster_name.as_deref().unwrap_or(&sa.role);
-        let resolved_cid = sa.child_session_id.clone().or_else(|| {
-            if parent_sid.is_empty() {
-                None
-            } else {
-                discover_child_conversation_id(parent_sid, lookup_key)
-            }
-        });
-        let transcript = resolved_cid
-            .as_deref()
-            .and_then(read_transcript_summary_cached);
+        let resolved_cid = sa
+            .child_session_id
+            .clone()
+            .or_else(|| disk_info.and_then(|d| d.resolved_cid.clone()));
+        let transcript = disk_info.and_then(|d| d.summary.as_ref());
 
         let col = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -816,6 +1050,7 @@ fn compute_agent_state_fingerprint(
     todos: &[TodoItem],
     subagents: &[SubagentItem],
     plan: Option<&SwarmPlan>,
+    workers: &HashMap<String, WorkerDiskSnapshot>,
 ) -> u64 {
     let mut h = DefaultHasher::new();
     session_id.hash(&mut h);
@@ -836,6 +1071,20 @@ fn compute_agent_state_fingerprint(
         sa.output_preview.hash(&mut h);
         sa.is_swarm.hash(&mut h);
         std::mem::discriminant(&sa.status).hash(&mut h);
+        if let Some(snap) = workers.get(&sa.tool_call_id) {
+            snap.resolved_cid.hash(&mut h);
+            if let Some(sum) = &snap.summary {
+                sum.model.hash(&mut h);
+                sum.total_tool_calls.hash(&mut h);
+                sum.current_activity.hash(&mut h);
+                sum.byte_offset.hash(&mut h);
+                sum.latest_steps.len().hash(&mut h);
+                for step in &sum.latest_steps {
+                    step.title.hash(&mut h);
+                    std::mem::discriminant(&step.status).hash(&mut h);
+                }
+            }
+        }
     }
     if let Some(p) = plan {
         true.hash(&mut h);
