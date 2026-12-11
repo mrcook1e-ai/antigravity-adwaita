@@ -69,6 +69,16 @@ pub(super) fn build_autocomplete_popover(parent: &gtk::Box) -> AutocompleteWidge
         .child(&ac_box)
         .build();
     popover.set_parent(parent);
+    {
+        let pop_weak = popover.downgrade();
+        parent.connect_destroy(move |_| {
+            if let Some(pop) = pop_weak.upgrade()
+                && pop.parent().is_some()
+            {
+                pop.unparent();
+            }
+        });
+    }
     AutocompleteWidgets {
         popover,
         scroll,

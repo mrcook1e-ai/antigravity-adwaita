@@ -349,4 +349,19 @@ mod tests {
             Some("Показать лог".to_string())
         );
     }
+
+    #[test]
+    fn preserves_tildes_and_carets_in_technical_prose_while_keeping_strikethrough() {
+        let md = "~5–10 люкс (а не ~0.6), пути ~/.config и ~/.cache, SemVer ^1.0 / ^2.0, ~~старое~~";
+        let markup = inline_markdown_to_pango(md);
+        assert!(markup.contains("~5–10 люкс"));
+        assert!(markup.contains("~0.6"));
+        assert!(markup.contains("~/.config"));
+        assert!(markup.contains("~/.cache"));
+        assert!(markup.contains("^1.0"));
+        assert!(markup.contains("<s>старое</s>"));
+        assert!(!markup.contains("rise=\"-3000\""));
+        assert!(!markup.contains("rise=\"4500\""));
+        assert_valid_pango_markup(&markup);
+    }
 }

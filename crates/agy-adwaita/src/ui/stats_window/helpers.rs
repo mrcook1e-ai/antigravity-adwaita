@@ -11,16 +11,28 @@ pub fn quota_rgb(fraction: f64) -> (f64, f64, f64) {
     }
 }
 
-pub(super) fn apply_quota_color_class(label: &gtk::Label, fraction: f64) {
-    label.remove_css_class("kpi-good");
-    label.remove_css_class("kpi-warn");
-    label.remove_css_class("kpi-bad");
+pub(super) fn apply_quota_bar_class(bar: &gtk::ProgressBar, fraction: f64) {
+    for cls in ["quota-level-ok", "quota-level-warn", "quota-level-bad"] {
+        bar.remove_css_class(cls);
+    }
     if fraction >= 0.50 {
-        label.add_css_class("kpi-good");
+        bar.add_css_class("quota-level-ok");
     } else if fraction >= 0.20 {
-        label.add_css_class("kpi-warn");
+        bar.add_css_class("quota-level-warn");
     } else {
+        bar.add_css_class("quota-level-bad");
+    }
+}
+
+/// Applies calm alert coloration to numeric labels only when a threshold warrants attention.
+pub(super) fn apply_quota_alert_text_class(label: &gtk::Label, fraction: f64) {
+    for cls in ["kpi-warn", "kpi-bad"] {
+        label.remove_css_class(cls);
+    }
+    if fraction < 0.20 {
         label.add_css_class("kpi-bad");
+    } else if fraction < 0.50 {
+        label.add_css_class("kpi-warn");
     }
 }
 

@@ -187,6 +187,9 @@ pub(super) fn set_inbox(
             &gtk::Label::builder()
                 .label(&entry.title)
                 .halign(gtk::Align::Start)
+                .width_chars(0)
+                .single_line_mode(true)
+                .lines(1)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .css_classes(["caption", "heading"])
                 .build(),
@@ -200,6 +203,9 @@ pub(super) fn set_inbox(
             &gtk::Label::builder()
                 .label(&sub)
                 .halign(gtk::Align::Start)
+                .width_chars(0)
+                .single_line_mode(true)
+                .lines(1)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .css_classes(["caption", "dim-label", entry.kind.css_class()])
                 .build(),

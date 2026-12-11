@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use agy_acp::{
     AuthMethod, ContentBlock, PermissionRequest, SessionUpdate, StopReason, TokenUsage,
@@ -15,7 +16,8 @@ use crate::ui::markdown::MarkdownView;
 use super::clarification_card::{build_clarification_card, extract_clarification_questions};
 use super::media_card::{build_model_audio_card, build_model_image_card};
 use super::permission_card::build_permission_card;
-use super::recap::{RecapData, RecapFileStat, build_recap_card};
+use super::recap::{RecapData, RecapFileStat, build_recap_card, plural_ru};
+use super::replay::coalesce_replay_update;
 use super::subagent_parser::{
     SubagentToolRole, apply_subagent_action, apply_subagent_update, extract_subagent_message,
     extract_todos_from_plan, extract_todos_from_tool_call, parse_subagent_tool_call,
@@ -28,7 +30,44 @@ use super::{ChatView, ToolHandle, UserReplayBlock};
 
 impl ChatView {
     pub fn handle_session_update(&self, update: SessionUpdate) {
-        let replaying = self.state.borrow().replaying;
+        {
+            let mut st = self.state.borrow_mut();
+            if st.replaying {
+                let starts_new_turn = matches!(update, SessionUpdate::UserMessageChunk { .. })
+                    && !matches!(
+                        st.pending_replay.last(),
+                        Some(SessionUpdate::UserMessageChunk { .. })
+                    );
+                coalesce_replay_update(&mut st.pending_replay, update);
+                if starts_new_turn
+                    && let Some(skel) = st.loading_skeleton.as_mut()
+                {
+                    skel.turns_seen += 1;
+                    let now = Instant::now();
+                    let should_refresh = skel
+                        .last_label_update
+                        .is_none_or(|prev| now.duration_since(prev) >= Duration::from_millis(120));
+                    if should_refresh {
+                        skel.last_label_update = Some(now);
+                        skel.status_label.set_label(&format!(
+                            "Загрузка истории · {}…",
+                            plural_ru(skel.turns_seen, "сообщение", "сообщения", "сообщений")
+                        ));
+                    }
+                }
+                return;
+            }
+        }
+        self.apply_session_update_into(&self.messages_box, update, false, None);
+    }
+
+    pub(super) fn apply_session_update_into(
+        &self,
+        target_box: &gtk::Box,
+        update: SessionUpdate,
+        replaying: bool,
+        batch_anchors: Option<&mut Vec<(gtk::Widget, String)>>,
+    ) {
         match update {
             SessionUpdate::AgentThoughtChunk { content } => {
                 if let Some(chunk) = content_to_display_text(&content) {
@@ -49,7 +88,7 @@ impl ChatView {
                             let container = thought.container.clone();
                             st.thought_containers.push(container.clone());
                             if st.active_task_card.is_none() {
-                                self.messages_box.append(&container);
+                                target_box.append(&container);
                             } else {
                                 newly_created = Some(container);
                             }
@@ -59,10 +98,12 @@ impl ChatView {
                         let mut summary = None;
                         if let Some(thought) = st.active_thought.as_mut() {
                             thought.push_chunk(&chunk);
-                            if instant {
+                            if !replaying && instant {
                                 thought.flush();
                             }
-                            summary = thought.latest_summary_line();
+                            if !replaying {
+                                summary = thought.latest_summary_line();
+                            }
                         }
                         (st.active_task_card.clone(), newly_created, summary, instant)
                     };
@@ -75,7 +116,9 @@ impl ChatView {
                                 thought_box.set_visible(false);
                             }
                         }
-                        card_ref.set_thinking_status(!replaying, thought_summary.as_deref());
+                        if !replaying {
+                            card_ref.set_thinking_status(true, thought_summary.as_deref());
+                        }
                     }
 
                     if !instant {
@@ -100,7 +143,7 @@ impl ChatView {
                         self.md_callbacks.on_preview.clone(),
                         Some(on_register),
                     ) {
-                        self.messages_box.append(&img_card);
+                        target_box.append(&img_card);
                     }
                 }
                 ContentBlock::Audio { data, mime_type } => {
@@ -110,7 +153,7 @@ impl ChatView {
                         &mime_type,
                         Rc::clone(&self.md_callbacks.on_toast),
                     ) {
-                        self.messages_box.append(&audio_card);
+                        target_box.append(&audio_card);
                     }
                 }
                 other => {
@@ -131,13 +174,15 @@ impl ChatView {
                             let mut st = self.state.borrow_mut();
                             if st.active_assistant.is_none() {
                                 let assistant = MarkdownView::new(self.md_callbacks.clone());
-                                self.messages_box.append(assistant.widget());
+                                target_box.append(assistant.widget());
                                 st.active_assistant = Some(assistant);
                             }
                             let instant = replaying || !self.smooth_streaming.get();
                             if let Some(assistant) = st.active_assistant.as_mut() {
                                 assistant.push_chunk(&chunk);
-                                if instant {
+                                // During replay, defer parsing/rendering until the message finishes
+                                // so multi-chunk replies parse cleanly in a single pass.
+                                if !replaying && instant {
                                     assistant.flush();
                                 }
                             }
@@ -154,15 +199,24 @@ impl ChatView {
                 if let Some(todos) =
                     extract_todos_from_tool_call(&info.title, info.raw_input.as_ref())
                 {
-                    let card = self.ensure_active_task_card(replaying);
-                    {
+                    let card = self.ensure_active_task_card(target_box, replaying);
+                    let suppress = {
                         let mut st = self.state.borrow_mut();
                         st.active_user_replay = None;
                         st.tool_handles
                             .insert(info.tool_call_id, ToolHandle::TodoCheckpoint);
-                    }
+                        st.latest_todos = todos.clone();
+                        if st.suppress_callbacks {
+                            st.dirty_todos = true;
+                            true
+                        } else {
+                            false
+                        }
+                    };
                     card.borrow_mut().set_todos(&todos);
-                    (self.on_todos_changed)(todos);
+                    if !suppress {
+                        (self.on_todos_changed)(todos);
+                    }
                     return;
                 }
 
@@ -176,7 +230,7 @@ impl ChatView {
                         replaying,
                         Rc::clone(&self.on_send_answer),
                     );
-                    self.messages_box.append(&card);
+                    target_box.append(&card);
                     self.state
                         .borrow_mut()
                         .tool_handles
@@ -185,11 +239,10 @@ impl ChatView {
                 }
 
                 // 3. Intercept spawned subagents & swarm control calls (`invoke_subagent`, `swarm`, `Agent`, `Task`)
-                // Render BOTH the inline Swarm Card (with roles, stages & live logs) and the compact Corner Dock!
                 if let Some(sub_action) =
                     parse_subagent_tool_call(&info, &self.session_id, replaying)
                 {
-                    let (updated_list, swarm_title) = {
+                    let (updated_list, swarm_title, suppress) = {
                         let mut st_guard = self.state.borrow_mut();
                         let st = &mut *st_guard;
                         st.active_user_replay = None;
@@ -204,13 +257,20 @@ impl ChatView {
                             info.tool_call_id.clone(),
                             ToolHandle::SubagentControl(role),
                         );
-                        (st.subagents.clone(), st.swarm_title.clone())
+                        if st.suppress_callbacks {
+                            st.dirty_subagents = true;
+                            (Vec::new(), None, true)
+                        } else {
+                            (st.subagents.clone(), st.swarm_title.clone(), false)
+                        }
                     };
-                    let swarm_card = self.ensure_active_swarm_card();
-                    swarm_card.render(&updated_list, swarm_title.as_deref(), replaying);
-                    self.subagent_dock
-                        .render(&updated_list, swarm_title.as_deref(), replaying);
-                    (self.on_subagents_changed)(updated_list);
+                    let swarm_card = self.ensure_active_swarm_card(target_box);
+                    if !suppress {
+                        swarm_card.render(&updated_list, swarm_title.as_deref(), replaying);
+                        self.subagent_dock
+                            .render(&updated_list, swarm_title.as_deref(), replaying);
+                        (self.on_subagents_changed)(updated_list);
+                    }
                     return;
                 }
 
@@ -233,11 +293,16 @@ impl ChatView {
                             }
                         }
                         if changed {
-                            Some((
-                                st.subagents.clone(),
-                                st.swarm_title.clone(),
-                                st.active_swarm_card.clone(),
-                            ))
+                            if st.suppress_callbacks {
+                                st.dirty_subagents = true;
+                                None
+                            } else {
+                                Some((
+                                    st.subagents.clone(),
+                                    st.swarm_title.clone(),
+                                    st.active_swarm_card.clone(),
+                                ))
+                            }
                         } else {
                             None
                         }
@@ -258,36 +323,33 @@ impl ChatView {
                     st.active_user_replay = None;
                     if let Some(mut thought) = st.active_thought.take() {
                         thought.finish();
-                        // Keep the thought widget attached inside the task card if it was standalone
                         let container = thought.container.clone();
                         let summary = thought.latest_summary_line();
                         drop(st);
-                        let card = self.ensure_active_task_card(replaying);
-                        if container.parent().is_some_and(|p| p == self.messages_box) {
+                        let card = self.ensure_active_task_card(target_box, replaying);
+                        if container.parent().is_some_and(|p| p == *target_box) {
                             let mut card_ref = card.borrow_mut();
                             card_ref.attach_thought_widget(&container);
                             if !self.show_thinking.get() {
                                 container.set_visible(false);
                             }
-                            if let Some(s) = summary {
-                                card_ref.set_thinking_status(false, Some(&s));
-                            } else {
-                                card_ref.set_thinking_status(false, None);
+                            if !replaying {
+                                if let Some(s) = summary {
+                                    card_ref.set_thinking_status(false, Some(&s));
+                                } else {
+                                    card_ref.set_thinking_status(false, None);
+                                }
                             }
-                        } else {
+                        } else if !replaying {
                             card.borrow_mut().set_thinking_status(false, None);
                         }
-                    } else {
-                        if let Some(mut assistant) = st.active_assistant.take() {
-                            assistant.finish();
-                            append_md(&mut st.last_turn_markdown, assistant.raw_markdown());
-                        }
+                    } else if let Some(mut assistant) = st.active_assistant.take() {
+                        assistant.finish();
+                        append_md(&mut st.last_turn_markdown, assistant.raw_markdown());
                     }
                 }
 
-                let card = self.ensure_active_task_card(replaying);
-                // Drop any state borrow before `push_tool_call` because registering diffs/outputs
-                // invokes `self.register_preview_item(...)` which borrows `self.state` mutably!
+                let card = self.ensure_active_task_card(target_box, replaying);
                 card.borrow_mut().push_tool_call(&info, replaying);
                 self.state.borrow_mut().tool_handles.insert(
                     info.tool_call_id,
@@ -319,7 +381,7 @@ impl ChatView {
                         card.borrow_mut().update_tool_call(&update_info, replaying);
                     }
                     Some(Dispatch::Subagent(role)) => {
-                        let (updated_list, swarm_title, swarm_card) = {
+                        let maybe_render = {
                             let mut st_guard = self.state.borrow_mut();
                             let st = &mut *st_guard;
                             apply_subagent_update(
@@ -329,38 +391,69 @@ impl ChatView {
                                 &update_info,
                                 replaying,
                             );
-                            (
-                                st.subagents.clone(),
-                                st.swarm_title.clone(),
-                                st.active_swarm_card.clone(),
-                            )
+                            if st.suppress_callbacks {
+                                st.dirty_subagents = true;
+                                None
+                            } else {
+                                Some((
+                                    st.subagents.clone(),
+                                    st.swarm_title.clone(),
+                                    st.active_swarm_card.clone(),
+                                ))
+                            }
                         };
-                        if let Some(sc) = swarm_card {
-                            sc.render(&updated_list, swarm_title.as_deref(), replaying);
+                        if let Some((updated_list, swarm_title, swarm_card)) = maybe_render {
+                            if let Some(sc) = swarm_card {
+                                sc.render(&updated_list, swarm_title.as_deref(), replaying);
+                            }
+                            self.subagent_dock
+                                .render(&updated_list, swarm_title.as_deref(), replaying);
+                            (self.on_subagents_changed)(updated_list);
                         }
-                        self.subagent_dock
-                            .render(&updated_list, swarm_title.as_deref(), replaying);
-                        (self.on_subagents_changed)(updated_list);
                     }
                     Some(Dispatch::Todo) => {
                         if let Some(todos) = extract_todos_from_tool_call(
                             update_info.title.as_deref().unwrap_or("update_steps"),
                             update_info.raw_input.as_ref(),
                         ) {
-                            let card = self.ensure_active_task_card(replaying);
+                            let card = self.ensure_active_task_card(target_box, replaying);
+                            let suppress = {
+                                let mut st = self.state.borrow_mut();
+                                st.latest_todos = todos.clone();
+                                if st.suppress_callbacks {
+                                    st.dirty_todos = true;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
                             card.borrow_mut().set_todos(&todos);
-                            (self.on_todos_changed)(todos);
+                            if !suppress {
+                                (self.on_todos_changed)(todos);
+                            }
                         }
                     }
                     Some(Dispatch::Clarification) | None => {}
                 }
             }
             SessionUpdate::Plan { entries } => {
-                self.state.borrow_mut().active_user_replay = None;
                 let todos = extract_todos_from_plan(&entries);
-                let card = self.ensure_active_task_card(replaying);
+                let card = self.ensure_active_task_card(target_box, replaying);
+                let suppress = {
+                    let mut st = self.state.borrow_mut();
+                    st.active_user_replay = None;
+                    st.latest_todos = todos.clone();
+                    if st.suppress_callbacks {
+                        st.dirty_todos = true;
+                        true
+                    } else {
+                        false
+                    }
+                };
                 card.borrow_mut().set_todos(&todos);
-                (self.on_todos_changed)(todos);
+                if !suppress {
+                    (self.on_todos_changed)(todos);
+                }
             }
             SessionUpdate::UserMessageChunk { content } => {
                 if let Some(text) = content_to_display_text(&content) {
@@ -368,7 +461,7 @@ impl ChatView {
                     let mut updated_turn_text: Option<String> = None;
                     let mut finalized_prev_md: Option<String> = None;
                     let mut started_new_turn = false;
-                    let card_to_finish = {
+                    let (card_to_finish, swarm_to_flush) = {
                         let mut st = self.state.borrow_mut();
                         if let Some(mut thought) = st.active_thought.take() {
                             thought.finish();
@@ -378,6 +471,7 @@ impl ChatView {
                             append_md(&mut st.last_turn_markdown, assistant.raw_markdown());
                         }
                         let card = st.active_task_card.take();
+                        let mut swarm_flush = None;
                         if let Some(user_blk) = st.active_user_replay.as_mut() {
                             let mut buf = user_blk.text.borrow_mut();
                             buf.push_str(&text);
@@ -385,7 +479,16 @@ impl ChatView {
                             updated_turn_text = Some(buf.clone());
                         } else {
                             started_new_turn = true;
-                            st.active_swarm_card = None;
+                            if let Some(prev_swarm) = st.active_swarm_card.take()
+                                && st.suppress_callbacks
+                                && !st.subagents.is_empty()
+                            {
+                                swarm_flush = Some((
+                                    prev_swarm,
+                                    st.subagents.clone(),
+                                    st.swarm_title.clone(),
+                                ));
+                            }
                             if replaying {
                                 let prev = std::mem::take(&mut st.last_turn_markdown);
                                 if !prev.is_empty() {
@@ -395,23 +498,26 @@ impl ChatView {
                                 st.last_turn_markdown.clear();
                             }
                         }
-                        card
+                        (card, swarm_flush)
                     };
 
                     if let Some(card) = card_to_finish {
                         card.borrow_mut().finish();
                     }
+                    if let Some((sc, subs, title)) = swarm_to_flush {
+                        sc.render(&subs, title.as_deref(), true);
+                    }
 
                     if started_new_turn {
                         if replaying {
-                            self.append_turn_recap_if_applicable();
+                            self.append_turn_recap_if_applicable(target_box);
                         } else {
                             self.state.borrow_mut().turn_task_cards.clear();
                         }
                     }
 
                     if let Some(prev_md) = finalized_prev_md {
-                        self.append_turn_meta_row(prev_md, None);
+                        self.append_turn_meta_row(target_box, prev_md, None);
                     }
 
                     if updated_turn_text.is_none() {
@@ -430,6 +536,7 @@ impl ChatView {
                             .halign(gtk::Align::Fill)
                             .xalign(0.0)
                             .hexpand(true)
+                            .width_chars(0)
                             .wrap(true)
                             .wrap_mode(gtk::pango::WrapMode::WordChar)
                             .selectable(true)
@@ -453,7 +560,7 @@ impl ChatView {
                         row.append(&label);
                         row.append(&copy_btn);
                         card.append(&row);
-                        self.messages_box.append(&card);
+                        target_box.append(&card);
                         new_turn_widget = Some((card.upcast(), text));
                         self.state.borrow_mut().active_user_replay = Some(UserReplayBlock {
                             label,
@@ -462,9 +569,19 @@ impl ChatView {
                     }
 
                     if let Some((w, txt)) = new_turn_widget {
-                        self.timeline.push_turn(w, &txt);
+                        if let Some(anchors) = batch_anchors {
+                            anchors.push((w, txt));
+                        } else {
+                            self.timeline.push_turn(w, &txt);
+                        }
                     } else if let Some(txt) = updated_turn_text {
-                        self.timeline.update_last_turn_label(&txt);
+                        if let Some(anchors) = batch_anchors {
+                            if let Some(last) = anchors.last_mut() {
+                                last.1 = txt;
+                            }
+                        } else {
+                            self.timeline.update_last_turn_label(&txt);
+                        }
                     }
                 }
             }
@@ -477,7 +594,11 @@ impl ChatView {
         }
     }
 
-    fn ensure_active_task_card(&self, replaying: bool) -> Rc<RefCell<TaskActivityCard>> {
+    fn ensure_active_task_card(
+        &self,
+        target_box: &gtk::Box,
+        replaying: bool,
+    ) -> Rc<RefCell<TaskActivityCard>> {
         if let Some(existing) = self.state.borrow().active_task_card.clone() {
             return existing;
         }
@@ -489,7 +610,7 @@ impl ChatView {
 
         let (card_box, card) =
             TaskActivityCard::new(replaying, session_cwd, on_register, on_open_preview);
-        self.messages_box.append(&card_box);
+        target_box.append(&card_box);
         {
             let mut st = self.state.borrow_mut();
             st.active_task_card = Some(Rc::clone(&card));
@@ -498,7 +619,7 @@ impl ChatView {
         card
     }
 
-    fn ensure_active_swarm_card(&self) -> InlineSwarmCard {
+    fn ensure_active_swarm_card(&self, target_box: &gtk::Box) -> InlineSwarmCard {
         if let Some(existing) = self.state.borrow().active_swarm_card.clone() {
             return existing;
         }
@@ -507,7 +628,7 @@ impl ChatView {
             Rc::clone(&self.on_open_subagent),
             self.md_callbacks.on_preview.clone(),
         );
-        self.messages_box.append(card.widget());
+        target_box.append(card.widget());
         self.state.borrow_mut().active_swarm_card = Some(card.clone());
         card
     }
@@ -526,7 +647,7 @@ impl ChatView {
         }
     }
 
-    pub(super) fn append_turn_recap_if_applicable(&self) {
+    pub(super) fn append_turn_recap_if_applicable(&self, target_box: &gtk::Box) {
         let cards = std::mem::take(&mut self.state.borrow_mut().turn_task_cards);
         if cards.is_empty() {
             return;
@@ -534,7 +655,7 @@ impl ChatView {
         let merged = merge_recap_data(&cards);
         if merged.should_display() {
             let recap_card = build_recap_card(&merged, self.md_callbacks.on_preview.clone());
-            self.messages_box.append(&recap_card);
+            target_box.append(&recap_card);
         }
     }
 
@@ -588,12 +709,17 @@ impl ChatView {
             self.messages_box.append(&lbl);
         }
 
-        self.append_turn_recap_if_applicable();
+        self.append_turn_recap_if_applicable(&self.messages_box);
         let turn_md = std::mem::take(&mut self.state.borrow_mut().last_turn_markdown);
-        self.append_turn_meta_row(turn_md, usage);
+        self.append_turn_meta_row(&self.messages_box, turn_md, usage);
     }
 
-    pub(super) fn append_turn_meta_row(&self, turn_md: String, usage: Option<&TokenUsage>) {
+    pub(super) fn append_turn_meta_row(
+        &self,
+        target_box: &gtk::Box,
+        turn_md: String,
+        usage: Option<&TokenUsage>,
+    ) {
         let usage_text = usage.and_then(format_turn_usage_line);
 
         if !turn_md.is_empty() || usage_text.is_some() {
@@ -626,12 +752,15 @@ impl ChatView {
                     .label(&summary)
                     .tooltip_text(&tooltip)
                     .halign(gtk::Align::Start)
+                    .hexpand(true)
+                    .width_chars(0)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
                     .css_classes(["dim-label", "caption"])
                     .build();
                 meta_row.append(&lbl);
             }
 
-            self.messages_box.append(&meta_row);
+            target_box.append(&meta_row);
         }
     }
 
@@ -659,10 +788,12 @@ impl ChatView {
         ic.add_css_class("error");
         let lbl = gtk::Label::builder()
             .label(message)
-            .halign(gtk::Align::Start)
+            .halign(gtk::Align::Fill)
             .xalign(0.0)
             .hexpand(true)
+            .width_chars(0)
             .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .selectable(true)
             .build();
         top.append(&ic);

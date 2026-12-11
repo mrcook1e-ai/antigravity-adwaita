@@ -24,7 +24,10 @@ use crate::rpc::{
     TransportConfig,
 };
 
-const EVENT_CHANNEL_CAPACITY: usize = 512;
+const EVENT_CHANNEL_CAPACITY: usize = 2048;
+/// Generous timeout for `session/load` and `session/resume` because replaying large sessions
+/// with hundreds of turns and tool outputs can take significantly longer than standard control RPCs.
+const SESSION_LOAD_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Typed incoming `session/request_permission` request from the agent.
 ///
@@ -224,11 +227,13 @@ impl AcpClient {
     }
 
     pub async fn session_load(&self, params: SessionLoadParams) -> Result<SessionLoadResult> {
-        self.call("session/load", &params).await
+        self.call_with_timeout("session/load", &params, Some(SESSION_LOAD_TIMEOUT))
+            .await
     }
 
     pub async fn session_resume(&self, params: SessionResumeParams) -> Result<SessionResumeResult> {
-        self.call("session/resume", &params).await
+        self.call_with_timeout("session/resume", &params, Some(SESSION_LOAD_TIMEOUT))
+            .await
     }
 
     pub async fn session_fork(&self, params: SessionForkParams) -> Result<SessionForkResult> {
@@ -330,6 +335,22 @@ impl AcpClient {
         let raw = self
             .transport
             .request(method, serde_json::to_value(params)?)
+            .await?;
+        match serde_json::from_value(raw) {
+            Ok(parsed) => Ok(parsed),
+            Err(err) => Err(AcpError::Json(err)),
+        }
+    }
+
+    async fn call_with_timeout<P: Serialize, R: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &P,
+        timeout: Option<Duration>,
+    ) -> Result<R> {
+        let raw = self
+            .transport
+            .request_with_timeout(method, serde_json::to_value(params)?, timeout)
             .await?;
         match serde_json::from_value(raw) {
             Ok(parsed) => Ok(parsed),
@@ -463,10 +484,14 @@ fn spawn_event_router(
 
 fn route_notification(notif: IncomingNotification) -> AcpEvent {
     if notif.method == "session/update" {
-        match serde_json::from_value::<SessionUpdateNotification>(notif.params.clone()) {
+        match serde_json::from_value::<SessionUpdateNotification>(notif.params) {
             Ok(update) => return AcpEvent::SessionUpdate(update),
             Err(err) => {
-                warn!(error = %err, "Failed to parse session/update notification; forwarding raw");
+                warn!(error = %err, "Failed to parse session/update notification; dropping malformed payload");
+                return AcpEvent::OtherNotification(IncomingNotification {
+                    method: notif.method,
+                    params: Value::Null,
+                });
             }
         }
     }

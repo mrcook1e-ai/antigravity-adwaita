@@ -52,7 +52,7 @@ impl MainWindow {
     }
 
     pub(super) fn sync_active_agent_widgets(&self) {
-        let (session_id, swarm_title, todos, subagents, parent_info, subagent_role) = {
+        let (session_id, is_busy, swarm_title, todos, subagents, parent_info, subagent_role) = {
             let st = self.state.borrow();
             let active = st
                 .active_session_id
@@ -75,6 +75,7 @@ impl MainWindow {
                     });
                     (
                         Some(item.session_id.clone()),
+                        item.status.is_busy(),
                         swarm_t,
                         item.todos.clone(),
                         item.subagents.clone(),
@@ -82,7 +83,7 @@ impl MainWindow {
                         item.subagent_role.clone(),
                     )
                 }
-                None => (None, None, Vec::new(), Vec::new(), None, None),
+                None => (None, false, None, Vec::new(), Vec::new(), None, None),
             }
         };
 
@@ -115,11 +116,16 @@ impl MainWindow {
             self.preview_toggle_btn.set_visible(true);
         }
 
-        // Sticky collapsible Todo strip above composer
+        // Sticky collapsible Todo strip above composer: only shown while the agent is actively
+        // working on a multi-step plan so completed chats never leave a stale duplicate bar.
         while let Some(c) = self.todo_strip_list.first_child() {
             self.todo_strip_list.remove(&c);
         }
-        if todos.is_empty() {
+        let has_active_plan = is_busy
+            && todos
+                .iter()
+                .any(|t| matches!(t.status, TodoStatus::InProgress | TodoStatus::Pending));
+        if !has_active_plan {
             self.todo_strip_clamp.set_visible(false);
             self.todo_strip_revealer.set_reveal_child(false);
             self.todo_strip_chevron
@@ -171,9 +177,10 @@ impl MainWindow {
             row.append(
                 &gtk::Label::builder()
                     .label(&item.title)
-                    .halign(gtk::Align::Start)
+                    .halign(gtk::Align::Fill)
                     .xalign(0.0)
                     .hexpand(true)
+                    .width_chars(0)
                     .wrap(true)
                     .wrap_mode(gtk::pango::WrapMode::WordChar)
                     .css_classes(match item.status {

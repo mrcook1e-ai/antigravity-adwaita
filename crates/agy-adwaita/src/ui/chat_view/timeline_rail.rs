@@ -185,6 +185,31 @@ impl TimelineRail {
         self.area.queue_draw();
     }
 
+    pub(super) fn prepend_turns(&self, turns: Vec<(gtk::Widget, String)>) {
+        if turns.is_empty() {
+            return;
+        }
+        let added = turns.len();
+        let mut formatted: Vec<(gtk::Widget, String)> = turns
+            .into_iter()
+            .map(|(w, txt)| {
+                let collapsed: String = txt.split_whitespace().collect::<Vec<_>>().join(" ");
+                (w, truncate_chars(&collapsed, 72))
+            })
+            .collect();
+        let count = {
+            let mut list = self.anchors.borrow_mut();
+            formatted.append(&mut *list);
+            *list = formatted;
+            list.len()
+        };
+        self.active_idx.set(self.active_idx.get().saturating_add(added));
+        self.area.set_visible(count >= 2);
+        let desired_h = ((count as i32) * 12 + 16).clamp(32, 260);
+        self.area.set_height_request(desired_h);
+        self.area.queue_draw();
+    }
+
     pub(super) fn update_last_turn_label(&self, prompt_text: &str) {
         let collapsed: String = prompt_text.split_whitespace().collect::<Vec<_>>().join(" ");
         let snippet = truncate_chars(&collapsed, 72);

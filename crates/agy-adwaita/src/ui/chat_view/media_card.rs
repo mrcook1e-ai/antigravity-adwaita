@@ -9,8 +9,12 @@ use serde_json::{Map, Value};
 
 use crate::state::{PreviewItem, PreviewObjectKind, folder_display_name};
 
+use super::tool_cards::collapse_single_line;
+
 const INLINE_IMAGE_MAX_HEIGHT: i32 = 360;
-const TERMINAL_SCROLL_MAX_HEIGHT: i32 = 220;
+const TERMINAL_SCROLL_MAX_HEIGHT: i32 = 260;
+const MAX_INLINE_TERMINAL_CHARS: usize = 16 * 1024;
+const MAX_COPY_TERMINAL_BYTES: usize = 256 * 1024;
 
 /// Decodes an ACP `ContentBlock::Image` payload from raw base64, a `data:image/...;base64,...`
 /// data URI, or a local `file://` URI, returning `(bytes, mime_type, display_name)`.
@@ -233,16 +237,17 @@ pub(super) fn build_model_image_card(
     caption_row.append(&caption_lbl);
 
     if let Some(open_cb) = on_open_preview {
-        let item_for_pic = preview_item.clone();
+        let shared_item = Rc::new(preview_item);
+        let item_for_pic = Rc::clone(&shared_item);
         let cb_for_pic = Rc::clone(&open_cb);
-        pic_btn.connect_clicked(move |_| cb_for_pic(item_for_pic.clone()));
+        pic_btn.connect_clicked(move |_| cb_for_pic((*item_for_pic).clone()));
 
         let open_btn = gtk::Button::builder()
             .label("Открыть")
             .focus_on_click(false)
             .css_classes(["flat", "caption", "capsule-more-link"])
             .build();
-        open_btn.connect_clicked(move |_| open_cb(preview_item.clone()));
+        open_btn.connect_clicked(move |_| open_cb((*shared_item).clone()));
         caption_row.append(&open_btn);
     }
 
@@ -441,10 +446,15 @@ pub(super) fn build_scrollable_terminal_output(
     let term_icon = gtk::Image::from_icon_name("agy-terminal-symbolic");
     term_icon.add_css_class("dim-label");
 
+    let header_cmd = collapse_single_line(label, 96);
     let lbl = gtk::Label::builder()
-        .label(label)
+        .label(&header_cmd)
+        .tooltip_text(label)
         .halign(gtk::Align::Start)
         .hexpand(true)
+        .width_chars(0)
+        .single_line_mode(true)
+        .lines(1)
         .ellipsize(gtk::pango::EllipsizeMode::Middle)
         .css_classes(["caption", "monospace", "dim-label"])
         .build();
@@ -473,7 +483,15 @@ pub(super) fn build_scrollable_terminal_output(
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
-    let output_for_copy = output.to_string();
+    let output_for_copy = if output.len() > MAX_COPY_TERMINAL_BYTES {
+        let mut cut = MAX_COPY_TERMINAL_BYTES;
+        while cut > 0 && !output.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        output[..cut].to_string()
+    } else {
+        output.to_string()
+    };
     copy_btn.connect_clicked(move |_| {
         if let Some(display) = gdk::Display::default() {
             display.clipboard().set_text(&output_for_copy);
@@ -496,44 +514,78 @@ pub(super) fn build_scrollable_terminal_output(
     }
 
     let buffer = gtk::TextBuffer::new(None);
-    buffer.set_text(output);
+    let inline_text = tail_capped_terminal_text(output, MAX_INLINE_TERMINAL_CHARS);
+    buffer.set_text(&inline_text);
 
     let text_view = gtk::TextView::builder()
         .buffer(&buffer)
         .editable(false)
         .cursor_visible(false)
         .monospace(true)
+        .hexpand(true)
         .wrap_mode(gtk::WrapMode::WordChar)
-        .top_margin(6)
-        .bottom_margin(6)
-        .left_margin(8)
-        .right_margin(8)
+        .top_margin(8)
+        .bottom_margin(8)
+        .left_margin(10)
+        .right_margin(10)
         .css_classes(["terminal-output-view"])
         .build();
 
+    // Estimate wrapped visual lines (~64 chars/row) so short/medium outputs never collapse
+    // into a tiny 2-line slit inside GtkRevealer before the TextView finishes its first layout pass.
+    let est_visual_lines: usize = inline_text
+        .lines()
+        .map(|line| (line.chars().count().max(1)).div_ceil(64))
+        .sum::<usize>()
+        .max(1);
+    let min_height = ((est_visual_lines as i32) * 19 + 22).clamp(56, TERMINAL_SCROLL_MAX_HEIGHT);
+
     let scroller = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .propagate_natural_width(false)
         .propagate_natural_height(true)
+        .min_content_height(min_height)
         .max_content_height(TERMINAL_SCROLL_MAX_HEIGHT)
         .child(&text_view)
         .build();
 
-    // Auto-scroll to bottom on initial layout and live output updates.
-    let vadj = scroller.vadjustment();
-    vadj.connect_upper_notify(|adj| {
-        let target = (adj.upper() - adj.page_size()).max(0.0);
-        adj.set_value(target);
-    });
-    let vadj_init = scroller.vadjustment();
-    glib::idle_add_local_once(move || {
-        let target = (vadj_init.upper() - vadj_init.page_size()).max(0.0);
-        vadj_init.set_value(target);
-    });
+    // For long multi-page outputs, keep the tail visible; short outputs stay anchored at line 1
+    // so the opening line is never clipped off the top.
+    if est_visual_lines > 13 {
+        let vadj = scroller.vadjustment();
+        vadj.connect_upper_notify(|adj| {
+            let target = (adj.upper() - adj.page_size()).max(0.0);
+            adj.set_value(target);
+        });
+        let vadj_init = scroller.vadjustment();
+        glib::idle_add_local_once(move || {
+            let target = (vadj_init.upper() - vadj_init.page_size()).max(0.0);
+            vadj_init.set_value(target);
+        });
+    }
 
     card.append(&header);
     card.append(&scroller);
     card
+}
+
+fn tail_capped_terminal_text(output: &str, max_bytes: usize) -> String {
+    if output.len() <= max_bytes {
+        return output.to_string();
+    }
+    let mut start = output.len() - max_bytes;
+    while start < output.len() && !output.is_char_boundary(start) {
+        start += 1;
+    }
+    if let Some(nl) = output[start..].find('\n') {
+        start += nl + 1;
+    }
+    format!(
+        "… (вывод усечён до последних ~{} КБ; нажмите 👁 для полного просмотра)\n{}",
+        max_bytes / 1024,
+        &output[start..]
+    )
 }
 
 fn format_byte_size(bytes: u64) -> String {

@@ -579,6 +579,26 @@ async fn run_standard_turn(state: &ServerState, sid: &str, prompt_text: &str) ->
         }),
     );
 
+    state.send_update(
+        sid,
+        SessionUpdate::Plan {
+            entries: vec![
+                PlanEntry {
+                    content: "Inspect Cargo.toml".into(),
+                    priority: Some("high".into()),
+                    status: PlanEntryStatus::Completed,
+                    extra: Default::default(),
+                },
+                PlanEntry {
+                    content: "Summarize findings".into(),
+                    priority: Some("medium".into()),
+                    status: PlanEntryStatus::Completed,
+                    extra: Default::default(),
+                },
+            ],
+        },
+    );
+
     let reply_chunks = [
         format!("Echo for `{prompt_text}`:\n\n"),
         "```rust\nfn main() {\n    println!(\"hello from agy-acp\");\n}\n```\n".to_string(),

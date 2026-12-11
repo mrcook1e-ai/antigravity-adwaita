@@ -283,9 +283,12 @@ where
         .unwrap_or_else(|| "Требуется подтверждение действия".to_string());
     let title_lbl = gtk::Label::builder()
         .label(&title_text)
-        .halign(gtk::Align::Start)
+        .halign(gtk::Align::Fill)
+        .xalign(0.0)
         .hexpand(true)
+        .width_chars(0)
         .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .css_classes(["heading"])
         .build();
 
@@ -353,6 +356,8 @@ where
             .label(&preview)
             .halign(gtk::Align::Fill)
             .xalign(0.0)
+            .hexpand(true)
+            .width_chars(0)
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .selectable(true)
@@ -369,21 +374,24 @@ where
         card.append(&scroller);
     }
 
-    let action_row = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(8)
+    let action_row = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(false)
+        .halign(gtk::Align::End)
+        .row_spacing(6)
+        .column_spacing(8)
+        .max_children_per_line(6)
+        .min_children_per_line(1)
         .valign(gtk::Align::Center)
         .build();
 
-    let btn_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(8)
-        .hexpand(true)
-        .halign(gtk::Align::End)
-        .build();
-
     let status_lbl = gtk::Label::builder()
-        .halign(gtk::Align::Start)
+        .halign(gtk::Align::Fill)
+        .xalign(0.0)
+        .hexpand(true)
+        .width_chars(0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .css_classes(["dim-label", "caption"])
         .visible(false)
         .build();
@@ -456,7 +464,7 @@ where
                 format!("Разрешено и добавлено в allowlist: {pattern}"),
             );
         });
-        action_row.append(&always_btn);
+        action_row.insert(&always_btn, -1);
     }
 
     for (idx, opt) in options.iter().enumerate() {
@@ -465,7 +473,11 @@ where
             .spacing(6)
             .valign(gtk::Align::Center)
             .build();
-        let name_lbl = gtk::Label::new(Some(&opt.name));
+        let name_lbl = gtk::Label::builder()
+            .label(&opt.name)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .max_width_chars(24)
+            .build();
         btn_content.append(&name_lbl);
 
         let hint = if idx < 9 {
@@ -513,10 +525,9 @@ where
         btn.connect_clicked(move |_| {
             resolve_cb(opt_id.clone(), format!("Выбрано: {opt_name}"));
         });
-        btn_box.append(&btn);
+        action_row.insert(&btn, -1);
     }
 
-    action_row.append(&btn_box);
     card.append(&action_row);
     card.append(&status_lbl);
 

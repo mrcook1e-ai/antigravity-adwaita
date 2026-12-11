@@ -8,7 +8,7 @@ use libadwaita::prelude::*;
 
 use crate::state::{AppSettings, compact_path};
 
-use super::helpers::{build_apply_group, default_agy_pool_path};
+use super::helpers::{build_apply_group, default_agy_pool_path, validate_manual_proxy_url};
 
 /// Widget state for Page 3 ("Сеть и прокси") read during "Применить и переподключить".
 pub(super) struct NetworkPageState {
@@ -24,6 +24,19 @@ pub(super) struct NetworkPageState {
 }
 
 impl NetworkPageState {
+    /// Validates proxy fields before reconnecting ACP.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.proxy_mode_row.selected() == 1 {
+            if let Err(msg) = validate_manual_proxy_url(&self.manual_url_row.text()) {
+                self.manual_url_row.add_css_class("error");
+                self.manual_url_row.grab_focus();
+                return Err(msg);
+            }
+        }
+        self.manual_url_row.remove_css_class("error");
+        Ok(())
+    }
+
     /// Writes the selected proxy configuration into `settings`.
     pub fn apply_to(&self, settings: &mut AppSettings) {
         let no_proxy_txt = self.no_proxy_row.text().trim().to_string();
@@ -189,13 +202,40 @@ pub(super) fn build_network_page(current: &AppSettings, status_escaped: &str) ->
         let sel = row.selected();
         pool_vis.set_visible(sel == 0);
         manual_vis.set_visible(sel == 1);
+        if sel != 1 {
+            manual_vis.remove_css_class("error");
+        }
         noproxy_vis.set_visible(sel == 0 || sel == 1);
         upd_vis.set_visible(sel == 0 || sel == 1);
     });
+    manual_url_row.connect_changed(|r| {
+        if validate_manual_proxy_url(&r.text()).is_ok() {
+            r.remove_css_class("error");
+        }
+    });
 
-    let (net_apply_group, apply_btn) =
+    let (net_apply_group, apply_row, apply_btn) =
         build_apply_group("Текущее подключение", status_escaped, "Применить и переподключить");
     net_page.add(&net_apply_group);
+
+    let mark_dirty = {
+        let row_c = apply_row.clone();
+        std::rc::Rc::new(move || {
+            row_c.set_subtitle("Есть несохранённые изменения — нажмите «Применить и переподключить»");
+        })
+    };
+    for combo in [&proxy_mode_row, &pool_node_row] {
+        let dirty = std::rc::Rc::clone(&mark_dirty);
+        combo.connect_selected_notify(move |_| dirty());
+    }
+    for entry in [&manual_url_row, &no_proxy_row] {
+        let dirty = std::rc::Rc::clone(&mark_dirty);
+        entry.connect_changed(move |_| dirty());
+    }
+    {
+        let dirty = std::rc::Rc::clone(&mark_dirty);
+        disable_update_row.connect_active_notify(move |_| dirty());
+    }
 
     NetworkPageState {
         page: net_page,

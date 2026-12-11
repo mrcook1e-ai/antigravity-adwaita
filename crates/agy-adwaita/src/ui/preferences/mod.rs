@@ -46,6 +46,7 @@ pub struct PreferencesCallbacks {
     pub on_preview_file: Box<dyn Fn(PathBuf)>,
     pub on_toggle_mcp_cli: Box<dyn Fn(String, bool)>,
     pub on_toggle_plugin_cli: Box<dyn Fn(String, bool)>,
+    pub on_customizations_changed: Box<dyn Fn()>,
     pub on_toast: Box<dyn Fn(String)>,
 }
 
@@ -69,8 +70,8 @@ pub fn present_preferences_dialog(
     let dialog = adw::PreferencesDialog::builder()
         .title("Настройки")
         .search_enabled(true)
-        .content_width(720)
-        .content_height(660)
+        .content_width(680)
+        .content_height(620)
         .build();
 
     let ctx = Rc::new(PreferencesContext::new(
@@ -85,7 +86,7 @@ pub fn present_preferences_dialog(
         build_extensions_page(workspace_cwd.as_ref(), &dialog, &ctx);
     let network_state = build_network_page(&current, status_escaped.as_str());
     let ui_page = build_interface_page(&current, &ctx);
-    let system_state = build_system_page(&current, hidden_sessions_count, &ctx);
+    let system_state = build_system_page(&current, hidden_sessions_count, &dialog, &ctx);
 
     dialog.add(&agent_state.page);
     dialog.add(&ext_page);
@@ -99,11 +100,27 @@ pub fn present_preferences_dialog(
     };
     dialog.set_visible_page_name(initial_name);
 
-    // Shared "Применить и переподключить" handler (used on Agent, Extensions, and Network pages).
+    // Shared "Применить и переподключить" handler (used on Agent, Extensions, Network, and System pages).
     let agent_apply_btn = agent_state.apply_btn.clone();
     let net_apply_btn = network_state.apply_btn.clone();
+    let sys_apply_btn = system_state.apply_btn.clone();
     let dlg_weak = dialog.downgrade();
     let trigger_apply = Rc::new(move || {
+        if let Err(msg) = agent_state.validate() {
+            if let Some(d) = dlg_weak.upgrade() {
+                d.set_visible_page_name("agent");
+            }
+            (ctx.on_toast)(msg.to_string());
+            return;
+        }
+        if let Err(msg) = network_state.validate() {
+            if let Some(d) = dlg_weak.upgrade() {
+                d.set_visible_page_name("network");
+            }
+            (ctx.on_toast)(msg.to_string());
+            return;
+        }
+
         let mut settings = ctx.draft.borrow().clone();
         let mut cli = ctx.draft_cli.borrow().clone();
 
@@ -131,6 +148,10 @@ pub fn present_preferences_dialog(
     {
         let apply = Rc::clone(&trigger_apply);
         net_apply_btn.connect_clicked(move |_| apply());
+    }
+    {
+        let apply = Rc::clone(&trigger_apply);
+        sys_apply_btn.connect_clicked(move |_| apply());
     }
 
     dialog.present(Some(parent));

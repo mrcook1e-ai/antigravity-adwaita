@@ -42,6 +42,21 @@ pub(super) struct AgentPageState {
 }
 
 impl AgentPageState {
+    /// Validates required fields before reconnecting ACP.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let is_custom = matches!(
+            AcpProfileKind::from_index(self.profile_row.selected()),
+            AcpProfileKind::Custom
+        );
+        if is_custom && opt_trimmed(&self.custom_acp_row.text()).is_none() {
+            self.custom_acp_row.add_css_class("error");
+            self.custom_acp_row.grab_focus();
+            return Err("Укажите команду запуска для пользовательского ACP-сервера");
+        }
+        self.custom_acp_row.remove_css_class("error");
+        Ok(())
+    }
+
     /// Writes all agent, sandbox, ACP profile, and CLI settings into `settings` and `cli`.
     pub fn apply_to(&self, settings: &mut AppSettings, cli: &mut AgyCliSettings) {
         settings.acp_profile = AcpProfileKind::from_index(self.profile_row.selected());
@@ -253,12 +268,21 @@ pub(super) fn build_agent_page(
     {
         let custom_ref = custom_acp_row.clone();
         profile_row.connect_selected_notify(move |r| {
-            custom_ref.set_visible(matches!(
+            let is_custom = matches!(
                 AcpProfileKind::from_index(r.selected()),
                 AcpProfileKind::Custom
-            ));
+            );
+            custom_ref.set_visible(is_custom);
+            if !is_custom {
+                custom_ref.remove_css_class("error");
+            }
         });
     }
+    custom_acp_row.connect_changed(|r| {
+        if !r.text().trim().is_empty() {
+            r.remove_css_class("error");
+        }
+    });
 
     profile_group.add(&profile_row);
     profile_group.add(&custom_acp_row);
@@ -353,7 +377,14 @@ pub(super) fn build_agent_page(
     let status_line_cmd_row = adw::EntryRow::builder()
         .title("Скрипт statusLine.command")
         .text(current_cli.status_line_command.as_deref().unwrap_or(""))
+        .sensitive(current_cli.status_line_enabled)
         .build();
+    {
+        let cmd_ref = status_line_cmd_row.clone();
+        status_line_en_row.connect_active_notify(move |sw| {
+            cmd_ref.set_sensitive(sw.is_active());
+        });
+    }
     let title_en_row = adw::SwitchRow::builder()
         .title("Динамический заголовок терминала (title.enabled)")
         .active(current_cli.title_enabled)
@@ -361,7 +392,14 @@ pub(super) fn build_agent_page(
     let title_cmd_row = adw::EntryRow::builder()
         .title("Скрипт title.command")
         .text(current_cli.title_command.as_deref().unwrap_or(""))
+        .sensitive(current_cli.title_enabled)
         .build();
+    {
+        let cmd_ref = title_cmd_row.clone();
+        title_en_row.connect_active_notify(move |sw| {
+            cmd_ref.set_sensitive(sw.is_active());
+        });
+    }
 
     cli_tui_exp.add_row(&cli_scheme_row);
     cli_tui_exp.add_row(&status_line_en_row);
@@ -371,9 +409,42 @@ pub(super) fn build_agent_page(
     cli_tui_group.add(&cli_tui_exp);
     agent_page.add(&cli_tui_group);
 
-    let (agent_apply_group, apply_btn) =
+    let (agent_apply_group, apply_row, apply_btn) =
         build_apply_group("Текущее подключение", status_escaped, "Применить и переподключить");
     agent_page.add(&agent_apply_group);
+
+    // Hint the user in the apply bar as soon as any reconnect-requiring control changes.
+    let mark_dirty = {
+        let row_c = apply_row.clone();
+        std::rc::Rc::new(move || {
+            row_c.set_subtitle("Есть несохранённые изменения — нажмите «Применить и переподключить»");
+        })
+    };
+    for combo in [&sandbox_row, &tool_perm_row, &agent_mode_row, &effort_row, &provider_row, &profile_row] {
+        let dirty = std::rc::Rc::clone(&mark_dirty);
+        combo.connect_selected_notify(move |_| dirty());
+    }
+    for sw in [&non_ws_row, &pps_row, &default_cust_row, &disable_tel_row, &status_line_en_row, &title_en_row] {
+        let dirty = std::rc::Rc::clone(&mark_dirty);
+        sw.connect_active_notify(move |_| dirty());
+    }
+    for entry in [
+        &cli_model_row,
+        &gcp_project_row,
+        &gcp_location_row,
+        &perm_allow_row,
+        &perm_ask_row,
+        &perm_deny_row,
+        &custom_acp_row,
+        &add_dirs_row,
+        &agent_name_row,
+        &cli_scheme_row,
+        &status_line_cmd_row,
+        &title_cmd_row,
+    ] {
+        let dirty = std::rc::Rc::clone(&mark_dirty);
+        entry.connect_changed(move |_| dirty());
+    }
 
     AgentPageState {
         page: agent_page,

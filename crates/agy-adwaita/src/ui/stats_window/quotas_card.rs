@@ -1,12 +1,10 @@
-use std::f64::consts::PI;
-
 use agy_acp::QuotaBucket;
 use gtk4 as gtk;
-use gtk::cairo;
 use gtk::prelude::*;
 use libadwaita as adw;
+use libadwaita::prelude::*;
 
-use super::helpers::{clear_box, quota_rgb};
+use super::helpers::{apply_quota_alert_text_class, apply_quota_bar_class, clear_box};
 use super::StatsDashboardData;
 
 pub(super) fn render_quotas(quotas_box: &gtk::Box, data: &StatsDashboardData) {
@@ -32,106 +30,94 @@ pub(super) fn render_quotas(quotas_box: &gtk::Box, data: &StatsDashboardData) {
     }
 
     let Some(quota) = &data.quota else {
-        if data.quota_loading {
-            let row = gtk::Box::builder()
+        if data.quota_loading || data.quota_error.is_none() {
+            let group = adw::PreferencesGroup::builder()
+                .title("Лимиты аккаунта")
+                .build();
+            let row_box = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(10)
-                .css_classes(["stats-card"])
+                .margin_top(14)
+                .margin_bottom(14)
+                .margin_start(14)
+                .margin_end(14)
+                .valign(gtk::Align::Center)
                 .build();
-            row.append(&adw::Spinner::new());
-            row.append(&gtk::Label::new(Some(
-                "Загрузка лимитов через `agy usage --json`…",
-            )));
-            quotas_box.append(&row);
-        } else if data.quota_error.is_none() {
-            let lbl = gtk::Label::builder()
-                .label("Нажмите «Обновить» для загрузки лимитов аккаунта.")
-                .halign(gtk::Align::Start)
-                .css_classes(["dim-label"])
+            if data.quota_loading {
+                row_box.append(&adw::Spinner::new());
+                row_box.append(
+                    &gtk::Label::builder()
+                        .label("Загрузка лимитов…")
+                        .css_classes(["dim-label"])
+                        .build(),
+                );
+            } else {
+                row_box.append(
+                    &gtk::Label::builder()
+                        .label("Нажмите «Обновить» в заголовке для загрузки лимитов.")
+                        .halign(gtk::Align::Start)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .css_classes(["dim-label"])
+                        .build(),
+                );
+            }
+            let row = gtk::ListBoxRow::builder()
+                .activatable(false)
+                .selectable(false)
+                .child(&row_box)
                 .build();
-            quotas_box.append(&lbl);
+            group.add(&row);
+            quotas_box.append(&group);
         }
         return;
     };
 
     for group in &quota.groups {
-        let card = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(12)
-            .css_classes(["stats-card"])
+        let pref_group = adw::PreferencesGroup::builder()
+            .title(&group.name)
             .build();
 
-        let hdr = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
-            .build();
-        let name_lbl = gtk::Label::builder()
-            .label(&group.name)
-            .halign(gtk::Align::Start)
-            .css_classes(["heading"])
-            .build();
-        hdr.append(&name_lbl);
         if !group.description.is_empty() {
             let clean_desc = group
                 .description
                 .strip_prefix("Models within this group:")
                 .unwrap_or(&group.description)
                 .trim();
-            let desc_lbl = gtk::Label::builder()
-                .label(clean_desc)
-                .halign(gtk::Align::Start)
-                .xalign(0.0)
-                .wrap(true)
-                .css_classes(["dim-label", "caption"])
-                .build();
-            hdr.append(&desc_lbl);
+            if !clean_desc.is_empty() {
+                pref_group.set_description(Some(clean_desc));
+            }
         }
-        card.append(&hdr);
-
-        let buckets_grid = gtk::Grid::builder()
-            .column_homogeneous(true)
-            .column_spacing(14)
-            .row_spacing(10)
-            .build();
 
         // Display 5h first, then weekly
         let mut ordered: Vec<&QuotaBucket> = group.buckets.iter().collect();
         ordered.sort_by_key(|b| if b.is_five_hour() { 0 } else { 1 });
 
-        for (idx, bucket) in ordered.into_iter().enumerate() {
-            let bucket_widget = make_quota_bucket_widget(bucket);
-            buckets_grid.attach(&bucket_widget, idx as i32, 0, 1, 1);
+        for bucket in ordered {
+            pref_group.add(&make_quota_bucket_row(bucket));
         }
 
-        card.append(&buckets_grid);
-        quotas_box.append(&card);
+        quotas_box.append(&pref_group);
     }
 }
 
-fn make_quota_bucket_widget(bucket: &QuotaBucket) -> gtk::Box {
-    let row = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(12)
-        .valign(gtk::Align::Center)
-        .css_classes(["quota-bucket-box"])
-        .build();
-
+fn make_quota_bucket_row(bucket: &QuotaBucket) -> gtk::ListBoxRow {
     let frac = bucket.remaining_fraction.clamp(0.0, 1.0);
-    let ring = gtk::DrawingArea::builder()
-        .content_width(72)
-        .content_height(72)
-        .valign(gtk::Align::Center)
+
+    let box_inner = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(7)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(14)
+        .margin_end(14)
         .build();
 
-    ring.set_draw_func(move |_area, cr, w, h| {
-        draw_quota_ring(cr, w as f64, h as f64, frac);
-    });
-
-    let text_col = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(3)
-        .hexpand(true)
-        .valign(gtk::Align::Center)
+    // Top line: bucket name + remaining percentage
+    let top = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .valign(gtk::Align::BaselineCenter)
         .build();
 
     let heading = if bucket.is_five_hour() {
@@ -145,17 +131,32 @@ fn make_quota_bucket_widget(bucket: &QuotaBucket) -> gtk::Box {
     let title_lbl = gtk::Label::builder()
         .label(heading)
         .halign(gtk::Align::Start)
-        .css_classes(["heading"])
+        .hexpand(true)
+        .css_classes(["quota-bucket-title"])
         .build();
 
     let pct_lbl = gtk::Label::builder()
-        .label(format!(
-            "Осталось {:.1}% (использовано {:.1}%)",
-            bucket.remaining_percent(),
-            bucket.used_percent()
-        ))
-        .halign(gtk::Align::Start)
-        .css_classes(["caption"])
+        .label(format!("{:.0}%", bucket.remaining_percent()))
+        .halign(gtk::Align::End)
+        .css_classes(["quota-bucket-pct"])
+        .build();
+    apply_quota_alert_text_class(&pct_lbl, frac);
+
+    top.append(&title_lbl);
+    top.append(&pct_lbl);
+
+    // Middle: clean native linear progress bar
+    let bar = gtk::ProgressBar::builder()
+        .fraction(frac)
+        .hexpand(true)
+        .css_classes(["quota-progress-bar"])
+        .build();
+    apply_quota_bar_class(&bar, frac);
+
+    // Bottom line: reset countdown + used percentage
+    let bottom = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
         .build();
 
     let reset_text = format_reset_hint(bucket);
@@ -163,61 +164,29 @@ fn make_quota_bucket_widget(bucket: &QuotaBucket) -> gtk::Box {
         .label(&reset_text)
         .halign(gtk::Align::Start)
         .xalign(0.0)
-        .wrap(true)
+        .hexpand(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
         .css_classes(["dim-label", "caption"])
         .build();
 
-    text_col.append(&title_lbl);
-    text_col.append(&pct_lbl);
-    text_col.append(&reset_lbl);
+    let used_lbl = gtk::Label::builder()
+        .label(format!("Использовано {:.1}%", bucket.used_percent()))
+        .halign(gtk::Align::End)
+        .css_classes(["dim-label", "caption", "numeric"])
+        .build();
 
-    row.append(&ring);
-    row.append(&text_col);
-    row
-}
+    bottom.append(&reset_lbl);
+    bottom.append(&used_lbl);
 
-fn draw_quota_ring(cr: &cairo::Context, w: f64, h: f64, fraction: f64) {
-    let cx = w / 2.0;
-    let cy = h / 2.0;
-    let radius = (w.min(h) / 2.0) - 6.0;
-    let line_width = 6.5;
+    box_inner.append(&top);
+    box_inner.append(&bar);
+    box_inner.append(&bottom);
 
-    let is_dark = adw::StyleManager::default().is_dark();
-
-    // Subtle track ring
-    cr.set_line_width(line_width);
-    if is_dark {
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.12);
-    } else {
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.09);
-    }
-    cr.arc(cx, cy, radius, 0.0, 2.0 * PI);
-    let _ = cr.stroke();
-
-    // Active progress arc starting at 12 o'clock (-PI / 2)
-    let (r, g, b) = quota_rgb(fraction);
-    cr.set_source_rgba(r, g, b, 0.95);
-    cr.set_line_cap(cairo::LineCap::Round);
-    let start = -PI / 2.0;
-    let end = start + (2.0 * PI * fraction.clamp(0.0, 1.0));
-    cr.arc(cx, cy, radius, start, end);
-    let _ = cr.stroke();
-
-    // Centered bold percentage label
-    let text = format!("{:.0}%", fraction * 100.0);
-    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-    cr.set_font_size(14.5);
-    if is_dark {
-        cr.set_source_rgba(0.95, 0.95, 0.95, 0.95);
-    } else {
-        cr.set_source_rgba(0.12, 0.12, 0.12, 0.92);
-    }
-    if let Ok(ext) = cr.text_extents(&text) {
-        let tx = cx - (ext.width() / 2.0 + ext.x_bearing());
-        let ty = cy - (ext.height() / 2.0 + ext.y_bearing());
-        cr.move_to(tx, ty);
-        let _ = cr.show_text(&text);
-    }
+    gtk::ListBoxRow::builder()
+        .activatable(false)
+        .selectable(false)
+        .child(&box_inner)
+        .build()
 }
 
 fn format_reset_hint(bucket: &QuotaBucket) -> String {

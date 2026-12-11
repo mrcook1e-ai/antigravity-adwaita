@@ -66,11 +66,27 @@ pub(super) fn wire_objects_panel(widgets: &ObjectsPanelWidgets, pane: &PreviewPa
 impl PreviewPane {
     /// Syncs the Objects list for the active chat session and updates any already-open clean tabs.
     pub fn set_session_items(&self, session_items: &[PreviewItem]) {
-        *self.items.borrow_mut() = session_items.to_vec();
-        self.rebuild_objects_list();
+        let list_changed = {
+            let mut items = self.items.borrow_mut();
+            let same_meta = items.len() == session_items.len()
+                && items.iter().zip(session_items.iter()).all(|(a, b)| {
+                    a.id == b.id
+                        && a.title == b.title
+                        && a.subtitle == b.subtitle
+                        && a.badge == b.badge
+                        && a.icon_name == b.icon_name
+                });
+            *items = session_items.to_vec();
+            !same_meta
+        };
+        if list_changed {
+            self.rebuild_objects_list();
+        }
 
-        for item in session_items {
-            self.sync_open_tab_item(item);
+        if !self.tab_pages.borrow().is_empty() {
+            for item in session_items {
+                self.sync_open_tab_item(item);
+            }
         }
     }
 
@@ -107,6 +123,7 @@ impl PreviewPane {
             let title_lbl = gtk::Label::builder()
                 .label(&item.title)
                 .halign(gtk::Align::Start)
+                .width_chars(0)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .css_classes(["heading", "caption"])
                 .build();
@@ -116,6 +133,7 @@ impl PreviewPane {
                 let sub_lbl = gtk::Label::builder()
                     .label(sub)
                     .halign(gtk::Align::Start)
+                    .width_chars(0)
                     .ellipsize(gtk::pango::EllipsizeMode::Middle)
                     .css_classes(["dim-label", "caption"])
                     .build();
@@ -129,6 +147,8 @@ impl PreviewPane {
                 let badge_lbl = gtk::Label::builder()
                     .label(badge)
                     .valign(gtk::Align::Center)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .max_width_chars(14)
                     .css_classes(["dim-label", "caption", "monospace"])
                     .build();
                 row_box.append(&badge_lbl);

@@ -12,9 +12,15 @@ use crate::state::{
     build_inbox_entries, composer_draft_key, folder_display_name, format_tokens,
     normalize_dir_path,
 };
+use crate::ui::sidebar::SidebarAccountData;
 use crate::ui::stats_window::StatsDashboardData;
 
 use super::MainWindow;
+
+/// Maximum number of inactive, idle `ChatView` widget trees retained in RAM simultaneously.
+/// Older idle sessions are evicted from the `gtk::Stack` (freeing SourceViews, textures, and
+/// buffers) and transparently reloaded via `session/load` if revisited.
+const MAX_IDLE_CHAT_VIEWS: usize = 6;
 
 impl MainWindow {
     pub(super) fn toggle_pin_session(&self, sid: &str) {
@@ -141,6 +147,7 @@ impl MainWindow {
             let was_busy = removed.as_ref().is_some_and(|item| item.status.is_busy());
             let was_loaded = removed.as_ref().is_some_and(|item| item.is_loaded);
             let view = st.chat_views.remove(sid);
+            st.chat_view_lru.retain(|id| id != sid);
             let was_active = st.active_session_id.as_deref() == Some(sid);
             if was_active {
                 st.active_session_id = None;
@@ -209,7 +216,7 @@ impl MainWindow {
         }
         self.switch_composer_draft(composer_draft_key(Some(session_id), Path::new("")));
 
-        let (item_opt, need_load, needs_view) = {
+        let (item_opt, need_load, stale_view_to_remove, needs_view) = {
             let mut st = self.state.borrow_mut();
             st.active_session_id = Some(session_id.to_string());
             st.pending_restore_session_id = None;
@@ -235,9 +242,22 @@ impl MainWindow {
             } else {
                 None
             };
+            // If a previous load failed (stale ChatView exists while `need_load` is true),
+            // discard the stale view so retrying starts clean instead of duplicating messages.
+            let stale_view = if need_load {
+                st.chat_views.remove(session_id)
+            } else {
+                None
+            };
             let needs_view = !st.chat_views.contains_key(session_id);
-            (item, need_load, needs_view)
+            st.chat_view_lru.retain(|id| id != session_id);
+            st.chat_view_lru.push_back(session_id.to_string());
+            (item, need_load, stale_view, needs_view)
         };
+
+        if let Some(stale) = stale_view_to_remove {
+            self.stack.remove(stale.widget());
+        }
 
         let Some(item) = item_opt else {
             return;
@@ -254,6 +274,7 @@ impl MainWindow {
                 .borrow_mut()
                 .chat_views
                 .insert(item.session_id.clone(), chat_view);
+            self.evict_excess_idle_chat_views();
         }
 
         if need_load {
@@ -262,10 +283,12 @@ impl MainWindow {
         }
 
         // Sync active workspace indicator if this session belongs to a saved project
-        let (git_info, workspace_save_err) = {
+        let (git_info, workspace_changed, workspace_save_err) = {
             let mut st = self.state.borrow_mut();
+            let mut workspace_changed = false;
             let mut workspace_save_err = None;
             if st.workspaces.contains(&item.cwd) && st.cwd != item.cwd {
+                workspace_changed = true;
                 st.cwd = item.cwd.clone();
                 st.workspaces.active_workspace = Some(item.cwd.clone());
                 if let Err(err) = st.workspaces.save() {
@@ -288,13 +311,20 @@ impl MainWindow {
                 self.preview_pane.set_workspace(&item.cwd, &additional_dirs);
                 self.preview_pane.set_workspace_files(&cached_files);
             }
-            (st.git_info_by_cwd.get(&st.cwd).cloned(), workspace_save_err)
+            (
+                st.git_info_by_cwd.get(&st.cwd).cloned(),
+                workspace_changed,
+                workspace_save_err,
+            )
         };
         if let Some(err) = workspace_save_err {
             self.show_toast(&format!("Не удалось сохранить список проектов: {err}"));
         }
-        self.sync_projects_ui();
-        self.sync_composer_context_lists();
+        if workspace_changed {
+            self.sync_projects_ui();
+            let w_ctx = self.clone();
+            glib::idle_add_local_once(move || w_ctx.sync_composer_context_lists());
+        }
 
         self.sidebar.select_session(Some(&item.session_id));
         self.sidebar.update_session(&item);
@@ -314,6 +344,52 @@ impl MainWindow {
         glib::idle_add_local_once(move || composer_for_focus.focus_input());
         if self.split_view.is_collapsed() {
             self.split_view.set_show_sidebar(false);
+        }
+    }
+
+    fn evict_excess_idle_chat_views(&self) {
+        let evicted = {
+            let mut st = self.state.borrow_mut();
+            let active = st.active_session_id.clone();
+            let mut evict_ids = Vec::new();
+            let mut idle_views: Vec<String> = Vec::new();
+
+            for sid in &st.chat_view_lru {
+                if active.as_deref() == Some(sid.as_str()) {
+                    continue;
+                }
+                if !st.chat_views.contains_key(sid) {
+                    continue;
+                }
+                let can_evict = st.sessions.get(sid).is_some_and(|item| {
+                    !item.is_loading
+                        && !item.status.is_busy()
+                        && !matches!(item.status, SessionStatus::AwaitingPermission)
+                });
+                if can_evict {
+                    idle_views.push(sid.clone());
+                }
+            }
+
+            if idle_views.len() > MAX_IDLE_CHAT_VIEWS {
+                let to_drop = idle_views.len() - MAX_IDLE_CHAT_VIEWS;
+                for sid in idle_views.into_iter().take(to_drop) {
+                    if let Some(view) = st.chat_views.remove(&sid) {
+                        if let Some(item) = st.sessions.get_mut(&sid) {
+                            item.is_loaded = false;
+                        }
+                        evict_ids.push((sid, view));
+                    }
+                }
+                for (sid, _) in &evict_ids {
+                    st.chat_view_lru.retain(|id| id != sid);
+                }
+            }
+            evict_ids
+        };
+
+        for (_, view) in evicted {
+            self.stack.remove(view.widget());
         }
     }
 
@@ -426,7 +502,13 @@ impl MainWindow {
                 .as_ref()
                 .and_then(|sid| st.sessions.get(sid))
             {
-                (item.modes.clone(), item.config_options.clone())
+                let modes = item.modes.clone().or_else(|| st.default_modes.clone());
+                let config_options = if !item.config_options.is_empty() {
+                    item.config_options.clone()
+                } else {
+                    st.default_config_options.clone()
+                };
+                (modes, config_options)
             } else {
                 (st.default_modes.clone(), st.default_config_options.clone())
             }
@@ -621,7 +703,6 @@ impl MainWindow {
 
             let data = StatsDashboardData {
                 account: st.account.clone(),
-                connected: st.connected,
                 auth_required: st.auth_required,
                 auth_methods: st.auth_methods.clone(),
                 connection_summary: st.connection_summary.clone(),
@@ -636,6 +717,13 @@ impl MainWindow {
             (data, cache_line, account_line)
         };
 
+        self.sidebar.set_account_data(SidebarAccountData {
+            account: dashboard.account.clone(),
+            auth_required: dashboard.auth_required,
+            auth_methods: dashboard.auth_methods.clone(),
+            connection_summary: dashboard.connection_summary.clone(),
+            quota: dashboard.quota.clone(),
+        });
         self.stats_window.update(dashboard.clone());
 
         if let Some(tray) = self.tray.borrow().as_ref() {

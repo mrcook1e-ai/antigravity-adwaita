@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -12,9 +12,13 @@ use crate::ui::markdown::{MarkdownCallbacks, MarkdownView};
 
 const THOUGHT_TICK_INTERVAL_MS: u64 = 200;
 const SUMMARY_MAX_CHARS: usize = 96;
+const SUMMARY_TAIL_SCAN_BYTES: usize = 4096;
 
-/// Sleek collapsible thinking capsule with lightbulb icon (`emoji-objects-symbolic`),
-/// live timer, and native GTK4 Markdown body (`MarkdownView`, zero WebView).
+/// Sleek collapsible thinking capsule with lightbulb icon (`agy-bulb-symbolic`),
+/// live timer, and lazily materialized native GTK4 Markdown body (`MarkdownView`, zero WebView).
+///
+/// While collapsed (the default state for all replayed and completed thoughts), Markdown widgets
+/// are NOT constructed at all; they are built on-demand the first time the user expands the block.
 pub(super) struct ThoughtBlockWidget {
     pub(super) container: gtk::Box,
     header_label: gtk::Label,
@@ -22,10 +26,10 @@ pub(super) struct ThoughtBlockWidget {
     thought_icon: gtk::Image,
     disclosure_icon: gtk::Image,
     revealer: gtk::Revealer,
-    md_view: MarkdownView,
+    md_view: Rc<RefCell<Option<MarkdownView>>>,
+    full_text: Rc<RefCell<String>>,
     started_at: Instant,
     finished: Rc<Cell<bool>>,
-    full_text: String,
 }
 
 impl ThoughtBlockWidget {
@@ -35,7 +39,7 @@ impl ThoughtBlockWidget {
 
         let container = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
+            .spacing(0)
             .build();
 
         let header_row = gtk::Box::builder()
@@ -55,9 +59,10 @@ impl ThoughtBlockWidget {
             .label(if replayed {
                 "Размышления"
             } else {
-                "Размышляет… 0.0с"
+                "Размышляет…"
             })
             .halign(gtk::Align::Start)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["caption"])
             .build();
         let disclosure_icon = gtk::Image::from_icon_name("agy-chevron-right-symbolic");
@@ -75,33 +80,59 @@ impl ThoughtBlockWidget {
             .css_classes(["flat", "quiet-disclosure-btn", "thought-capsule"])
             .build();
 
-        let md_view = MarkdownView::new(callbacks);
-        md_view.widget().add_css_class("thought-body");
+        let md_host = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .margin_top(4)
+            .css_classes(["thought-body"])
+            .build();
 
         let revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideDown)
             .transition_duration(140)
             .reveal_child(false)
-            .child(md_view.widget())
+            .child(&md_host)
             .build();
 
-        let rev_clone = revealer.clone();
-        let icon_clone = disclosure_icon.clone();
-        toggle_btn.connect_clicked(move |_| {
-            let next = !rev_clone.reveals_child();
-            rev_clone.set_reveal_child(next);
-            icon_clone.set_icon_name(Some(if next {
-                "agy-chevron-down-symbolic"
-            } else {
-                "agy-chevron-right-symbolic"
-            }));
-        });
+        let md_view: Rc<RefCell<Option<MarkdownView>>> = Rc::new(RefCell::new(None));
+        let full_text: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+        let started_at = Instant::now();
+        let finished = Rc::new(Cell::new(replayed));
+
+        {
+            let rev_clone = revealer.clone();
+            let icon_clone = disclosure_icon.clone();
+            let host_clone = md_host.clone();
+            let md_slot = Rc::clone(&md_view);
+            let text_ref = Rc::clone(&full_text);
+            let fin_ref = Rc::clone(&finished);
+            let cb = callbacks;
+            toggle_btn.connect_clicked(move |_| {
+                let next = !rev_clone.reveals_child();
+                if next && md_slot.borrow().is_none() {
+                    let mut view = MarkdownView::new(cb.clone());
+                    let raw = text_ref.borrow();
+                    if !raw.is_empty() {
+                        view.push_chunk(&raw);
+                        if fin_ref.get() {
+                            view.finish();
+                        } else {
+                            view.flush();
+                        }
+                    }
+                    host_clone.append(view.widget());
+                    *md_slot.borrow_mut() = Some(view);
+                }
+                rev_clone.set_reveal_child(next);
+                icon_clone.set_icon_name(Some(if next {
+                    "agy-chevron-down-symbolic"
+                } else {
+                    "agy-chevron-right-symbolic"
+                }));
+            });
+        }
 
         container.append(&toggle_btn);
         container.append(&revealer);
-
-        let started_at = Instant::now();
-        let finished = Rc::new(Cell::new(replayed));
 
         if !replayed {
             let finished_ref = Rc::clone(&finished);
@@ -114,7 +145,9 @@ impl ThoughtBlockWidget {
                     return glib::ControlFlow::Break;
                 };
                 let secs = started_at.elapsed().as_secs_f32();
-                lbl.set_label(&format!("Размышляет… {secs:.1}с"));
+                if secs >= 0.1 {
+                    lbl.set_label(&format!("Размышляет… {secs:.1}с"));
+                }
                 glib::ControlFlow::Continue
             });
         }
@@ -127,30 +160,40 @@ impl ThoughtBlockWidget {
             disclosure_icon,
             revealer,
             md_view,
+            full_text,
             started_at,
             finished,
-            full_text: String::new(),
         }
     }
 
     pub(super) fn push_chunk(&mut self, chunk: &str) {
-        self.full_text.push_str(chunk);
-        self.md_view.push_chunk(chunk);
+        self.full_text.borrow_mut().push_str(chunk);
+        if let Some(view) = self.md_view.borrow_mut().as_mut() {
+            view.push_chunk(chunk);
+        }
     }
 
     pub(super) fn step_smooth(&mut self) -> bool {
-        self.md_view.step_smooth()
+        if let Some(view) = self.md_view.borrow_mut().as_mut() {
+            view.step_smooth()
+        } else {
+            false
+        }
     }
 
     pub(super) fn flush(&mut self) {
-        self.md_view.flush();
+        if let Some(view) = self.md_view.borrow_mut().as_mut() {
+            view.flush();
+        }
     }
 
     pub(super) fn finish(&mut self) {
         if self.finished.get() {
             return;
         }
-        self.md_view.finish();
+        if let Some(view) = self.md_view.borrow_mut().as_mut() {
+            view.finish();
+        }
         self.finished.set(true);
         self.spinner.set_visible(false);
         self.thought_icon.set_visible(true);
@@ -158,16 +201,25 @@ impl ThoughtBlockWidget {
         self.disclosure_icon.set_icon_name(Some("agy-chevron-right-symbolic"));
         self.revealer.set_reveal_child(false);
         let secs = self.started_at.elapsed().as_secs_f32();
-        self.header_label.set_label(&format!("Думал {secs:.1}с"));
+        if secs >= 0.1 {
+            self.header_label.set_label(&format!("Думал {secs:.1}с"));
+        } else {
+            self.header_label.set_label("Размышления");
+        }
     }
 
     /// Returns the last non-empty meaningful line or heading from the thought stream,
     /// useful for live status indicators such as `TaskActivityCard`.
     pub(super) fn latest_summary_line(&self) -> Option<String> {
-        let src = if self.full_text.is_empty() {
-            self.md_view.raw_markdown()
+        let text = self.full_text.borrow();
+        let src = if text.len() > SUMMARY_TAIL_SCAN_BYTES {
+            let mut start = text.len() - SUMMARY_TAIL_SCAN_BYTES;
+            while start < text.len() && !text.is_char_boundary(start) {
+                start += 1;
+            }
+            &text[start..]
         } else {
-            &self.full_text
+            text.as_str()
         };
         extract_latest_summary_line(src)
     }

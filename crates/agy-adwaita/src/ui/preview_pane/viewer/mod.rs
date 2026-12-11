@@ -157,8 +157,8 @@ impl PreviewPane {
 
     /// Refreshes an already-open clean tab if background session objects updated its content.
     pub(super) fn sync_open_tab_item(&self, item: &PreviewItem) {
-        self.artifact_versions.borrow_mut().record(item);
         if self.tab_state.borrow_mut().sync_existing_item(item).is_some() {
+            self.artifact_versions.borrow_mut().record(item);
             let slot = self.tab_pages.borrow().get(&item.id).cloned();
             if let Some(slot) = slot {
                 let (editor, search) =
@@ -367,11 +367,16 @@ impl PreviewPane {
             && item.subtitle.is_some()
             && !matches!(
                 item.kind,
-                PreviewObjectKind::File { .. } | PreviewObjectKind::WebPreview { .. }
+                PreviewObjectKind::File { .. }
+                    | PreviewObjectKind::WebPreview { .. }
+                    | PreviewObjectKind::SubagentTranscript { .. }
             )
         {
             let badge_lbl = gtk::Label::builder()
                 .label(badge)
+                .tooltip_text(badge)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .max_width_chars(16)
                 .valign(gtk::Align::Center)
                 .css_classes(["caption", "dim-label", "monospace"])
                 .build();

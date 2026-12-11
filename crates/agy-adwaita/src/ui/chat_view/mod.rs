@@ -2,6 +2,7 @@ mod clarification_card;
 mod media_card;
 mod permission_card;
 mod recap;
+mod replay;
 mod subagent_dock;
 mod subagent_parser;
 mod swarm_card;
@@ -14,9 +15,9 @@ mod updates;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use agy_acp::{StopReason, TokenUsage};
+use agy_acp::{SessionUpdate, StopReason, TokenUsage};
 use gtk4 as gtk;
 use gtk::gdk;
 use gtk::glib;
@@ -29,6 +30,10 @@ use crate::state::{
 };
 use crate::ui::markdown::{MarkdownCallbacks, MarkdownView};
 
+use self::replay::{
+    REPLAY_INITIAL_VISIBLE_TURNS, REPLAY_LOAD_OLDER_BATCH, partition_replay_turns,
+    split_replay_into_turns,
+};
 use self::subagent_dock::SubagentCornerDock;
 use self::subagent_parser::SubagentToolRole;
 use self::swarm_card::InlineSwarmCard;
@@ -43,6 +48,7 @@ pub use self::subagent_parser::{
 };
 
 const SMOOTH_STREAM_FRAME_MS: u64 = 16;
+const MAX_CACHED_PREVIEW_ITEMS: usize = 160;
 
 enum ToolHandle {
     TaskActivity {
@@ -58,6 +64,13 @@ struct UserReplayBlock {
     text: Rc<RefCell<String>>,
 }
 
+struct LoadingSkeleton {
+    root: gtk::Box,
+    status_label: gtk::Label,
+    turns_seen: usize,
+    last_label_update: Option<Instant>,
+}
+
 struct ChatState {
     active_user_replay: Option<UserReplayBlock>,
     active_thought: Option<ThoughtBlockWidget>,
@@ -70,9 +83,16 @@ struct ChatState {
     tool_handles: HashMap<String, ToolHandle>,
     subagents: Vec<SubagentItem>,
     swarm_title: Option<String>,
+    latest_todos: Vec<TodoItem>,
     preview_items: Vec<PreviewItem>,
-    loading_row: Option<gtk::Box>,
+    loading_skeleton: Option<LoadingSkeleton>,
     replaying: bool,
+    suppress_callbacks: bool,
+    dirty_objects: bool,
+    dirty_todos: bool,
+    dirty_subagents: bool,
+    pending_replay: Vec<SessionUpdate>,
+    archived_older_turns: Vec<Vec<SessionUpdate>>,
     pacer_running: bool,
     pending_finish: Option<(StopReason, Option<TokenUsage>)>,
 }
@@ -90,11 +110,15 @@ pub struct ChatView {
     clamp: adw::Clamp,
     scrolled: gtk::ScrolledWindow,
     messages_box: gtk::Box,
+    earlier_container: gtk::Box,
+    load_older_btn: gtk::Button,
+    load_older_label: gtk::Label,
     scroll_down_btn: gtk::Button,
     subagent_dock: SubagentCornerDock,
     timeline: TimelineRail,
     sticky_to_bottom: Rc<Cell<bool>>,
     programmatic_scroll: Rc<Cell<bool>>,
+    loading_older: Rc<Cell<bool>>,
     smooth_streaming: Rc<Cell<bool>>,
     show_thinking: Rc<Cell<bool>>,
     md_callbacks: MarkdownCallbacks,
@@ -130,18 +154,45 @@ impl ChatView {
             .margin_end(26)
             .build();
 
+        let earlier_container = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .visible(false)
+            .build();
+        let load_older_label = gtk::Label::builder()
+            .label("Показать более ранние сообщения")
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .max_width_chars(44)
+            .build();
+        let load_older_btn = gtk::Button::builder()
+            .child(&load_older_label)
+            .halign(gtk::Align::Center)
+            .focus_on_click(false)
+            .visible(false)
+            .css_classes(["pill", "caption"])
+            .build();
+        earlier_container.append(&load_older_btn);
+        messages_box.append(&earlier_container);
+
         let clamp = adw::Clamp::builder()
             .maximum_size(max_width)
             .tightening_threshold(580)
             .child(&messages_box)
             .build();
 
+        let viewport = gtk::Viewport::builder()
+            .hscroll_policy(gtk::ScrollablePolicy::Minimum)
+            .vscroll_policy(gtk::ScrollablePolicy::Minimum)
+            .child(&clamp)
+            .build();
+
         let scrolled = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .propagate_natural_width(false)
             .vexpand(true)
             .hexpand(true)
-            .child(&clamp)
+            .child(&viewport)
             .build();
 
         // Soft top & bottom fade scrims so scrolling messages dissolve smoothly instead of hard-clipping
@@ -199,11 +250,15 @@ impl ChatView {
             clamp,
             scrolled,
             messages_box,
+            earlier_container,
+            load_older_btn: load_older_btn.clone(),
+            load_older_label,
             scroll_down_btn,
             subagent_dock,
             timeline,
             sticky_to_bottom,
             programmatic_scroll,
+            loading_older: Rc::new(Cell::new(false)),
             smooth_streaming: Rc::new(Cell::new(smooth_streaming)),
             show_thinking: Rc::new(Cell::new(show_thinking)),
             md_callbacks,
@@ -225,13 +280,26 @@ impl ChatView {
                 tool_handles: HashMap::new(),
                 subagents: Vec::new(),
                 swarm_title: None,
+                latest_todos: Vec::new(),
                 preview_items: Vec::new(),
-                loading_row: None,
+                loading_skeleton: None,
                 replaying: false,
+                suppress_callbacks: false,
+                dirty_objects: false,
+                dirty_todos: false,
+                dirty_subagents: false,
+                pending_replay: Vec::new(),
+                archived_older_turns: Vec::new(),
                 pacer_running: false,
                 pending_finish: None,
             })),
         };
+        {
+            let this = view.clone();
+            load_older_btn.connect_clicked(move |_| {
+                this.load_next_archived_batch();
+            });
+        }
         view.wire_scroll();
         view
     }
@@ -249,15 +317,26 @@ impl ChatView {
     }
 
     pub fn register_preview_item(&self, item: PreviewItem) {
-        {
+        let should_emit = {
             let mut st = self.state.borrow_mut();
             if let Some(existing) = st.preview_items.iter_mut().find(|it| it.id == item.id) {
                 *existing = item;
             } else {
                 st.preview_items.insert(0, item);
+                if st.preview_items.len() > MAX_CACHED_PREVIEW_ITEMS {
+                    st.preview_items.truncate(MAX_CACHED_PREVIEW_ITEMS);
+                }
             }
+            if st.suppress_callbacks {
+                st.dirty_objects = true;
+                false
+            } else {
+                true
+            }
+        };
+        if should_emit {
+            (self.on_objects_changed)();
         }
-        (self.on_objects_changed)();
     }
 
     pub fn apply_ui_prefs(&self, max_width: i32, smooth_streaming: bool, show_thinking: bool) {
@@ -274,52 +353,245 @@ impl ChatView {
         }
     }
 
+    /// Aborts an active history replay (e.g. on `SessionLoadError`), discarding buffered
+    /// partial updates and removing the loading skeleton cleanly.
+    pub fn abort_replay(&self) {
+        let loading_root = {
+            let mut st = self.state.borrow_mut();
+            st.replaying = false;
+            st.suppress_callbacks = false;
+            st.pending_replay.clear();
+            st.archived_older_turns.clear();
+            st.loading_skeleton.take().map(|s| s.root)
+        };
+        if let Some(row) = loading_root {
+            self.messages_box.remove(&row);
+        }
+    }
+
     /// Enables or disables non-animated history replay mode (used while `session/load` streams past messages).
     pub fn set_replaying(&self, replaying: bool) {
         if replaying {
             let mut st = self.state.borrow_mut();
             st.replaying = true;
-            if st.loading_row.is_none() {
-                let row = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Horizontal)
-                    .spacing(8)
-                    .halign(gtk::Align::Center)
-                    .margin_top(16)
-                    .build();
-                row.append(&adw::Spinner::new());
-                row.append(
-                    &gtk::Label::builder()
-                        .label("Загрузка истории чата…")
-                        .css_classes(["dim-label", "caption"])
-                        .build(),
-                );
-                self.messages_box.append(&row);
-                st.loading_row = Some(row);
+            if st.loading_skeleton.is_none() {
+                let skeleton = build_chat_loading_skeleton();
+                self.messages_box.append(&skeleton.root);
+                st.loading_skeleton = Some(skeleton);
             }
         } else {
-            let was_replaying = self.state.borrow().replaying;
-            self.finalize_active_turn_blocks();
-            let (loading_row, tail_md) = {
+            let (was_replaying, loading_root, buffered) = {
                 let mut st = self.state.borrow_mut();
+                let was = st.replaying;
                 st.replaying = false;
-                st.active_user_replay = None;
                 (
-                    st.loading_row.take(),
-                    std::mem::take(&mut st.last_turn_markdown),
+                    was,
+                    st.loading_skeleton.take().map(|s| s.root),
+                    std::mem::take(&mut st.pending_replay),
                 )
             };
-            if let Some(row) = loading_row {
+            if let Some(row) = loading_root {
                 self.messages_box.remove(&row);
             }
-            if was_replaying {
-                self.append_turn_recap_if_applicable();
-                if !tail_md.is_empty() {
-                    self.append_turn_meta_row(tail_md, None);
+
+            if was_replaying && !buffered.is_empty() {
+                let turns = split_replay_into_turns(buffered);
+                let (archived, visible) =
+                    partition_replay_turns(turns, REPLAY_INITIAL_VISIBLE_TURNS);
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.archived_older_turns = archived;
+                    st.suppress_callbacks = true;
+                }
+                self.refresh_load_older_banner();
+
+                for turn in visible {
+                    for upd in turn {
+                        self.apply_session_update_into(&self.messages_box, upd, true, None);
+                    }
                 }
             }
+
+            self.finalize_active_turn_blocks();
+
+            let (tail_md, dirty_objects, dirty_todos, dirty_subagents, todos, subagents, swarm_title, swarm_card) = {
+                let mut st = self.state.borrow_mut();
+                st.suppress_callbacks = false;
+                st.active_user_replay = None;
+                if was_replaying {
+                    for sa in &mut st.subagents {
+                        if sa.status.is_active() {
+                            sa.status = crate::state::SubagentStatus::Completed;
+                        }
+                    }
+                }
+                (
+                    std::mem::take(&mut st.last_turn_markdown),
+                    std::mem::take(&mut st.dirty_objects),
+                    std::mem::take(&mut st.dirty_todos),
+                    std::mem::take(&mut st.dirty_subagents),
+                    st.latest_todos.clone(),
+                    st.subagents.clone(),
+                    st.swarm_title.clone(),
+                    st.active_swarm_card.clone(),
+                )
+            };
+
+            if was_replaying {
+                self.append_turn_recap_if_applicable(&self.messages_box);
+                if !tail_md.is_empty() {
+                    self.append_turn_meta_row(&self.messages_box, tail_md, None);
+                }
+            }
+
+            if dirty_subagents {
+                if let Some(sc) = swarm_card {
+                    sc.render(&subagents, swarm_title.as_deref(), true);
+                }
+                self.subagent_dock
+                    .render(&subagents, swarm_title.as_deref(), true);
+                (self.on_subagents_changed)(subagents);
+            }
+            if dirty_todos {
+                (self.on_todos_changed)(todos);
+            }
+            if dirty_objects {
+                (self.on_objects_changed)();
+            }
+
             self.sticky_to_bottom.set(true);
             self.scroll_to_bottom();
         }
+    }
+
+    fn refresh_load_older_banner(&self) {
+        let remaining = self.state.borrow().archived_older_turns.len();
+        if remaining > 0 {
+            let next_batch = remaining.min(REPLAY_LOAD_OLDER_BATCH);
+            self.load_older_label.set_label(&format!(
+                "Показать более ранние (+{next_batch} из {remaining})"
+            ));
+            self.load_older_btn.set_visible(true);
+            self.earlier_container.set_visible(true);
+        } else {
+            self.load_older_btn.set_visible(false);
+        }
+    }
+
+    fn load_next_archived_batch(&self) {
+        let batch: Vec<Vec<SessionUpdate>> = {
+            let mut st = self.state.borrow_mut();
+            let len = st.archived_older_turns.len();
+            if len == 0 {
+                self.loading_older.set(false);
+                return;
+            }
+            let start = len.saturating_sub(REPLAY_LOAD_OLDER_BATCH);
+            st.archived_older_turns.split_off(start)
+        };
+        self.loading_older.set(true);
+
+        let vadj = self.scrolled.vadjustment();
+        let old_upper = vadj.upper();
+        let old_val = vadj.value();
+
+        // Save any active live-turn state so prepending historical turns cannot disturb it.
+        let saved = {
+            let mut st = self.state.borrow_mut();
+            st.suppress_callbacks = true;
+            (
+                st.active_user_replay.take(),
+                st.active_thought.take(),
+                st.active_assistant.take(),
+                st.active_task_card.take(),
+                std::mem::take(&mut st.turn_task_cards),
+                st.active_swarm_card.take(),
+                std::mem::take(&mut st.last_turn_markdown),
+                std::mem::take(&mut st.latest_todos),
+                std::mem::take(&mut st.subagents),
+                st.swarm_title.take(),
+            )
+        };
+
+        let batch_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(10)
+            .build();
+        let mut batch_anchors: Vec<(gtk::Widget, String)> = Vec::new();
+
+        for turn in batch {
+            for upd in turn {
+                self.apply_session_update_into(&batch_box, upd, true, Some(&mut batch_anchors));
+            }
+        }
+        self.finalize_active_turn_blocks();
+        self.append_turn_recap_if_applicable(&batch_box);
+        let (batch_tail_md, batch_swarm) = {
+            let mut st = self.state.borrow_mut();
+            let swarm_flush = st.active_swarm_card.take().map(|sc| {
+                (
+                    sc,
+                    std::mem::take(&mut st.subagents),
+                    st.swarm_title.take(),
+                )
+            });
+            (std::mem::take(&mut st.last_turn_markdown), swarm_flush)
+        };
+        if let Some((sc, mut subs, title)) = batch_swarm {
+            for sa in &mut subs {
+                if sa.status.is_active() {
+                    sa.status = crate::state::SubagentStatus::Completed;
+                }
+            }
+            if !subs.is_empty() {
+                sc.render(&subs, title.as_deref(), true);
+            }
+        }
+        if !batch_tail_md.is_empty() {
+            self.append_turn_meta_row(&batch_box, batch_tail_md, None);
+        }
+
+        // Restore live-turn state and check if any preview objects were added.
+        let dirty_objects = {
+            let mut st = self.state.borrow_mut();
+            st.active_user_replay = saved.0;
+            st.active_thought = saved.1;
+            st.active_assistant = saved.2;
+            st.active_task_card = saved.3;
+            st.turn_task_cards = saved.4;
+            st.active_swarm_card = saved.5;
+            st.last_turn_markdown = saved.6;
+            st.latest_todos = saved.7;
+            st.subagents = saved.8;
+            st.swarm_title = saved.9;
+            st.suppress_callbacks = false;
+            std::mem::take(&mut st.dirty_objects)
+        };
+
+        self.earlier_container
+            .insert_child_after(&batch_box, Some(&self.load_older_btn));
+        self.earlier_container.set_visible(true);
+        self.timeline.prepend_turns(batch_anchors);
+        self.refresh_load_older_banner();
+
+        if dirty_objects {
+            (self.on_objects_changed)();
+        }
+
+        // Keep viewport anchored to the message the user was viewing before prepending.
+        let prog = Rc::clone(&self.programmatic_scroll);
+        let loading_flag = Rc::clone(&self.loading_older);
+        let vadj_restore = vadj.clone();
+        glib::idle_add_local_once(move || {
+            let delta = (vadj_restore.upper() - old_upper).max(0.0);
+            if delta > 0.0 {
+                let max_val = (vadj_restore.upper() - vadj_restore.page_size()).max(0.0);
+                prog.set(true);
+                vadj_restore.set_value((old_val + delta).min(max_val));
+                prog.set(false);
+            }
+            loading_flag.set(false);
+        });
     }
 
     pub fn append_user_message_with_attachments(
@@ -444,6 +716,7 @@ impl ChatView {
                 .halign(gtk::Align::Fill)
                 .xalign(0.0)
                 .hexpand(true)
+                .width_chars(0)
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .selectable(true)
@@ -517,10 +790,14 @@ impl ChatView {
             "tool-status-ok"
         });
 
+        let one_line_cmd = tool_cards::collapse_single_line(command, 96);
         let title = gtk::Label::builder()
-            .label(format!("$ {command}"))
+            .label(format!("$ {one_line_cmd}"))
             .halign(gtk::Align::Start)
             .hexpand(true)
+            .width_chars(0)
+            .single_line_mode(true)
+            .lines(1)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["capsule-title", "monospace"])
             .build();
@@ -574,6 +851,8 @@ impl ChatView {
             .label(truncate_chars(output, 1200))
             .halign(gtk::Align::Fill)
             .xalign(0.0)
+            .hexpand(true)
+            .width_chars(0)
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .selectable(true)
@@ -652,28 +931,63 @@ impl ChatView {
 
     fn wire_scroll(&self) {
         let vadj = self.scrolled.vadjustment();
+        let last_value = Rc::new(Cell::new(0.0f64));
+        let last_upper = Rc::new(Cell::new(0.0f64));
+        let last_page = Rc::new(Cell::new(0.0f64));
+        let scroll_pending = Rc::new(Cell::new(false));
 
         let sticky = Rc::clone(&self.sticky_to_bottom);
         let prog = Rc::clone(&self.programmatic_scroll);
+        let loading_older = Rc::clone(&self.loading_older);
         let btn = self.scroll_down_btn.clone();
         let timeline = self.timeline.clone();
         let msg_box = self.messages_box.clone();
+        let this_scroll = self.clone();
+        let lv = Rc::clone(&last_value);
+        let lu = Rc::clone(&last_upper);
+        let lp = Rc::clone(&last_page);
         vadj.connect_value_changed(move |adj| {
+            let val = adj.value();
+            let prev_val = lv.replace(val);
+            let upper = adj.upper();
+            let page = adj.page_size();
+            let layout_changed =
+                (upper - lu.get()).abs() > 0.5 || (page - lp.get()).abs() > 0.5;
+            lu.set(upper);
+            lp.set(page);
+
             timeline.sync_active_from_scroll(adj, &msg_box);
             if prog.get() {
                 return;
             }
-            let overflow = adj.upper() - adj.page_size();
+            let overflow = upper - page;
             if overflow <= 48.0 {
                 sticky.set(true);
                 btn.set_visible(false);
                 return;
             }
-            let dist = (overflow - adj.value()).max(0.0);
-            if dist > 36.0 {
+            // Seamless scroll-to-top auto-pagination for archived earlier turns.
+            if val <= 120.0
+                && val < prev_val - 1.0
+                && !loading_older.get()
+                && !this_scroll.state.borrow().archived_older_turns.is_empty()
+            {
+                loading_older.set(true);
+                let view_for_batch = this_scroll.clone();
+                glib::idle_add_local_once(move || {
+                    view_for_batch.load_next_archived_batch();
+                });
+            }
+            let dist = (overflow - val).max(0.0);
+            // Ignore transient gap caused by layout/revealer growth while pinned to bottom:
+            // only disengage sticky auto-scroll when the user genuinely scrolled upward.
+            if sticky.get() && layout_changed && val >= prev_val - 2.0 {
+                return;
+            }
+            if dist > 48.0 && val < prev_val - 1.0 {
                 sticky.set(false);
                 btn.set_visible(true);
-            } else if dist <= 16.0 {
+            } else if dist <= 20.0 {
                 sticky.set(true);
                 btn.set_visible(false);
             }
@@ -682,22 +996,28 @@ impl ChatView {
         let sticky = Rc::clone(&self.sticky_to_bottom);
         let prog = Rc::clone(&self.programmatic_scroll);
         let btn = self.scroll_down_btn.clone();
+        let pend = Rc::clone(&scroll_pending);
+        let lv_u = Rc::clone(&last_value);
         vadj.connect_upper_notify(move |adj| {
             let overflow = adj.upper() - adj.page_size();
             if overflow <= 48.0 {
                 btn.set_visible(false);
             }
-            if sticky.get() {
+            if sticky.get() && !pend.replace(true) {
                 let adj_clone = adj.clone();
                 let prog_clone = Rc::clone(&prog);
                 let sticky_clone = Rc::clone(&sticky);
+                let pend_clone = Rc::clone(&pend);
+                let lv_clone = Rc::clone(&lv_u);
                 glib::idle_add_local_once(move || {
+                    pend_clone.set(false);
                     if !sticky_clone.get() {
                         return;
                     }
                     let target = (adj_clone.upper() - adj_clone.page_size()).max(0.0);
                     prog_clone.set(true);
                     adj_clone.set_value(target);
+                    lv_clone.set(target);
                     prog_clone.set(false);
                 });
             }
@@ -720,5 +1040,117 @@ impl ChatView {
             vadj.set_value(target);
             prog.set(false);
         });
+    }
+}
+
+fn build_skeleton_bar(extra_classes: &[&str], margin_end: i32) -> gtk::Box {
+    let mut classes = vec!["chat-skeleton-bar"];
+    classes.extend_from_slice(extra_classes);
+    gtk::Box::builder()
+        .hexpand(true)
+        .margin_end(margin_end)
+        .css_classes(classes)
+        .build()
+}
+
+fn build_chat_loading_skeleton() -> LoadingSkeleton {
+    let root = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(14)
+        .hexpand(true)
+        .css_classes(["chat-skeleton-root"])
+        .build();
+
+    // Compact centered status pill with live replay counter
+    let status_pill = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .margin_bottom(4)
+        .css_classes(["chat-skeleton-status-pill"])
+        .build();
+    let spinner = adw::Spinner::new();
+    let status_label = gtk::Label::builder()
+        .label("Загрузка истории…")
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    status_pill.append(&spinner);
+    status_pill.append(&status_label);
+    root.append(&status_pill);
+
+    // Skeleton Turn 1: user bubble + activity capsule + assistant response + code card
+    let user_card_1 = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .css_classes(["chat-skeleton-card"])
+        .build();
+    user_card_1.append(&build_skeleton_bar(&["chat-skeleton-bar-lg"], 28));
+    user_card_1.append(&build_skeleton_bar(&["chat-skeleton-delay-1"], 96));
+    root.append(&user_card_1);
+
+    let capsule = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .valign(gtk::Align::Center)
+        .css_classes(["chat-skeleton-capsule"])
+        .build();
+    capsule.append(&gtk::Box::builder().css_classes(["chat-skeleton-dot"]).build());
+    capsule.append(&build_skeleton_bar(&["chat-skeleton-delay-1"], 96));
+    root.append(&capsule);
+
+    let reply_1 = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(9)
+        .margin_start(4)
+        .margin_end(4)
+        .build();
+    reply_1.append(&build_skeleton_bar(&[], 0));
+    reply_1.append(&build_skeleton_bar(&["chat-skeleton-delay-1"], 24));
+    reply_1.append(&build_skeleton_bar(&["chat-skeleton-delay-2"], 58));
+    root.append(&reply_1);
+
+    let code_card = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .css_classes(["chat-skeleton-code"])
+        .build();
+    code_card.append(&build_skeleton_bar(&["chat-skeleton-bar-sm"], 110));
+    code_card.append(&build_skeleton_bar(&["chat-skeleton-delay-1"], 34));
+    code_card.append(&build_skeleton_bar(&["chat-skeleton-delay-2"], 72));
+    root.append(&code_card);
+
+    // Skeleton Turn 2 (subtly faded for visual rhythm)
+    let turn_2 = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(6)
+        .css_classes(["chat-skeleton-faded"])
+        .build();
+    let user_card_2 = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(7)
+        .css_classes(["chat-skeleton-card"])
+        .build();
+    user_card_2.append(&build_skeleton_bar(&["chat-skeleton-bar-lg", "chat-skeleton-delay-1"], 64));
+    turn_2.append(&user_card_2);
+
+    let reply_2 = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(9)
+        .margin_start(4)
+        .margin_end(4)
+        .build();
+    reply_2.append(&build_skeleton_bar(&["chat-skeleton-delay-1"], 14));
+    reply_2.append(&build_skeleton_bar(&["chat-skeleton-delay-2"], 88));
+    turn_2.append(&reply_2);
+    root.append(&turn_2);
+
+    LoadingSkeleton {
+        root,
+        status_label,
+        turns_seen: 0,
+        last_label_update: None,
     }
 }

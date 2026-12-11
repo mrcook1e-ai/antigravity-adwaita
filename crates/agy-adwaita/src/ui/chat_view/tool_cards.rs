@@ -22,6 +22,71 @@ use super::media_card::{
 
 const MAX_INLINE_DIFF_LINES: usize = 14;
 const MAX_INLINE_OUTPUT_CHARS: usize = 600;
+pub(super) const MAX_STORED_OUTPUT_BYTES: usize = 256 * 1024;
+pub(super) const MAX_STORED_DIFF_BYTES: usize = 512 * 1024;
+
+pub(super) fn cap_utf8_bytes(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+pub(super) fn count_diff_lines_fast(old_text: &str, new_text: &str) -> (usize, usize) {
+    if old_text.len().saturating_add(new_text.len()) > MAX_STORED_DIFF_BYTES {
+        let old_lines = old_text.lines().count();
+        let new_lines = new_text.lines().count();
+        return if new_lines >= old_lines {
+            (new_lines - old_lines, 0)
+        } else {
+            (0, old_lines - new_lines)
+        };
+    }
+    let diff = TextDiff::from_lines(old_text, new_text);
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for group in diff.grouped_ops(2) {
+        for op in group {
+            for change in diff.iter_changes(&op) {
+                match change.tag() {
+                    ChangeTag::Insert => added += 1,
+                    ChangeTag::Delete => removed += 1,
+                    ChangeTag::Equal => {}
+                }
+            }
+        }
+    }
+    (added, removed)
+}
+
+enum DeferredBodyChunk {
+    Diff {
+        old_text: String,
+        new_text: String,
+        preview: PreviewItem,
+    },
+    Terminal {
+        cmd_label: String,
+        output: String,
+        exit_code: Option<i64>,
+        failed: bool,
+    },
+    ShortText(String),
+    Image {
+        data: String,
+        mime_type: String,
+        uri: Option<String>,
+    },
+    Audio {
+        data: String,
+        mime_type: String,
+    },
+    StatusLine(String),
+}
 
 pub(super) fn is_web_tool(info: &ToolCallInfo) -> bool {
     if matches!(info.kind, Some(ToolKind::Fetch)) {
@@ -74,6 +139,7 @@ pub(super) struct StandaloneToolCard {
     preview_btn: gtk::Button,
     revealer: gtk::Revealer,
     body_box: gtk::Box,
+    pending_body: Rc<RefCell<Option<Vec<DeferredBodyChunk>>>>,
     latest_preview: Rc<RefCell<Option<PreviewItem>>>,
     on_register_object: Rc<dyn Fn(PreviewItem)>,
     on_open_preview: Option<Rc<dyn Fn(PreviewItem)>>,
@@ -84,6 +150,7 @@ impl StandaloneToolCard {
     pub(super) fn new(
         info: &ToolCallInfo,
         replaying: bool,
+        register_preview: bool,
         session_cwd: Option<&Path>,
         on_register_object: Rc<dyn Fn(PreviewItem)>,
         on_open_preview: Option<Rc<dyn Fn(PreviewItem)>>,
@@ -119,28 +186,45 @@ impl StandaloneToolCard {
 
         let raw_command = extract_command_text(info.kind.as_ref(), info.raw_input.as_ref());
         let nice_title = format_capsule_title(info);
+        let sub_opt = tool_subtitle(info.kind.as_ref(), info.raw_input.as_ref(), &info.locations);
+
+        // Avoid showing the exact same shell command twice (truncated in title + full in subtitle).
+        let title_prefix = nice_title.trim_end_matches('…');
+        let subtitle_duplicates_title = sub_opt.as_deref().is_some_and(|sub| {
+            sub == nice_title || (!title_prefix.is_empty() && sub.starts_with(title_prefix))
+        });
+
+        let (display_title, display_subtitle) = if subtitle_duplicates_title {
+            (sub_opt.unwrap_or(nice_title), None)
+        } else {
+            (nice_title, sub_opt)
+        };
+        let has_subtitle = display_subtitle.is_some();
 
         let title_label = gtk::Label::builder()
-            .label(&nice_title)
+            .label(&display_title)
             .halign(gtk::Align::Start)
+            .hexpand(!has_subtitle)
+            .width_chars(0)
+            .single_line_mode(true)
+            .lines(1)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["capsule-title"])
             .build();
 
         let subtitle_label = gtk::Label::builder()
             .halign(gtk::Align::Start)
-            .hexpand(true)
+            .hexpand(has_subtitle)
+            .width_chars(0)
+            .single_line_mode(true)
+            .lines(1)
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
             .css_classes(["dim-label", "caption"])
-            .visible(false)
+            .visible(has_subtitle)
             .build();
 
-        if let Some(sub) =
-            tool_subtitle(info.kind.as_ref(), info.raw_input.as_ref(), &info.locations)
-            && sub != nice_title
-        {
+        if let Some(sub) = display_subtitle {
             subtitle_label.set_label(&sub);
-            subtitle_label.set_visible(true);
         }
 
         let stat_add = gtk::Label::builder()
@@ -200,14 +284,32 @@ impl StandaloneToolCard {
             .build();
         card.append(&revealer);
 
+        let latest_preview: Rc<RefCell<Option<PreviewItem>>> = Rc::new(RefCell::new(None));
+        let pending_body: Rc<RefCell<Option<Vec<DeferredBodyChunk>>>> =
+            Rc::new(RefCell::new(None));
+
         let rev_clone = revealer.clone();
         let chev_clone = chevron.clone();
         let body_clone = body_box.clone();
+        let pending_clone = Rc::clone(&pending_body);
+        let latest_prev_for_toggle = Rc::clone(&latest_preview);
+        let on_open_for_toggle = on_open_preview.clone();
+        let on_reg_for_toggle = Rc::clone(&on_register_object);
         toggle_btn.connect_clicked(move |_| {
-            if body_clone.first_child().is_none() {
+            let has_pending = pending_clone.borrow().is_some();
+            if body_clone.first_child().is_none() && !has_pending {
                 return;
             }
             let next = !rev_clone.reveals_child();
+            if next && let Some(chunks) = pending_clone.borrow_mut().take() {
+                materialize_body_chunks(
+                    &body_clone,
+                    chunks,
+                    &latest_prev_for_toggle,
+                    &on_open_for_toggle,
+                    &on_reg_for_toggle,
+                );
+            }
             rev_clone.set_reveal_child(next);
             chev_clone.set_icon_name(Some(if next {
                 "agy-chevron-down-symbolic"
@@ -216,7 +318,6 @@ impl StandaloneToolCard {
             }));
         });
 
-        let latest_preview: Rc<RefCell<Option<PreviewItem>>> = Rc::new(RefCell::new(None));
         if let Some(open_cb) = on_open_preview.clone() {
             let item_ref = Rc::clone(&latest_preview);
             preview_btn.connect_clicked(move |_| {
@@ -241,6 +342,7 @@ impl StandaloneToolCard {
             preview_btn,
             revealer,
             body_box,
+            pending_body,
             latest_preview,
             on_register_object,
             on_open_preview,
@@ -266,7 +368,7 @@ impl StandaloneToolCard {
         }
 
         widget.apply_status(info.status.as_ref(), replaying);
-        widget.apply_content(&info.content, info.raw_output.as_ref(), &info.extra);
+        widget.apply_content(&info.content, info.raw_output.as_ref(), &info.extra, register_preview);
         (card, widget)
     }
 
@@ -278,12 +380,12 @@ impl StandaloneToolCard {
             self.apply_status(Some(status), replaying);
         }
         if let Some(content) = &update.content {
-            self.apply_content(content, update.raw_output.as_ref(), &update.extra);
+            self.apply_content(content, update.raw_output.as_ref(), &update.extra, true);
         } else if update.raw_output.is_some() || !update.extra.is_empty() {
             let (maybe_out, exit_code) =
                 extract_terminal_output("", update.raw_output.as_ref(), &update.extra);
             if let Some(out) = maybe_out {
-                self.apply_terminal_fallback_output(&out, exit_code);
+                self.apply_terminal_fallback_output(&out, exit_code, true);
             }
         }
     }
@@ -333,11 +435,17 @@ impl StandaloneToolCard {
         }
     }
 
-    fn apply_terminal_fallback_output(&self, output: &str, exit_code: Option<i64>) {
+    fn apply_terminal_fallback_output(
+        &self,
+        output: &str,
+        exit_code: Option<i64>,
+        register_preview: bool,
+    ) {
         let trimmed = output.trim();
         if trimmed.is_empty() {
             return;
         }
+        let capped = cap_utf8_bytes(trimmed, MAX_STORED_OUTPUT_BYTES);
         while let Some(c) = self.body_box.first_child() {
             self.body_box.remove(&c);
         }
@@ -346,32 +454,46 @@ impl StandaloneToolCard {
             .clone()
             .unwrap_or_else(|| self.title_label.label().to_string());
         let failed = self.is_failed.get() || exit_code.is_some_and(|c| c != 0);
-        let lines = trimmed.lines().count();
+        let lines = capped.lines().count();
         let preview_item = PreviewItem {
             id: format!("out:{}", self.tool_call_id),
-            title: truncate_chars(&cmd, 46),
+            title: collapse_single_line(&cmd, 46),
             subtitle: Some(format!("{lines} строк вывода")),
             icon_name: "agy-terminal-symbolic",
             badge: Some(format!("{lines}L")),
             kind: PreviewObjectKind::CommandOutput {
                 command: cmd.clone(),
-                output: trimmed.to_string(),
+                output: capped.clone(),
                 failed,
             },
         };
-        let on_full = self.on_open_preview.clone().map(|cb| {
-            let item = preview_item.clone();
-            let f: Rc<dyn Fn()> = Rc::new(move || cb(item.clone()));
-            f
-        });
-        let term_box =
-            build_scrollable_terminal_output(&truncate_chars(&cmd, 56), trimmed, exit_code, failed, None, on_full);
-        self.body_box.append(&term_box);
+
+        let chunks = vec![DeferredBodyChunk::Terminal {
+            cmd_label: truncate_chars(&cmd, 56),
+            output: capped,
+            exit_code,
+            failed,
+        }];
 
         *self.latest_preview.borrow_mut() = Some(preview_item.clone());
         self.preview_btn
             .set_visible(self.on_open_preview.is_some());
-        (self.on_register_object)(preview_item);
+        if register_preview {
+            (self.on_register_object)(preview_item);
+        }
+
+        if self.revealer.reveals_child() {
+            *self.pending_body.borrow_mut() = None;
+            materialize_body_chunks(
+                &self.body_box,
+                chunks,
+                &self.latest_preview,
+                &self.on_open_preview,
+                &self.on_register_object,
+            );
+        } else {
+            *self.pending_body.borrow_mut() = Some(chunks);
+        }
         self.chevron.set_visible(true);
     }
 
@@ -380,6 +502,7 @@ impl StandaloneToolCard {
         items: &[ToolCallContent],
         raw_output: Option<&serde_json::Value>,
         extra: &serde_json::Map<String, serde_json::Value>,
+        register_preview: bool,
     ) {
         if items.is_empty() {
             return;
@@ -390,7 +513,7 @@ impl StandaloneToolCard {
 
         let mut total_added = 0usize;
         let mut total_removed = 0usize;
-        let mut rendered_any = false;
+        let mut chunks: Vec<DeferredBodyChunk> = Vec::new();
         let mut first_diff_preview: Option<PreviewItem> = None;
         let mut collected_output = String::new();
         let (_, inferred_exit_code) = extract_terminal_output("", raw_output, extra);
@@ -411,12 +534,12 @@ impl StandaloneToolCard {
                         self.subtitle_label.set_visible(true);
                     }
                     let old_s = old_text.as_deref().unwrap_or("");
-                    let (diff_widget, added, removed, was_truncated) =
-                        build_inline_diff_widget(old_s, new_text);
+                    let (added, removed) = count_diff_lines_fast(old_s, new_text);
                     total_added += added;
                     total_removed += removed;
-                    self.body_box.append(&diff_widget);
 
+                    let old_capped = cap_utf8_bytes(old_s, MAX_STORED_DIFF_BYTES);
+                    let new_capped = cap_utf8_bytes(new_text, MAX_STORED_DIFF_BYTES);
                     let badge = format_diff_badge(added, removed);
                     let preview_obj = PreviewItem {
                         id: format!("diff:{}:{path}", self.tool_call_id),
@@ -426,31 +549,22 @@ impl StandaloneToolCard {
                         badge,
                         kind: PreviewObjectKind::Diff {
                             path: path.clone(),
-                            old_text: old_s.to_string(),
-                            new_text: new_text.clone(),
+                            old_text: old_capped.clone(),
+                            new_text: new_capped.clone(),
                             added,
                             removed,
                         },
                     };
 
-                    if was_truncated
-                        && let Some(open_cb) = self.on_open_preview.clone()
-                    {
-                        let p_item = preview_obj.clone();
-                        let open_full = gtk::Button::builder()
-                            .label("Открыть весь diff в панели →")
-                            .halign(gtk::Align::Start)
-                            .focus_on_click(false)
-                            .css_classes(["flat", "caption", "capsule-more-link"])
-                            .build();
-                        open_full.connect_clicked(move |_| open_cb(p_item.clone()));
-                        self.body_box.append(&open_full);
-                    }
+                    chunks.push(DeferredBodyChunk::Diff {
+                        old_text: old_capped,
+                        new_text: new_capped,
+                        preview: preview_obj.clone(),
+                    });
 
                     if first_diff_preview.is_none() {
                         first_diff_preview = Some(preview_obj);
                     }
-                    rendered_any = true;
                 }
                 ToolCallContent::Content { content } => match content {
                     ContentBlock::Image {
@@ -458,33 +572,30 @@ impl StandaloneToolCard {
                         mime_type,
                         uri,
                     } => {
-                        if let Some(img_card) = build_model_image_card(
-                            data,
-                            mime_type,
-                            uri.as_deref(),
-                            self.on_open_preview.clone(),
-                            Some(Rc::clone(&self.on_register_object)),
-                        ) {
-                            self.body_box.append(&img_card);
-                            rendered_any = true;
-                        }
+                        chunks.push(DeferredBodyChunk::Image {
+                            data: data.clone(),
+                            mime_type: mime_type.clone(),
+                            uri: uri.clone(),
+                        });
                     }
                     ContentBlock::Audio { data, mime_type } => {
-                        if let Some(audio_card) =
-                            build_model_audio_card(data, mime_type, Rc::new(|_| {}))
-                        {
-                            self.body_box.append(&audio_card);
-                            rendered_any = true;
-                        }
+                        chunks.push(DeferredBodyChunk::Audio {
+                            data: data.clone(),
+                            mime_type: mime_type.clone(),
+                        });
                     }
                     _ => {
                         if let Some(t) = content.as_text() {
                             let trimmed = t.trim();
                             if !trimmed.is_empty() {
-                                if !collected_output.is_empty() {
-                                    collected_output.push('\n');
+                                if collected_output.len() < MAX_STORED_OUTPUT_BYTES {
+                                    if !collected_output.is_empty() {
+                                        collected_output.push('\n');
+                                    }
+                                    let remain =
+                                        MAX_STORED_OUTPUT_BYTES.saturating_sub(collected_output.len());
+                                    collected_output.push_str(&cap_utf8_bytes(trimmed, remain));
                                 }
-                                collected_output.push_str(trimmed);
 
                                 let line_count = trimmed.lines().count();
                                 let use_terminal_view = matches!(self.kind, Some(ToolKind::Execute))
@@ -496,38 +607,18 @@ impl StandaloneToolCard {
                                         .raw_command
                                         .clone()
                                         .unwrap_or_else(|| self.title_label.label().to_string());
-                                    let on_full = self.on_open_preview.clone().map(|cb| {
-                                        let preview_ref = Rc::clone(&self.latest_preview);
-                                        let f: Rc<dyn Fn()> = Rc::new(move || {
-                                            if let Some(it) = preview_ref.borrow().clone() {
-                                                cb(it);
-                                            }
-                                        });
-                                        f
+                                    chunks.push(DeferredBodyChunk::Terminal {
+                                        cmd_label: truncate_chars(&cmd_lbl, 56),
+                                        output: cap_utf8_bytes(trimmed, MAX_STORED_OUTPUT_BYTES),
+                                        exit_code: inferred_exit_code,
+                                        failed: self.is_failed.get(),
                                     });
-                                    let term_w = build_scrollable_terminal_output(
-                                        &truncate_chars(&cmd_lbl, 56),
-                                        trimmed,
-                                        inferred_exit_code,
-                                        self.is_failed.get(),
-                                        None,
-                                        on_full,
-                                    );
-                                    self.body_box.append(&term_w);
                                 } else {
-                                    let snippet = truncate_chars(trimmed, MAX_INLINE_OUTPUT_CHARS);
-                                    let lbl = gtk::Label::builder()
-                                        .label(&snippet)
-                                        .halign(gtk::Align::Fill)
-                                        .xalign(0.0)
-                                        .wrap(true)
-                                        .wrap_mode(gtk::pango::WrapMode::WordChar)
-                                        .selectable(true)
-                                        .css_classes(["permission-preview"])
-                                        .build();
-                                    self.body_box.append(&lbl);
+                                    chunks.push(DeferredBodyChunk::ShortText(truncate_chars(
+                                        trimmed,
+                                        MAX_INLINE_OUTPUT_CHARS,
+                                    )));
                                 }
-                                rendered_any = true;
                             }
                         }
                     }
@@ -542,29 +633,21 @@ impl StandaloneToolCard {
                     if let Some(out_text) = term_out {
                         let trimmed = out_text.trim();
                         if !trimmed.is_empty() {
-                            if !collected_output.is_empty() {
-                                collected_output.push('\n');
+                            let capped = cap_utf8_bytes(trimmed, MAX_STORED_OUTPUT_BYTES);
+                            if collected_output.len() < MAX_STORED_OUTPUT_BYTES {
+                                if !collected_output.is_empty() {
+                                    collected_output.push('\n');
+                                }
+                                let remain =
+                                    MAX_STORED_OUTPUT_BYTES.saturating_sub(collected_output.len());
+                                collected_output.push_str(&cap_utf8_bytes(&capped, remain));
                             }
-                            collected_output.push_str(trimmed);
-                            let on_full = self.on_open_preview.clone().map(|cb| {
-                                let preview_ref = Rc::clone(&self.latest_preview);
-                                let f: Rc<dyn Fn()> = Rc::new(move || {
-                                    if let Some(it) = preview_ref.borrow().clone() {
-                                        cb(it);
-                                    }
-                                });
-                                f
-                            });
-                            let term_w = build_scrollable_terminal_output(
-                                &truncate_chars(&cmd_lbl, 56),
-                                trimmed,
+                            chunks.push(DeferredBodyChunk::Terminal {
+                                cmd_label: truncate_chars(&cmd_lbl, 56),
+                                output: capped,
                                 exit_code,
-                                self.is_failed.get() || exit_code.is_some_and(|c| c != 0),
-                                None,
-                                on_full,
-                            );
-                            self.body_box.append(&term_w);
-                            rendered_any = true;
+                                failed: self.is_failed.get() || exit_code.is_some_and(|c| c != 0),
+                            });
                         }
                     } else {
                         let status_line = if self.spinner.is_visible() {
@@ -572,13 +655,7 @@ impl StandaloneToolCard {
                         } else {
                             format!("Терминал {terminal_id} · нет вывода")
                         };
-                        let lbl = gtk::Label::builder()
-                            .label(status_line)
-                            .halign(gtk::Align::Start)
-                            .css_classes(["dim-label", "caption", "monospace"])
-                            .build();
-                        self.body_box.append(&lbl);
-                        rendered_any = true;
+                        chunks.push(DeferredBodyChunk::StatusLine(status_line));
                     }
                 }
                 ToolCallContent::Other(_) => {}
@@ -628,7 +705,27 @@ impl StandaloneToolCard {
             *self.latest_preview.borrow_mut() = Some(item.clone());
             self.preview_btn
                 .set_visible(self.on_open_preview.is_some());
-            (self.on_register_object)(item);
+            if register_preview {
+                (self.on_register_object)(item);
+            }
+        }
+
+        let rendered_any = !chunks.is_empty();
+        if rendered_any {
+            if self.revealer.reveals_child() {
+                *self.pending_body.borrow_mut() = None;
+                materialize_body_chunks(
+                    &self.body_box,
+                    chunks,
+                    &self.latest_preview,
+                    &self.on_open_preview,
+                    &self.on_register_object,
+                );
+            } else {
+                *self.pending_body.borrow_mut() = Some(chunks);
+            }
+        } else {
+            *self.pending_body.borrow_mut() = None;
         }
 
         self.chevron.set_visible(rendered_any);
@@ -636,6 +733,221 @@ impl StandaloneToolCard {
             self.revealer.set_reveal_child(false);
         }
     }
+}
+
+fn materialize_body_chunks(
+    body_box: &gtk::Box,
+    chunks: Vec<DeferredBodyChunk>,
+    latest_preview: &Rc<RefCell<Option<PreviewItem>>>,
+    on_open_preview: &Option<Rc<dyn Fn(PreviewItem)>>,
+    on_register_object: &Rc<dyn Fn(PreviewItem)>,
+) {
+    while let Some(c) = body_box.first_child() {
+        body_box.remove(&c);
+    }
+    for chunk in chunks {
+        match chunk {
+            DeferredBodyChunk::Diff {
+                old_text,
+                new_text,
+                preview,
+            } => {
+                let (diff_widget, _added, _removed, was_truncated) =
+                    build_inline_diff_widget(&old_text, &new_text);
+                body_box.append(&diff_widget);
+                if was_truncated
+                    && let Some(open_cb) = on_open_preview.clone()
+                {
+                    let open_full = gtk::Button::builder()
+                        .label("Открыть весь diff в панели →")
+                        .halign(gtk::Align::Start)
+                        .focus_on_click(false)
+                        .css_classes(["flat", "caption", "capsule-more-link"])
+                        .build();
+                    open_full.connect_clicked(move |_| open_cb(preview.clone()));
+                    body_box.append(&open_full);
+                }
+            }
+            DeferredBodyChunk::Terminal {
+                cmd_label,
+                output,
+                exit_code,
+                failed,
+            } => {
+                let on_full = on_open_preview.clone().map(|cb| {
+                    let preview_ref = Rc::clone(latest_preview);
+                    let f: Rc<dyn Fn()> = Rc::new(move || {
+                        if let Some(it) = preview_ref.borrow().clone() {
+                            cb(it);
+                        }
+                    });
+                    f
+                });
+                let term_w = build_scrollable_terminal_output(
+                    &cmd_label,
+                    &output,
+                    exit_code,
+                    failed,
+                    None,
+                    on_full,
+                );
+                body_box.append(&term_w);
+            }
+            DeferredBodyChunk::ShortText(snippet) => {
+                let lbl = gtk::Label::builder()
+                    .label(&snippet)
+                    .halign(gtk::Align::Fill)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .width_chars(0)
+                    .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
+                    .selectable(true)
+                    .css_classes(["permission-preview"])
+                    .build();
+                body_box.append(&lbl);
+            }
+            DeferredBodyChunk::Image {
+                data,
+                mime_type,
+                uri,
+            } => {
+                if let Some(img_card) = build_model_image_card(
+                    &data,
+                    &mime_type,
+                    uri.as_deref(),
+                    on_open_preview.clone(),
+                    Some(Rc::clone(on_register_object)),
+                ) {
+                    body_box.append(&img_card);
+                }
+            }
+            DeferredBodyChunk::Audio { data, mime_type } => {
+                if let Some(audio_card) =
+                    build_model_audio_card(&data, &mime_type, Rc::new(|_| {}))
+                {
+                    body_box.append(&audio_card);
+                }
+            }
+            DeferredBodyChunk::StatusLine(status_line) => {
+                let lbl = gtk::Label::builder()
+                    .label(status_line)
+                    .halign(gtk::Align::Fill)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .width_chars(0)
+                    .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
+                    .css_classes(["dim-label", "caption", "monospace"])
+                    .build();
+                body_box.append(&lbl);
+            }
+        }
+    }
+}
+
+/// Extracts the primary inspectable `PreviewItem` (diff or command/tool output) directly from
+/// a `ToolCallInfo` so `TaskActivityCard` can register objects in the Preview Pane without
+/// eagerly constructing `StandaloneToolCard` GTK widgets.
+pub(super) fn extract_preview_item_from_tool_call(info: &ToolCallInfo) -> Option<PreviewItem> {
+    let mut collected_output = String::new();
+    let failed = matches!(info.status, Some(ToolCallStatus::Failed));
+    let kind_icon_name = if is_web_tool(info) {
+        "agy-world-symbolic"
+    } else {
+        tool_kind_icon(info.kind.as_ref(), &info.title)
+    };
+    let raw_cmd = extract_command_text(info.kind.as_ref(), info.raw_input.as_ref());
+
+    for item in &info.content {
+        match item {
+            ToolCallContent::Diff {
+                path,
+                old_text,
+                new_text,
+            } => {
+                let p = PathBuf::from(path);
+                let base_name = folder_display_name(&p);
+                let compact = compact_path(&p);
+                let old_s = old_text.as_deref().unwrap_or("");
+                let (added, removed) = count_diff_lines_fast(old_s, new_text);
+                return Some(PreviewItem {
+                    id: format!("diff:{}:{path}", info.tool_call_id),
+                    title: base_name,
+                    subtitle: Some(compact),
+                    icon_name: "agy-edit-symbolic",
+                    badge: format_diff_badge(added, removed),
+                    kind: PreviewObjectKind::Diff {
+                        path: path.clone(),
+                        old_text: cap_utf8_bytes(old_s, MAX_STORED_DIFF_BYTES),
+                        new_text: cap_utf8_bytes(new_text, MAX_STORED_DIFF_BYTES),
+                        added,
+                        removed,
+                    },
+                });
+            }
+            ToolCallContent::Content { content } => {
+                if let Some(t) = content.as_text() {
+                    let trimmed = t.trim();
+                    if !trimmed.is_empty() && collected_output.len() < MAX_STORED_OUTPUT_BYTES {
+                        if !collected_output.is_empty() {
+                            collected_output.push('\n');
+                        }
+                        let remain = MAX_STORED_OUTPUT_BYTES.saturating_sub(collected_output.len());
+                        collected_output.push_str(&cap_utf8_bytes(trimmed, remain));
+                    }
+                }
+            }
+            ToolCallContent::Terminal { terminal_id } => {
+                let (term_out, _) =
+                    extract_terminal_output(terminal_id, info.raw_output.as_ref(), &info.extra);
+                if let Some(out) = term_out {
+                    let trimmed = out.trim();
+                    if !trimmed.is_empty() && collected_output.len() < MAX_STORED_OUTPUT_BYTES {
+                        if !collected_output.is_empty() {
+                            collected_output.push('\n');
+                        }
+                        let remain = MAX_STORED_OUTPUT_BYTES.saturating_sub(collected_output.len());
+                        collected_output.push_str(&cap_utf8_bytes(trimmed, remain));
+                    }
+                }
+            }
+            ToolCallContent::Other(_) => {}
+        }
+    }
+
+    if collected_output.is_empty()
+        && (info.raw_output.is_some() || !info.extra.is_empty())
+        && let (Some(out), _) = extract_terminal_output("", info.raw_output.as_ref(), &info.extra)
+    {
+        let trimmed = out.trim();
+        if !trimmed.is_empty() {
+            collected_output = cap_utf8_bytes(trimmed, MAX_STORED_OUTPUT_BYTES);
+        }
+    }
+
+    if collected_output.is_empty() {
+        return None;
+    }
+
+    let cmd = raw_cmd.unwrap_or_else(|| format_capsule_title(info));
+    let lines = collected_output.lines().count();
+    Some(PreviewItem {
+        id: format!("out:{}", info.tool_call_id),
+        title: truncate_chars(&cmd, 46),
+        subtitle: Some(format!("{lines} строк вывода")),
+        icon_name: if matches!(info.kind, Some(ToolKind::Execute)) {
+            "agy-terminal-symbolic"
+        } else {
+            kind_icon_name
+        },
+        badge: Some(format!("{lines}L")),
+        kind: PreviewObjectKind::CommandOutput {
+            command: cmd,
+            output: collected_output,
+            failed,
+        },
+    })
 }
 
 pub(super) fn build_inline_diff_widget(
@@ -713,16 +1025,34 @@ pub(super) fn format_diff_badge(added: usize, removed: usize) -> Option<String> 
     }
 }
 
+/// Collapses newlines/tabs/runs of whitespace into a single clean line capped at `max_chars`.
+pub(super) fn collapse_single_line(raw: &str, max_chars: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_chars.saturating_mul(2) + 8));
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    truncate_chars(out.trim_end(), max_chars)
+}
+
 pub(super) fn clean_file_title(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("File ") {
         let p = Path::new(rest.trim());
         let name = folder_display_name(p);
         if !name.is_empty() && name != rest.trim() {
-            return name;
+            return collapse_single_line(&name, 68);
         }
     }
-    truncate_chars(trimmed, 68)
+    collapse_single_line(trimmed, 68)
 }
 
 pub(super) fn format_capsule_title(info: &ToolCallInfo) -> String {
@@ -779,7 +1109,10 @@ pub(super) fn tool_subtitle(
     locations: &[agy_acp::ToolCallLocation],
 ) -> Option<String> {
     if let Some(cmd) = extract_command_text(kind, raw_input) {
-        return Some(cmd);
+        let one_line = collapse_single_line(&cmd, 96);
+        if !one_line.is_empty() {
+            return Some(one_line);
+        }
     }
     if let Some(loc) = locations.first() {
         let compact = compact_path(Path::new(&loc.path));

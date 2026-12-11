@@ -11,8 +11,13 @@ use crate::state::{PreviewItem, PreviewObjectKind, folder_display_name};
 use super::MarkdownCallbacks;
 use super::inline::collect_cell_markup;
 
-const MAX_INLINE_TABLE_COLS: usize = 6;
+const MAX_INLINE_TABLE_COLS: usize = 5;
 const COMPACT_COL_MAX_CHARS: usize = 22;
+const MIN_HSCROLL_TABLE_TOTAL_CHARS: usize = 60;
+const INLINE_TINY_COL_MAX_CHARS: usize = 6;
+const INLINE_TINY_COL_MIN_WIDTH: usize = 5;
+const HSCROLL_COL_MIN_CHARS: usize = 4;
+const HSCROLL_COL_MAX_CHARS: usize = 28;
 
 struct ParsedTableRow {
     is_header: bool,
@@ -146,7 +151,8 @@ pub(super) fn render_table(
         }
     }
     let expand_flags = compute_column_expand_flags(&col_max_chars);
-    let needs_hscroll = col_count > MAX_INLINE_TABLE_COLS;
+    let total_col_chars: usize = col_max_chars.iter().sum();
+    let needs_hscroll = should_use_hscroll_table(col_count, total_col_chars);
 
     let grid = gtk::Grid::builder()
         .row_spacing(0)
@@ -168,6 +174,7 @@ pub(super) fn render_table(
                 .map(|(m, _)| m.as_str())
                 .unwrap_or("");
             let expand = expand_flags.get(c_idx).copied().unwrap_or(true);
+            let col_chars = col_max_chars.get(c_idx).copied().unwrap_or(0);
             let is_last_col = c_idx + 1 == col_count;
             let cell = build_table_cell(
                 markup,
@@ -176,6 +183,7 @@ pub(super) fn render_table(
                 is_last_row,
                 is_last_col,
                 expand,
+                col_chars,
                 needs_hscroll,
                 alignments.get(c_idx).copied(),
                 &callbacks.on_open_uri,
@@ -190,6 +198,7 @@ pub(super) fn render_table(
             .vscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_width(false)
             .propagate_natural_height(true)
+            .kinetic_scrolling(false)
             .vexpand(false)
             .valign(gtk::Align::Start)
             .overflow(gtk::Overflow::Hidden)
@@ -307,7 +316,7 @@ pub(super) fn build_math_block(tex: &str, callbacks: &MarkdownCallbacks) -> gtk:
 pub(super) fn build_details_card(summary: &str, children: Vec<gtk::Widget>) -> gtk::Box {
     let card = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(4)
+        .spacing(0)
         .css_classes(["md-details-card"])
         .build();
 
@@ -503,6 +512,30 @@ pub(super) fn build_image_preview_card(
     card
 }
 
+fn should_use_hscroll_table(col_count: usize, total_col_chars: usize) -> bool {
+    col_count > MAX_INLINE_TABLE_COLS && total_col_chars > MIN_HSCROLL_TABLE_TOTAL_CHARS
+}
+
+/// Computes `(width_chars, max_width_chars)` for a table cell.
+///
+/// - For inline tables (no `ScrolledWindow`), GTK4 performs exact height-for-width measurement:
+///   prose columns use `width_chars = 0` so narrow windows never overflow, while tiny badge/number
+///   columns (`<= 6` chars) retain a small minimum width so headers like `raw` never split vertically.
+/// - For horizontally scrollable wide tables (`in_hscroll == true`), GTK4 `ScrolledWindow` uses
+///   constant-size measurement and measures vertical height at `min_child_width`. Setting
+///   `width_chars == max_width_chars` to a readable per-column width ensures `min_width == nat_width`
+///   and completely prevents GTK4 from computing a giant empty vertical void.
+fn table_cell_char_bounds(col_max_chars: usize, in_hscroll: bool) -> (i32, Option<i32>) {
+    if in_hscroll {
+        let w = col_max_chars.clamp(HSCROLL_COL_MIN_CHARS, HSCROLL_COL_MAX_CHARS) as i32;
+        (w, Some(w))
+    } else if col_max_chars > 0 && col_max_chars <= INLINE_TINY_COL_MAX_CHARS {
+        (col_max_chars.min(INLINE_TINY_COL_MIN_WIDTH) as i32, None)
+    } else {
+        (0, None)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_table_cell(
     markup: &str,
@@ -511,6 +544,7 @@ fn build_table_cell(
     is_last_row: bool,
     is_last_col: bool,
     expand: bool,
+    col_max_chars: usize,
     in_hscroll: bool,
     alignment: Option<Alignment>,
     on_open_uri: &Rc<dyn Fn(&str)>,
@@ -520,6 +554,7 @@ fn build_table_cell(
         Some(Alignment::Right) => 1.0,
         _ => 0.0,
     };
+    let (width_chars, max_width_chars) = table_cell_char_bounds(col_max_chars, in_hscroll);
 
     let lbl = gtk::Label::builder()
         .halign(gtk::Align::Fill)
@@ -528,17 +563,15 @@ fn build_table_cell(
         .vexpand(false)
         .xalign(xalign)
         .yalign(0.0)
-        .wrap(expand || in_hscroll)
+        .width_chars(width_chars)
+        .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .selectable(true)
         .css_classes(["md-table-cell"])
         .build();
 
-    if expand {
-        lbl.set_width_chars(0);
-        if in_hscroll {
-            lbl.set_max_width_chars(28);
-        }
+    if let Some(max_w) = max_width_chars {
+        lbl.set_max_width_chars(max_w);
     }
     if is_header {
         lbl.add_css_class("md-table-header");
@@ -565,7 +598,10 @@ fn build_table_cell(
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_column_expand_flags, visible_markup_char_len};
+    use super::{
+        compute_column_expand_flags, should_use_hscroll_table, table_cell_char_bounds,
+        visible_markup_char_len,
+    };
 
     #[test]
     fn computes_visible_length_ignoring_pango_markup_tags() {
@@ -591,5 +627,24 @@ mod tests {
         );
         // Single column always expands
         assert_eq!(compute_column_expand_flags(&[5]), vec![true]);
+    }
+
+    #[test]
+    fn four_and_five_col_tables_stay_inline_and_hscroll_cells_never_collapse_to_zero() {
+        // 4-column table stays inline (exact GTK4 height-for-width, zero vertical void)
+        assert!(!should_use_hscroll_table(4, 120));
+        assert!(!should_use_hscroll_table(5, 160));
+        // Tiny 6-column matrix stays inline; wide 6+ column tables scroll horizontally
+        assert!(!should_use_hscroll_table(6, 24));
+        assert!(should_use_hscroll_table(6, 120));
+
+        // Inline cells: tiny columns keep readable width, prose columns shrink freely
+        assert_eq!(table_cell_char_bounds(3, false), (3, None));
+        assert_eq!(table_cell_char_bounds(56, false), (0, None));
+
+        // Hscroll cells: width_chars == max_width_chars >= 4 so ScrolledWindow never explodes vertically
+        assert_eq!(table_cell_char_bounds(3, true), (4, Some(4)));
+        assert_eq!(table_cell_char_bounds(14, true), (14, Some(14)));
+        assert_eq!(table_cell_char_bounds(56, true), (28, Some(28)));
     }
 }

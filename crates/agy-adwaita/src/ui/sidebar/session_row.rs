@@ -24,8 +24,7 @@ pub(super) struct SessionRowWidgets {
     pub(super) time_label: gtk::Label,
     pub(super) trailing_stack: gtk::Stack,
     pub(super) close_btn: gtk::Button,
-    pub(super) ctx_pin_label: gtk::Label,
-    pub(super) ctx_close_label: gtk::Label,
+    pub(super) is_loaded: Rc<Cell<bool>>,
     pub(super) hovered: Rc<Cell<bool>>,
     pub(super) status: Rc<Cell<SessionStatus>>,
     pub(super) unread_done: Rc<Cell<bool>>,
@@ -38,6 +37,7 @@ pub(super) fn build_session_row(
     parent_project: Option<PathBuf>,
     prepend: bool,
     event_handler: &SidebarEventHandler,
+    active_popover: &Rc<RefCell<Option<gtk::Popover>>>,
 ) -> SessionRowWidgets {
     let row_class = if parent_project.is_some() {
         "sidebar-session-row"
@@ -59,13 +59,17 @@ pub(super) fn build_session_row(
         .css_classes(["dim-label"])
         .build();
 
+    let clean_title = single_line_title(&item.title);
     let title_label = gtk::Label::builder()
-        .label(&item.title)
+        .label(&clean_title)
         .halign(gtk::Align::Start)
         .hexpand(true)
+        .width_chars(0)
+        .single_line_mode(true)
+        .lines(1)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
-    let title_lower = Rc::new(RefCell::new(item.title.to_ascii_lowercase()));
+    let title_lower = Rc::new(RefCell::new(clean_title.to_ascii_lowercase()));
     let pinned_cell = Rc::new(Cell::new(item.pinned));
 
     // Fixed-geometry homogeneous trailing Stack so hovering NEVER changes row width or height!
@@ -135,76 +139,35 @@ pub(super) fn build_session_row(
         .tooltip_text(compact_path(&item.cwd))
         .build();
 
-    // Right-click context popover (Pin / Rename / Fork / Close)
-    let ctx_box = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(2)
-        .width_request(186)
-        .build();
-    let ctx_popover = gtk::Popover::builder()
-        .has_arrow(false)
-        .position(gtk::PositionType::Bottom)
-        .css_classes(["composer-ac-popover"])
-        .child(&ctx_box)
-        .build();
-    ctx_popover.set_parent(&row);
+    let is_loaded_cell = Rc::new(Cell::new(item.is_loaded));
 
-    let mk_ctx_btn = |icon: &str, label: &str| -> (gtk::Button, gtk::Label) {
-        let b_row = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
-            .valign(gtk::Align::Center)
-            .build();
-        let ic = gtk::Image::from_icon_name(icon);
-        ic.add_css_class("sidebar-nav-icon");
-        b_row.append(&ic);
-        let lbl = gtk::Label::builder()
-            .label(label)
-            .halign(gtk::Align::Start)
-            .css_classes(["caption"])
-            .build();
-        b_row.append(&lbl);
-        let btn = gtk::Button::builder()
-            .child(&b_row)
-            .focus_on_click(false)
-            .css_classes(["flat"])
-            .build();
-        (btn, lbl)
-    };
-
-    let (pin_btn, ctx_pin_label) = mk_ctx_btn(
-        "agy-pin-symbolic",
-        if item.pinned { "Открепить" } else { "Закрепить" },
-    );
-    let (rename_btn, _) = mk_ctx_btn("agy-edit-symbolic", "Переименовать…");
-    let (fork_btn, _) = mk_ctx_btn("agy-copy-symbolic", "Ответвить чат (Fork)");
-    let (ctx_close_btn, ctx_close_label) = mk_ctx_btn("agy-x-symbolic", close_tooltip);
-    ctx_box.append(&pin_btn);
-    ctx_box.append(&rename_btn);
-    ctx_box.append(&fork_btn);
-    ctx_box.append(&ctx_close_btn);
-
-    let wire_ctx_action = |btn: &gtk::Button, make_event: fn(String) -> SidebarEvent| {
-        let sid = item.session_id.clone();
-        let eh = Rc::clone(event_handler);
-        let pop = ctx_popover.clone();
-        btn.connect_clicked(move |_| {
-            pop.popdown();
-            emit_sidebar_event(&eh, make_event(sid.clone()));
-        });
-    };
-    wire_ctx_action(&pin_btn, SidebarEvent::PinSession);
-    wire_ctx_action(&rename_btn, SidebarEvent::RenameSession);
-    wire_ctx_action(&fork_btn, SidebarEvent::ForkSession);
-    wire_ctx_action(&ctx_close_btn, SidebarEvent::CloseSession);
-
+    // Lazy right-click context popover (created on-demand and unparented on close/destroy
+    // so GtkListBoxRow never leaks child GtkPopovers during sidebar rebucket/removal).
     let rclick = gtk::GestureClick::builder().button(3).build();
-    let pop_r = ctx_popover.clone();
-    rclick.connect_pressed(move |gesture, _, x, y| {
-        gesture.set_state(gtk::EventSequenceState::Claimed);
-        pop_r.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-        pop_r.popup();
-    });
+    {
+        let row_weak = row.downgrade();
+        let sid_owned = item.session_id.clone();
+        let eh = Rc::clone(event_handler);
+        let pop_slot = Rc::clone(active_popover);
+        let pinned_ref = Rc::clone(&pinned_cell);
+        let loaded_ref = Rc::clone(&is_loaded_cell);
+        rclick.connect_pressed(move |gesture, _, x, y| {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            let Some(anchor) = row_weak.upgrade() else {
+                return;
+            };
+            present_session_context_popover(
+                &anchor,
+                x,
+                y,
+                &sid_owned,
+                pinned_ref.get(),
+                loaded_ref.get(),
+                &eh,
+                &pop_slot,
+            );
+        });
+    }
     row.add_controller(rclick);
 
     let hovered = Rc::new(Cell::new(false));
@@ -255,8 +218,7 @@ pub(super) fn build_session_row(
         time_label,
         trailing_stack,
         close_btn,
-        ctx_pin_label,
-        ctx_close_label,
+        is_loaded: is_loaded_cell,
         hovered,
         status: status_cell,
         unread_done: unread_cell,
@@ -267,9 +229,11 @@ pub(super) fn build_session_row(
 }
 
 pub(super) fn update_session_row(w: &SessionRowWidgets, item: &SessionSummaryItem) {
-    w.title_label.set_label(&item.title);
-    *w.title_lower.borrow_mut() = item.title.to_ascii_lowercase();
+    let clean_title = single_line_title(&item.title);
+    w.title_label.set_label(&clean_title);
+    *w.title_lower.borrow_mut() = clean_title.to_ascii_lowercase();
     w.pinned.set(item.pinned);
+    w.is_loaded.set(item.is_loaded);
     w.pin_icon.set_visible(item.pinned);
     let close_text = if item.is_loaded {
         "Закрыть чат"
@@ -277,10 +241,119 @@ pub(super) fn update_session_row(w: &SessionRowWidgets, item: &SessionSummaryIte
         "Скрыть из списка"
     };
     w.close_btn.set_tooltip_text(Some(close_text));
-    w.ctx_close_label.set_label(close_text);
-    w.ctx_pin_label
-        .set_label(if item.pinned { "Открепить" } else { "Закрепить" });
     apply_row_state(w, item);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn present_session_context_popover(
+    anchor: &gtk::ListBoxRow,
+    x: f64,
+    y: f64,
+    session_id: &str,
+    pinned: bool,
+    is_loaded: bool,
+    event_handler: &SidebarEventHandler,
+    active_popover: &Rc<RefCell<Option<gtk::Popover>>>,
+) {
+    if let Some(prev) = active_popover.borrow_mut().take() {
+        prev.popdown();
+        if prev.parent().is_some() {
+            prev.unparent();
+        }
+    }
+
+    let ctx_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .width_request(186)
+        .build();
+    let ctx_popover = gtk::Popover::builder()
+        .has_arrow(false)
+        .position(gtk::PositionType::Bottom)
+        .css_classes(["composer-ac-popover"])
+        .child(&ctx_box)
+        .build();
+    ctx_popover.set_parent(anchor);
+    {
+        let pop_weak = ctx_popover.downgrade();
+        anchor.connect_destroy(move |_| {
+            if let Some(pop) = pop_weak.upgrade()
+                && pop.parent().is_some()
+            {
+                pop.unparent();
+            }
+        });
+    }
+    ctx_popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+
+    let mk_ctx_btn = |icon: &str, label: &str| -> gtk::Button {
+        let b_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .valign(gtk::Align::Center)
+            .build();
+        let ic = gtk::Image::from_icon_name(icon);
+        ic.add_css_class("sidebar-nav-icon");
+        b_row.append(&ic);
+        let lbl = gtk::Label::builder()
+            .label(label)
+            .halign(gtk::Align::Start)
+            .css_classes(["caption"])
+            .build();
+        b_row.append(&lbl);
+        gtk::Button::builder()
+            .child(&b_row)
+            .focus_on_click(false)
+            .css_classes(["flat"])
+            .build()
+    };
+
+    let close_label = if is_loaded {
+        "Закрыть чат"
+    } else {
+        "Скрыть из списка"
+    };
+    let pin_btn = mk_ctx_btn(
+        "agy-pin-symbolic",
+        if pinned { "Открепить" } else { "Закрепить" },
+    );
+    let rename_btn = mk_ctx_btn("agy-edit-symbolic", "Переименовать…");
+    let fork_btn = mk_ctx_btn("agy-copy-symbolic", "Ответвить чат (Fork)");
+    let ctx_close_btn = mk_ctx_btn("agy-x-symbolic", close_label);
+    ctx_box.append(&pin_btn);
+    ctx_box.append(&rename_btn);
+    ctx_box.append(&fork_btn);
+    ctx_box.append(&ctx_close_btn);
+
+    let wire_ctx_action = |btn: &gtk::Button, make_event: fn(String) -> SidebarEvent| {
+        let sid = session_id.to_string();
+        let eh = Rc::clone(event_handler);
+        let pop = ctx_popover.clone();
+        btn.connect_clicked(move |_| {
+            pop.popdown();
+            emit_sidebar_event(&eh, make_event(sid.clone()));
+        });
+    };
+    wire_ctx_action(&pin_btn, SidebarEvent::PinSession);
+    wire_ctx_action(&rename_btn, SidebarEvent::RenameSession);
+    wire_ctx_action(&fork_btn, SidebarEvent::ForkSession);
+    wire_ctx_action(&ctx_close_btn, SidebarEvent::CloseSession);
+
+    let slot = Rc::clone(active_popover);
+    ctx_popover.connect_closed(move |pop| {
+        if slot.borrow().as_ref() == Some(pop) {
+            *slot.borrow_mut() = None;
+        }
+        let pop = pop.clone();
+        gtk::glib::idle_add_local_once(move || {
+            if pop.parent().is_some() {
+                pop.unparent();
+            }
+        });
+    });
+
+    *active_popover.borrow_mut() = Some(ctx_popover.clone());
+    ctx_popover.popup();
 }
 
 pub(super) fn apply_listbox_row_cap(
@@ -410,4 +483,12 @@ pub(super) fn sync_row_trailing(
     }
 
     trailing_stack.set_visible_child_name(if hovered { "close" } else { "info" });
+}
+
+fn single_line_title(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.contains(['\n', '\r', '\t']) {
+        return trimmed.to_string();
+    }
+    trimmed.split_whitespace().collect::<Vec<_>>().join(" ")
 }

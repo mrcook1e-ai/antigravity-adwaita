@@ -98,7 +98,16 @@ pub(super) fn build_shell_chrome(event_handler: &PreviewEventHandler) -> ShellWi
         primary_tabs.insert(id, tab);
     }
 
-    header.pack_start(&tabs_box);
+    let tabs_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::External)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_width(true)
+        .propagate_natural_height(true)
+        .valign(gtk::Align::Center)
+        .child(&tabs_box)
+        .build();
+
+    header.pack_start(&tabs_scroll);
 
     let (tab_term_btn, title_term, badge_term) =
         make_icon_tab(RightModuleId::Terminal, "Терминал (Ctrl+`)");

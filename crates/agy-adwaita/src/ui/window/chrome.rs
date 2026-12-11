@@ -85,7 +85,10 @@ pub(super) fn build_header_bar() -> HeaderWidgets {
         .build();
     header.pack_end(&preview_toggle_btn);
 
-    let usage_pill_label = gtk::Label::new(None);
+    let usage_pill_label = gtk::Label::builder()
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(24)
+        .build();
     let usage_pill_btn = gtk::Button::builder()
         .child(&usage_pill_label)
         .focus_on_click(false)
@@ -115,7 +118,11 @@ pub(super) fn build_start_project_widgets(active_cwd: &Path) -> StartProjectWidg
         .build();
     let proj_icon = gtk::Image::from_icon_name("agy-folder-symbolic");
     proj_icon.add_css_class("dim-label");
-    let label = gtk::Label::new(Some(&folder_display_name(active_cwd)));
+    let label = gtk::Label::builder()
+        .label(folder_display_name(active_cwd))
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(28)
+        .build();
     let proj_down = gtk::Image::from_icon_name("agy-chevron-down-symbolic");
     proj_down.add_css_class("dim-label");
     proj_inner.append(&proj_icon);
@@ -145,6 +152,16 @@ pub(super) fn build_start_project_widgets(active_cwd: &Path) -> StartProjectWidg
         .child(&list)
         .build();
     popover.set_parent(&btn);
+    {
+        let pop_weak = popover.downgrade();
+        btn.connect_destroy(move |_| {
+            if let Some(pop) = pop_weak.upgrade()
+                && pop.parent().is_some()
+            {
+                pop.unparent();
+            }
+        });
+    }
 
     let clamp = adw::Clamp::builder()
         .maximum_size(740)

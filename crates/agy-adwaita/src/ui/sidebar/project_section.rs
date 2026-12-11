@@ -24,6 +24,7 @@ pub(super) struct ProjectSectionWidgets {
     pub(super) empty_btn: gtk::Button,
     pub(super) expanded_all: Rc<Cell<bool>>,
     pub(super) revealer: gtk::Revealer,
+    pub(super) user_collapsed: Rc<Cell<bool>>,
     pub(super) hovered: Rc<Cell<bool>>,
     pub(super) can_remove: Rc<Cell<bool>>,
     pub(super) has_branch: Rc<Cell<bool>>,
@@ -74,11 +75,17 @@ pub(super) fn build_project_section(
         .label(folder_display_name(path))
         .halign(gtk::Align::Start)
         .hexpand(true)
+        .width_chars(0)
+        .single_line_mode(true)
+        .lines(1)
         .ellipsize(gtk::pango::EllipsizeMode::Middle)
         .css_classes(["sidebar-project-name"])
         .build();
     let branch_label = gtk::Label::builder()
         .valign(gtk::Align::Center)
+        .width_chars(0)
+        .single_line_mode(true)
+        .lines(1)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .max_width_chars(11)
         .visible(false)
@@ -181,6 +188,7 @@ pub(super) fn build_project_section(
     let can_remove = Rc::new(Cell::new(false));
     let has_branch = Rc::new(Cell::new(false));
     let expanded_all = Rc::new(Cell::new(false));
+    let user_collapsed = Rc::new(Cell::new(collapsed));
 
     let sec = ProjectSectionWidgets {
         container: container.clone(),
@@ -195,6 +203,7 @@ pub(super) fn build_project_section(
         empty_btn: empty_btn.clone(),
         expanded_all: Rc::clone(&expanded_all),
         revealer,
+        user_collapsed,
         hovered,
         can_remove,
         has_branch,
@@ -300,6 +309,7 @@ pub(super) fn toggle_project_collapsed(sidebar: &Sidebar, path: &Path) {
             return;
         };
         let now_revealed = !sec.revealer.reveals_child();
+        sec.user_collapsed.set(!now_revealed);
         sec.revealer.set_reveal_child(now_revealed);
         sync_project_header_controls(sec, !sidebar.search_query.borrow().is_empty());
         !now_revealed
@@ -319,6 +329,9 @@ pub(super) fn show_project_menu(
 ) {
     if let Some(prev) = sidebar.active_popover.borrow_mut().take() {
         prev.popdown();
+        if prev.parent().is_some() {
+            prev.unparent();
+        }
     }
     let (is_collapsed, can_remove) = {
         let sections = sidebar.project_sections.borrow();
@@ -344,6 +357,16 @@ pub(super) fn show_project_menu(
         .child(&menu_box)
         .build();
     popover.set_parent(anchor);
+    {
+        let pop_weak = popover.downgrade();
+        anchor.connect_destroy(move |_| {
+            if let Some(pop) = pop_weak.upgrade()
+                && pop.parent().is_some()
+            {
+                pop.unparent();
+            }
+        });
+    }
     popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
 
     let add_item = |icon: &str, label: &str, destructive: bool| -> gtk::Button {
@@ -444,7 +467,11 @@ pub(super) fn show_project_menu(
         }
         // Defer unparent until GTK finishes dispatching the click that closed us
         let pop = pop.clone();
-        gtk::glib::idle_add_local_once(move || pop.unparent());
+        gtk::glib::idle_add_local_once(move || {
+            if pop.parent().is_some() {
+                pop.unparent();
+            }
+        });
     });
     *sidebar.active_popover.borrow_mut() = Some(popover.clone());
     popover.popup();
@@ -455,7 +482,7 @@ pub(super) fn refresh_project_section(
     query: &str,
     row_to_session: &HashMap<gtk::ListBoxRow, String>,
     rows: &HashMap<String, SessionRowWidgets>,
-) {
+) -> usize {
     let matched = apply_listbox_row_cap(
         &sec.list_box,
         &sec.more_btn,
@@ -465,11 +492,19 @@ pub(super) fn refresh_project_section(
         row_to_session,
         rows,
     );
-    if !query.is_empty() && matched > 0 && !sec.revealer.reveals_child() {
-        sec.revealer.set_reveal_child(true);
+    if !query.is_empty() {
+        if matched > 0 && !sec.revealer.reveals_child() {
+            sec.revealer.set_reveal_child(true);
+        }
+    } else {
+        let desired_revealed = !sec.user_collapsed.get();
+        if sec.revealer.reveals_child() != desired_revealed {
+            sec.revealer.set_reveal_child(desired_revealed);
+        }
     }
     sec.container.set_visible(query.is_empty() || matched > 0);
     sync_project_header_controls(sec, !query.is_empty());
+    matched
 }
 
 pub(super) fn sync_project_header_controls(sec: &ProjectSectionWidgets, filtering: bool) {

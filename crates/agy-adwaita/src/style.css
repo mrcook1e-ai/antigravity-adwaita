@@ -208,9 +208,79 @@ list.sidebar-other-list > row {
     padding: 6px 10px;
 }
 
+menubutton.sidebar-account-btn > button {
+    padding: 5px 6px;
+    border-radius: 10px;
+    min-height: 40px;
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: none;
+}
+
+menubutton.sidebar-account-btn > button:hover,
+menubutton.sidebar-account-btn > button:checked {
+    background-color: color-mix(in srgb, currentColor 7%, transparent);
+}
+
+.sidebar-account-title {
+    font-weight: 600;
+    font-size: 0.92em;
+}
+
+.sidebar-account-chevron {
+    opacity: 0.45;
+}
+
+menubutton.sidebar-account-btn > button:hover .sidebar-account-chevron,
+menubutton.sidebar-account-btn > button:checked .sidebar-account-chevron {
+    opacity: 0.85;
+}
+
+.sidebar-avatar-initials {
+    font-weight: 700;
+    font-size: 0.78em;
+}
+
+.sidebar-avatar-status {
+    border-radius: 999px;
+    border: 2px solid var(--sidebar-bg-color);
+}
+
+.acp-badge-ok {
+    background-color: var(--success-color);
+}
+
+.acp-badge-error {
+    background-color: var(--error-color);
+}
+
+.acp-badge-off {
+    background-color: var(--warning-color);
+}
+
+popover.sidebar-account-popover > contents {
+    padding: 6px;
+    border-radius: 12px;
+}
+
+.sidebar-popover-item {
+    padding: 5px 8px;
+    min-height: 28px;
+    border-radius: 7px;
+    font-size: 0.93em;
+    font-weight: 400;
+}
+
+.sidebar-popover-subitem {
+    padding-left: 30px;
+    font-size: 0.89em;
+    opacity: 0.86;
+}
+
 .sidebar-footer-icon-btn {
-    min-width: 30px;
-    min-height: 30px;
+    min-width: 28px;
+    min-height: 28px;
     padding: 4px;
     border-radius: 8px;
 }
@@ -223,10 +293,15 @@ list.sidebar-other-list > row {
     opacity: 1.0;
 }
 
-.sidebar-status-btn {
+.sidebar-quota-btn {
     padding: 3px 8px;
+    min-height: 28px;
     border-radius: 8px;
-    min-height: 26px;
+    opacity: 0.76;
+}
+
+.sidebar-quota-btn:hover {
+    opacity: 1.0;
 }
 
 .acp-status-dot {
@@ -336,9 +411,10 @@ list.sidebar-other-list > row {
 }
 
 .composer-send-btn {
-    min-width: 30px;
-    min-height: 30px;
+    min-width: 32px;
+    min-height: 32px;
     padding: 0;
+    border-radius: 999px;
 }
 
 .composer-send-idle {
@@ -1032,22 +1108,11 @@ list.sidebar-other-list > row {
     background-color: color-mix(in srgb, currentColor 5%, var(--card-bg-color));
 }
 
-/* Limits & Statistics standalone window */
-.stats-kpi-card {
-    background-color: var(--card-bg-color);
-    border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
-    border-radius: 14px;
-    padding: 12px 14px;
-}
-
-.stats-kpi-value {
-    font-size: 1.55em;
+/* Limits & Statistics standalone window (native Libadwaita PreferencesGroup layout) */
+.stats-metric-value {
+    font-size: 1.24em;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
-}
-
-.kpi-good {
-    color: var(--success-color);
 }
 
 .kpi-warn {
@@ -1058,18 +1123,40 @@ list.sidebar-other-list > row {
     color: var(--error-color);
 }
 
-.stats-card {
-    background-color: var(--card-bg-color);
-    border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
-    border-radius: 14px;
-    padding: 14px 16px;
+.quota-bucket-title {
+    font-weight: 500;
 }
 
-.quota-bucket-box {
-    background-color: color-mix(in srgb, currentColor 3%, transparent);
-    border: 1px solid color-mix(in srgb, currentColor 7%, transparent);
-    border-radius: 12px;
-    padding: 10px 12px;
+.quota-bucket-pct {
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.stats-legend-dot {
+    font-size: 0.72em;
+}
+
+progressbar.quota-progress-bar trough {
+    min-height: 6px;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, currentColor 11%, transparent);
+}
+
+progressbar.quota-progress-bar progress {
+    min-height: 6px;
+    border-radius: 999px;
+}
+
+progressbar.quota-progress-bar.quota-level-ok progress {
+    background-color: var(--accent-bg-color);
+}
+
+progressbar.quota-progress-bar.quota-level-warn progress {
+    background-color: var(--warning-bg-color);
+}
+
+progressbar.quota-progress-bar.quota-level-bad progress {
+    background-color: var(--error-bg-color);
 }
 
 /* Git indicators in Sidebar, Composer, and Preview Pane */
@@ -1112,7 +1199,7 @@ button.composer-git-btn:hover {
     font-weight: 600;
 }
 
-/* Account profile card in StatsWindow */
+/* Account avatar & pills in Sidebar footer and account popover */
 .account-avatar-circle {
     border-radius: 999px;
     background-color: color-mix(in srgb, var(--accent-bg-color) 16%, transparent);
@@ -1146,15 +1233,26 @@ button.composer-git-btn:hover {
     opacity: 1.0;
 }
 
-.composer-shell-bash {
-    border-color: color-mix(in srgb, var(--warning-color) 55%, transparent);
+.composer-shell.composer-shell-bash,
+.composer-shell.composer-shell-bash:focus-within {
+    border-color: color-mix(in srgb, var(--warning-color) 58%, transparent);
 }
 
 .composer-shell-badge {
-    padding: 2px 7px;
+    min-height: 22px;
+    padding: 1px 7px;
     border-radius: 7px;
     background-color: color-mix(in srgb, var(--warning-bg-color) 18%, transparent);
     color: var(--warning-color);
+}
+
+.composer-shell-badge:hover {
+    background-color: color-mix(in srgb, var(--warning-bg-color) 28%, transparent);
+}
+
+.composer-input-shell {
+    font-family: monospace;
+    font-size: 0.94em;
 }
 
 .composer-attach-chip {
@@ -1854,7 +1952,6 @@ label.inbox-kind-done {
     border-radius: 5px;
     font-size: 0.75em;
     font-weight: 700;
-    text-align: center;
 }
 
 .web-console-level-log {
@@ -2241,4 +2338,84 @@ label.inbox-kind-done {
 .terminal-exit-badge.exit-fail {
     background-color: color-mix(in srgb, var(--error-bg-color) 18%, transparent);
     color: var(--error-color);
+}
+
+/* Modern pulsing chat loading skeleton */
+@keyframes agy-skeleton-pulse {
+    0% {
+        opacity: 0.34;
+    }
+    50% {
+        opacity: 0.72;
+    }
+    100% {
+        opacity: 0.34;
+    }
+}
+
+.chat-skeleton-root {
+    padding: 4px 0 12px 0;
+}
+
+.chat-skeleton-status-pill {
+    padding: 5px 12px;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, currentColor 6%, transparent);
+    border: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.chat-skeleton-card {
+    background-color: color-mix(in srgb, currentColor 4%, transparent);
+    border: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+    border-radius: 13px;
+    padding: 12px 14px;
+}
+
+.chat-skeleton-capsule {
+    background-color: color-mix(in srgb, currentColor 3%, transparent);
+    border: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+    border-radius: 10px;
+    padding: 8px 11px;
+}
+
+.chat-skeleton-code {
+    background-color: color-mix(in srgb, var(--view-bg-color) 70%, transparent);
+    border: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+    border-radius: 11px;
+    padding: 10px 12px;
+}
+
+.chat-skeleton-dot {
+    min-width: 16px;
+    min-height: 16px;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, currentColor 13%, transparent);
+    animation: agy-skeleton-pulse 1.3s ease-in-out infinite;
+}
+
+.chat-skeleton-bar {
+    min-height: 11px;
+    border-radius: 6px;
+    background-color: color-mix(in srgb, currentColor 11%, transparent);
+    animation: agy-skeleton-pulse 1.3s ease-in-out infinite;
+}
+
+.chat-skeleton-bar-lg {
+    min-height: 13px;
+}
+
+.chat-skeleton-bar-sm {
+    min-height: 9px;
+}
+
+.chat-skeleton-delay-1 {
+    animation-delay: 160ms;
+}
+
+.chat-skeleton-delay-2 {
+    animation-delay: 320ms;
+}
+
+.chat-skeleton-faded {
+    opacity: 0.62;
 }

@@ -13,6 +13,9 @@ use sourceview5::prelude::*;
 use crate::state::{PreviewItem, PreviewObjectKind};
 
 const SHORT_CODE_MAX_LINES: i32 = 16;
+/// Skip GtkSourceView regex syntax highlighting on very large code blocks (>128 KB)
+/// to avoid multi-second main-thread stalls on minified bundles or giant logs.
+const MAX_SYNTAX_HIGHLIGHT_BYTES: usize = 128 * 1024;
 
 /// Normalizes a Markdown fenced-code info string (e.g. `"rust,no_run"`, `"py"`, `"tsx"`)
 /// into `(display_badge_label, optional_gtksourceview_language_id)`.
@@ -126,7 +129,7 @@ impl CodeBlockWidget {
         header.append(&lines_label);
 
         let current_info = Rc::new(RefCell::new(String::new()));
-        let (view, buffer) = build_source_view(info, "", show_line_numbers);
+        let (view, buffer) = build_source_view("", "", show_line_numbers);
 
         if let Some(preview_cb) = on_preview {
             let (init_disp, _) = normalize_language_id(info);
@@ -310,6 +313,10 @@ impl CodeBlockWidget {
             return;
         }
 
+        if display_code.len() > MAX_SYNTAX_HIGHLIGHT_BYTES && self.buffer.is_highlight_syntax() {
+            self.buffer.set_highlight_syntax(false);
+        }
+
         if !self.current_code.is_empty() && display_code.starts_with(&self.current_code) {
             let delta = &display_code[self.current_code.len()..];
             let mut end_iter = self.buffer.end_iter();
@@ -382,8 +389,14 @@ fn build_source_view_internal(
         }
         buffer.end_irreversible_action();
         buffer.set_enable_undo(true);
-    } else if !code.is_empty() {
-        buffer.set_text(code);
+    } else {
+        buffer.set_enable_undo(false);
+        if code.len() > MAX_SYNTAX_HIGHLIGHT_BYTES {
+            buffer.set_highlight_syntax(false);
+        }
+        if !code.is_empty() {
+            buffer.set_text(code);
+        }
     }
 
     let view = sv::View::with_buffer(&buffer);

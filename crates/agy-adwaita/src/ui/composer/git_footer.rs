@@ -247,6 +247,8 @@ impl Composer {
         br_btn_inner.append(
             &gtk::Label::builder()
                 .label(&branch_label_txt)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .max_width_chars(24)
                 .css_classes(["caption"])
                 .build(),
         );
@@ -275,6 +277,8 @@ impl Composer {
             }
             let sync_lbl = gtk::Label::builder()
                 .label(sync_parts.join(" "))
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .max_width_chars(10)
                 .css_classes(["dim-label", "caption", "monospace"])
                 .build();
             self.git_status_box.append(&sync_lbl);

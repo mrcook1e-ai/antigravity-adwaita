@@ -5,7 +5,7 @@ use crate::state::{ComposerAttachment, folder_display_name};
 use crate::ui::composer::ComposerEvent;
 use crate::ui::preferences::PreferencesPageTarget;
 use crate::ui::preview_pane::PreviewEvent;
-use crate::ui::sidebar::{ConnectionState, SidebarEvent};
+use crate::ui::sidebar::SidebarEvent;
 
 use super::MainWindow;
 
@@ -282,11 +282,11 @@ impl MainWindow {
             }
             SidebarEvent::RemoveProject(path) => self.confirm_remove_workspace(path),
             SidebarEvent::ProjectAction(path, action) => self.handle_project_action(path, action),
-            SidebarEvent::StatusClicked(state) => match state {
-                ConnectionState::Error | ConnectionState::Disconnected => self.reconnect_backend(),
-                ConnectionState::Connected => self.open_preferences(),
-                ConnectionState::Connecting => {}
-            },
+            SidebarEvent::Authenticate(method_id) => {
+                self.show_toast("Запуск авторизации ACP…");
+                self.backend.authenticate(method_id);
+            }
+            SidebarEvent::Reconnect => self.reconnect_backend(),
             SidebarEvent::ToggleProjectCollapse(path, collapsed) => {
                 self.state
                     .borrow_mut()

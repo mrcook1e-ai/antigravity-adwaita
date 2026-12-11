@@ -13,7 +13,8 @@ use libadwaita as adw;
 
 use crate::state::{PreviewItem, PreviewObjectKind, SubagentItem, SubagentStatus, truncate_chars};
 use crate::transcript::{
-    ParsedTranscript, SwarmPlan, discover_child_conversation_id, load_swarm_plan, read_transcript,
+    SwarmPlan, TranscriptSummary, discover_child_conversation_id, load_swarm_plan,
+    read_transcript_summary_cached,
 };
 
 const LIVE_POLL_INTERVAL_MS: u64 = 1500;
@@ -101,8 +102,10 @@ impl InlineSwarmCard {
             .build();
 
         let goal_label = gtk::Label::builder()
-            .halign(gtk::Align::Start)
+            .halign(gtk::Align::Fill)
             .xalign(0.0)
+            .hexpand(true)
+            .width_chars(0)
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .visible(false)
@@ -370,6 +373,7 @@ impl InlineSwarmCard {
                         .label(st_title)
                         .halign(gtk::Align::Start)
                         .xalign(0.0)
+                        .ellipsize(gtk::pango::EllipsizeMode::End)
                         .css_classes(["caption", "heading", "dim-label"])
                         .build(),
                 );
@@ -377,8 +381,10 @@ impl InlineSwarmCard {
                     stage_hdr.append(
                         &gtk::Label::builder()
                             .label(thread.goal.trim())
-                            .halign(gtk::Align::Start)
+                            .halign(gtk::Align::Fill)
                             .xalign(0.0)
+                            .hexpand(true)
+                            .width_chars(0)
                             .wrap(true)
                             .wrap_mode(gtk::pango::WrapMode::WordChar)
                             .css_classes(["caption", "dim-label"])
@@ -481,7 +487,9 @@ impl InlineSwarmCard {
             .clone()
             .or_else(|| discover_child_conversation_id(&self.parent_session_id, &lookup_key));
 
-        let transcript = resolved_cid.as_deref().and_then(read_transcript);
+        let transcript = resolved_cid
+            .as_deref()
+            .and_then(read_transcript_summary_cached);
 
         let col = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -497,8 +505,10 @@ impl InlineSwarmCard {
 
         top.append(
             &gtk::Label::builder()
-                .label(truncate_chars(&sa.role, 30))
+                .label(&sa.role)
+                .tooltip_text(&sa.role)
                 .halign(gtk::Align::Start)
+                .width_chars(8)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .css_classes(["caption", "heading"])
                 .build(),
@@ -519,7 +529,10 @@ impl InlineSwarmCard {
         if let Some(badge_txt) = badge {
             top.append(
                 &gtk::Label::builder()
-                    .label(truncate_chars(&badge_txt, 26))
+                    .label(&badge_txt)
+                    .tooltip_text(&badge_txt)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .max_width_chars(20)
                     .css_classes(["caption", "subagent-type-pill"])
                     .build(),
             );
@@ -700,7 +713,7 @@ impl InlineSwarmCard {
                     discover_child_conversation_id(&t.parent_session_id, &t.lookup_key)
                 });
                 if let Some(cid) = cid
-                    && let Some(parsed) = read_transcript(&cid)
+                    && let Some(parsed) = read_transcript_summary_cached(&cid)
                 {
                     let txt =
                         format_live_activity(Some(&parsed), SubagentStatus::Running, &t.fallback_text);
@@ -722,7 +735,7 @@ impl InlineSwarmCard {
 }
 
 fn format_live_activity(
-    transcript: Option<&ParsedTranscript>,
+    transcript: Option<&TranscriptSummary>,
     status: SubagentStatus,
     fallback: &str,
 ) -> String {

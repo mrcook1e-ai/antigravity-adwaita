@@ -23,6 +23,7 @@ use super::render::render_markdown_into_pad;
 
 const TRANSCRIPT_POLL_MS: u64 = 1500;
 const MAX_TOOL_RESULT_EXPANDED_CHARS: usize = 6000;
+const MAX_INITIAL_TRANSCRIPT_ENTRIES: usize = 80;
 
 struct TranscriptViewerState {
     parent_session_id: String,
@@ -37,6 +38,7 @@ struct TranscriptViewerState {
     resolved_cid: Option<String>,
     parsed: Option<ParsedTranscript>,
     rendered_entries: usize,
+    visible_start_idx: usize,
     last_byte_offset: u64,
     viewer_root: gtk::Box,
     scroller: gtk::ScrolledWindow,
@@ -45,6 +47,7 @@ struct TranscriptViewerState {
     activity_lbl: gtk::Label,
     copy_md_btn: gtk::Button,
     open_acp_btn: gtk::Button,
+    load_earlier_btn: gtk::Button,
     steps_box: gtk::Box,
     feed_box: gtk::Box,
     fallback_box: gtk::Box,
@@ -77,32 +80,38 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
         .css_classes(["transcript-viewer"])
         .build();
 
-    // Header toolbar
-    let toolbar = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(6)
-        .valign(gtk::Align::Center)
+    // Compact narrow-safe 2-row header toolbar (fits inside 280px right sidebar without overflowing)
+    let header_wrap = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
         .css_classes(["workspace-sub-bar", "transcript-toolbar"])
+        .build();
+
+    let status_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(5)
+        .valign(gtk::Align::Center)
         .build();
 
     let status_spinner = adw::Spinner::new();
     status_spinner.set_visible(is_active);
-    toolbar.append(&status_spinner);
+    status_row.append(&status_spinner);
 
     let status_pill = gtk::Label::builder()
-        .label(if is_active {
-            "● Работает"
-        } else {
-            "✓ Готов"
-        })
+        .label(if is_active { "● Работает" } else { "✓ Лог" })
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(14)
         .css_classes(["caption", "subagent-type-pill"])
         .build();
-    toolbar.append(&status_pill);
+    status_row.append(&status_pill);
 
     if let Some(kind) = type_name.map(str::trim).filter(|s| !s.is_empty()) {
-        toolbar.append(
+        status_row.append(
             &gtk::Label::builder()
                 .label(kind)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .max_width_chars(12)
+                .tooltip_text(kind)
                 .css_classes(["caption", "structured-count-pill"])
                 .build(),
         );
@@ -114,28 +123,41 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
         .map(str::to_string);
     let model_badge = gtk::Label::builder()
         .label(clean_model.as_deref().unwrap_or(""))
+        .tooltip_text(clean_model.as_deref().unwrap_or(""))
         .visible(clean_model.is_some())
+        .hexpand(true)
+        .halign(gtk::Align::Start)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(24)
         .css_classes(["caption", "structured-count-pill", "monospace"])
         .build();
-    toolbar.append(&model_badge);
+    status_row.append(&model_badge);
+
+    let controls_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(4)
+        .valign(gtk::Align::Center)
+        .build();
 
     let activity_lbl = gtk::Label::builder()
         .halign(gtk::Align::Start)
         .xalign(0.0)
         .hexpand(true)
+        .width_chars(0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
+        .visible(true)
         .css_classes(["dim-label", "caption"])
         .build();
-    toolbar.append(&activity_lbl);
+    controls_row.append(&activity_lbl);
 
     let auto_toggle = gtk::ToggleButton::builder()
-        .label("Автообновление")
+        .label("Авто")
         .active(is_active)
         .tooltip_text("Автоматически обновлять локальный транскрипт каждые 1.5с")
         .focus_on_click(false)
         .css_classes(["flat", "caption", "web-console-toggle"])
         .build();
-    toolbar.append(&auto_toggle);
+    controls_row.append(&auto_toggle);
 
     let refresh_btn = gtk::Button::builder()
         .icon_name("agy-refresh-symbolic")
@@ -143,7 +165,7 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
-    toolbar.append(&refresh_btn);
+    controls_row.append(&refresh_btn);
 
     let copy_md_btn = gtk::Button::builder()
         .icon_name("agy-copy-symbolic")
@@ -152,18 +174,20 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
         .visible(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
-    toolbar.append(&copy_md_btn);
+    controls_row.append(&copy_md_btn);
 
     let open_acp_btn = gtk::Button::builder()
-        .label("Открыть чат (ACP)")
+        .label("Чат →")
         .tooltip_text("Открыть дочернюю сессию субагента в чате")
         .focus_on_click(false)
         .visible(false)
         .css_classes(["flat", "caption", "subagent-open-btn"])
         .build();
-    toolbar.append(&open_acp_btn);
+    controls_row.append(&open_acp_btn);
 
-    viewer_root.append(&toolbar);
+    header_wrap.append(&status_row);
+    header_wrap.append(&controls_row);
+    viewer_root.append(&header_wrap);
 
     // Body scroller
     let body_content = gtk::Box::builder()
@@ -199,6 +223,7 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
                 .label(brief)
                 .halign(gtk::Align::Fill)
                 .xalign(0.0)
+                .width_chars(0)
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .selectable(true)
@@ -215,6 +240,15 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
         .css_classes(["step-card", "plan-box", "transcript-steps-card"])
         .build();
     body_content.append(&steps_box);
+
+    let load_earlier_btn = gtk::Button::builder()
+        .label("Показать ранние записи")
+        .halign(gtk::Align::Center)
+        .focus_on_click(false)
+        .visible(false)
+        .css_classes(["pill", "caption"])
+        .build();
+    body_content.append(&load_earlier_btn);
 
     let feed_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -268,6 +302,7 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
         resolved_cid,
         parsed: None,
         rendered_entries: 0,
+        visible_start_idx: 0,
         last_byte_offset: 0,
         viewer_root: viewer_root.clone(),
         scroller,
@@ -276,6 +311,7 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
         activity_lbl,
         copy_md_btn: copy_md_btn.clone(),
         open_acp_btn: open_acp_btn.clone(),
+        load_earlier_btn: load_earlier_btn.clone(),
         steps_box,
         feed_box,
         fallback_box,
@@ -284,6 +320,13 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
 
     // Initial load
     refresh_transcript(&state);
+
+    {
+        let st_ref = Rc::clone(&state);
+        load_earlier_btn.connect_clicked(move |_| {
+            load_earlier_entries(&st_ref);
+        });
+    }
 
     // Wire manual refresh
     {
@@ -449,13 +492,14 @@ fn refresh_transcript(state: &Rc<RefCell<TranscriptViewerState>>) {
     st.fallback_box.set_visible(!has_local);
     st.feed_box.set_visible(has_local);
 
-    if let Some(parsed) = st.parsed.clone() {
+    if st.parsed.is_some() {
         let model_txt = st
             .initial_model
             .clone()
-            .or_else(|| parsed.model.clone());
+            .or_else(|| st.parsed.as_ref().and_then(|p| p.model.clone()));
         if let Some(m) = model_txt {
             st.model_badge.set_label(&m);
+            st.model_badge.set_tooltip_text(Some(&m));
             st.model_badge.set_visible(true);
         }
 
@@ -465,40 +509,55 @@ fn refresh_transcript(state: &Rc<RefCell<TranscriptViewerState>>) {
             st.status_pill.set_label("● Работает");
             st.status_pill.add_css_class("todo-status-active");
         } else {
-            st.status_pill.set_label("Локальный транскрипт");
+            st.status_pill.set_label("✓ Лог");
             st.status_pill.add_css_class("tool-status-ok");
         }
 
-        let summary = parsed
-            .live_activity_summary(st.is_active)
-            .unwrap_or_else(|| format!("Записей: {}", parsed.entries.len()));
+        let summary = st
+            .parsed
+            .as_ref()
+            .and_then(|p| {
+                p.live_activity_summary(st.is_active)
+                    .or_else(|| Some(format!("Записей: {}", p.entries.len())))
+            })
+            .unwrap_or_default();
         st.activity_lbl.set_label(&summary);
+        st.activity_lbl
+            .set_tooltip_text((!summary.is_empty()).then_some(summary.as_str()));
+        st.activity_lbl.set_visible(true);
 
         if changed || st.rendered_entries == 0 {
             let was_at_bottom = is_scrolled_near_bottom(&st.scroller);
-            render_steps_checklist(&st.steps_box, &parsed.latest_steps);
+            let total_entries = st.parsed.as_ref().map_or(0, |p| p.entries.len());
+            let new_byte_offset = st.parsed.as_ref().map_or(0, |p| p.byte_offset);
+            if let Some(parsed) = st.parsed.as_ref() {
+                render_steps_checklist(&st.steps_box, &parsed.latest_steps);
+            }
 
             if reset_feed {
                 while let Some(c) = st.feed_box.first_child() {
                     st.feed_box.remove(&c);
                 }
-                st.rendered_entries = 0;
+                let start = total_entries.saturating_sub(MAX_INITIAL_TRANSCRIPT_ENTRIES);
+                st.visible_start_idx = start;
+                st.rendered_entries = start;
             }
 
-            if parsed.entries.len() > st.rendered_entries {
+            if total_entries > st.rendered_entries {
                 let start = st.rendered_entries;
-                for entry in &parsed.entries[start..] {
-                    let row = build_entry_widget(
-                        entry,
-                        st.workspace_cwd.clone(),
-                        &st.code_line_numbers,
-                        &st.event_handler,
-                    );
-                    st.feed_box.append(&row);
+                let cwd = st.workspace_cwd.clone();
+                let line_nums = Rc::clone(&st.code_line_numbers);
+                let eh = Rc::clone(&st.event_handler);
+                if let Some(parsed) = st.parsed.as_ref() {
+                    for entry in &parsed.entries[start..] {
+                        let row = build_entry_widget(entry, cwd.clone(), &line_nums, &eh);
+                        st.feed_box.append(&row);
+                    }
                 }
-                st.rendered_entries = parsed.entries.len();
+                st.rendered_entries = total_entries;
             }
-            st.last_byte_offset = parsed.byte_offset;
+            st.last_byte_offset = new_byte_offset;
+            update_earlier_button(&st);
 
             if was_at_bottom {
                 let adj = st.scroller.vadjustment();
@@ -511,15 +570,54 @@ fn refresh_transcript(state: &Rc<RefCell<TranscriptViewerState>>) {
     } else {
         st.status_pill.remove_css_class("tool-status-ok");
         st.status_pill.remove_css_class("todo-status-active");
-        st.status_pill.set_label("Только сводка ACP");
+        st.status_pill.set_label("Сводка ACP");
         st.activity_lbl.set_label(if st.is_active {
             "Ожидание локального лога…"
         } else {
             "Локальный транскрипт не найден"
         });
+        st.activity_lbl.set_visible(true);
         st.steps_box.set_visible(false);
+        st.load_earlier_btn.set_visible(false);
         render_acp_fallback(&st);
     }
+}
+
+fn update_earlier_button(st: &TranscriptViewerState) {
+    if st.visible_start_idx > 0 {
+        let batch = st.visible_start_idx.min(MAX_INITIAL_TRANSCRIPT_ENTRIES);
+        st.load_earlier_btn.set_label(&format!(
+            "Показать ранние записи (+{batch}, скрыто: {})",
+            st.visible_start_idx
+        ));
+        st.load_earlier_btn.set_visible(true);
+    } else {
+        st.load_earlier_btn.set_visible(false);
+    }
+}
+
+fn load_earlier_entries(state: &Rc<RefCell<TranscriptViewerState>>) {
+    let mut st = state.borrow_mut();
+    if st.visible_start_idx == 0 {
+        return;
+    }
+    let end = st.visible_start_idx;
+    let start = end.saturating_sub(MAX_INITIAL_TRANSCRIPT_ENTRIES);
+    let cwd = st.workspace_cwd.clone();
+    let line_nums = Rc::clone(&st.code_line_numbers);
+    let eh = Rc::clone(&st.event_handler);
+
+    let mut rows = Vec::with_capacity(end - start);
+    if let Some(parsed) = st.parsed.as_ref() {
+        for entry in &parsed.entries[start..end] {
+            rows.push(build_entry_widget(entry, cwd.clone(), &line_nums, &eh));
+        }
+    }
+    for row in rows.into_iter().rev() {
+        st.feed_box.prepend(&row);
+    }
+    st.visible_start_idx = start;
+    update_earlier_button(&st);
 }
 
 fn is_scrolled_near_bottom(scroller: &gtk::ScrolledWindow) -> bool {
@@ -613,6 +711,7 @@ fn build_entry_widget(
                     .label(text)
                     .halign(gtk::Align::Fill)
                     .xalign(0.0)
+                    .width_chars(0)
                     .wrap(true)
                     .wrap_mode(gtk::pango::WrapMode::WordChar)
                     .selectable(true)
@@ -656,6 +755,7 @@ fn build_entry_widget(
                 .label(thought)
                 .halign(gtk::Align::Fill)
                 .xalign(0.0)
+                .width_chars(0)
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .selectable(true)
@@ -736,6 +836,7 @@ fn build_entry_widget(
                     .label(args)
                     .halign(gtk::Align::Fill)
                     .xalign(0.0)
+                    .width_chars(0)
                     .wrap(true)
                     .wrap_mode(gtk::pango::WrapMode::WordChar)
                     .selectable(true)
@@ -828,6 +929,7 @@ fn build_entry_widget(
                     .label(truncate_chars(preview, MAX_TOOL_RESULT_EXPANDED_CHARS))
                     .halign(gtk::Align::Fill)
                     .xalign(0.0)
+                    .width_chars(0)
                     .wrap(true)
                     .wrap_mode(gtk::pango::WrapMode::WordChar)
                     .selectable(true)

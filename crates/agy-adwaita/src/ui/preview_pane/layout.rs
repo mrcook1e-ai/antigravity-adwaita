@@ -427,8 +427,8 @@ impl PreviewPane {
                 .end_child(&acc_widget)
                 .resize_start_child(!top_collapsed)
                 .resize_end_child(!acc_collapsed)
-                .shrink_start_child(false)
-                .shrink_end_child(false)
+                .shrink_start_child(!top_collapsed)
+                .shrink_end_child(!acc_collapsed)
                 .vexpand(!both_collapsed)
                 .css_classes(["workspace-paned"])
                 .build();

@@ -8,11 +8,12 @@ use libadwaita::prelude::*;
 use crate::customizations::{global_mcp_config_path, global_skills_json_path};
 use crate::state::{AgyCliSettings, AppSettings, QuotaPollPref, compact_path, default_wire_log_path};
 
-use super::helpers::{PreferencesContext, build_config_file_row};
+use super::helpers::{PreferencesContext, build_apply_group, build_config_file_row};
 
 /// Widget state for Page 5 ("Система и данные").
 pub(super) struct SystemPageState {
     pub page: adw::PreferencesPage,
+    pub apply_btn: gtk::Button,
     wire_row: adw::SwitchRow,
 }
 
@@ -26,6 +27,7 @@ impl SystemPageState {
 pub(super) fn build_system_page(
     current: &AppSettings,
     hidden_sessions_count: usize,
+    dialog: &adw::PreferencesDialog,
     ctx: &Rc<PreferencesContext>,
 ) -> SystemPageState {
     let sys_page = adw::PreferencesPage::builder()
@@ -102,24 +104,32 @@ pub(super) fn build_system_page(
         "Конфигурация agy CLI",
         AgyCliSettings::settings_path(),
         "~/.gemini/antigravity-cli/settings.json",
+        dialog,
+        &ctx.on_preview_file,
         &ctx.on_open_file,
     );
     let mcp_file_row = build_config_file_row(
         "Конфигурация MCP-серверов",
         global_mcp_config_path(),
         "~/.gemini/config/mcp_config.json",
+        dialog,
+        &ctx.on_preview_file,
         &ctx.on_open_file,
     );
     let skills_file_row = build_config_file_row(
         "Манифест навыков (skills.json)",
         global_skills_json_path(),
         "~/.gemini/config/skills.json",
+        dialog,
+        &ctx.on_preview_file,
         &ctx.on_open_file,
     );
     let app_file_row = build_config_file_row(
         "Конфигурация Agy Desktop",
         AppSettings::config_path(),
         "~/.config/agy-adwaita/config.json",
+        dialog,
+        &ctx.on_preview_file,
         &ctx.on_open_file,
     );
 
@@ -130,6 +140,14 @@ pub(super) fn build_system_page(
     diag_group.add(&skills_file_row);
     diag_group.add(&app_file_row);
     sys_page.add(&diag_group);
+
+    let (wire_apply_group, _wire_apply_row, apply_btn) = build_apply_group(
+        "Требуется переподключение ACP",
+        "Изменение записи wire-log вступит в силу после перезапуска ACP-сессии",
+        "Переподключить ACP",
+    );
+    wire_apply_group.set_visible(false);
+    sys_page.add(&wire_apply_group);
 
     {
         let ctx_c = Rc::clone(ctx);
@@ -155,8 +173,11 @@ pub(super) fn build_system_page(
     }
     {
         let ctx_c = Rc::clone(ctx);
+        let initial_wire = current.wire_log_enabled;
+        let apply_grp = wire_apply_group.clone();
         wire_row.connect_active_notify(move |row| {
             let val = row.is_active();
+            apply_grp.set_visible(val != initial_wire);
             ctx_c.emit_live(|s| s.wire_log_enabled = val);
         });
     }
@@ -172,6 +193,7 @@ pub(super) fn build_system_page(
 
     SystemPageState {
         page: sys_page,
+        apply_btn,
         wire_row,
     }
 }

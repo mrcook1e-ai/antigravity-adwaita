@@ -21,7 +21,9 @@ pub(super) fn build_markup_label(
 ) -> gtk::Label {
     let label = gtk::Label::builder()
         .halign(gtk::Align::Fill)
+        .hexpand(true)
         .xalign(0.0)
+        .width_chars(0)
         .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .selectable(true)

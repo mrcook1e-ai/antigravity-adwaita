@@ -497,7 +497,15 @@ pub(super) fn apply_subagent_action(
                         .as_ref()
                         .is_some_and(|r| names.iter().any(|n| n == r));
                 if matches && sa.is_swarm {
-                    sa.status = SubagentStatus::Killed;
+                    // In Swarm, coordinators call `swarm kill` after workers finish to clean up
+                    // shared workspaces. Never downgrade an already-completed or replayed finished
+                    // worker to `Killed`.
+                    if replaying && !matches!(sa.status, SubagentStatus::Failed) {
+                        sa.status = SubagentStatus::Completed;
+                    } else if !matches!(sa.status, SubagentStatus::Completed | SubagentStatus::Failed)
+                    {
+                        sa.status = SubagentStatus::Killed;
+                    }
                 }
             }
             SubagentToolRole::SwarmKill
@@ -634,8 +642,13 @@ fn apply_swarm_status_payload(
                         .and_then(|v| v.as_str())
                         && let Some(mut st) = SubagentStatus::from_status_str(st_str)
                     {
-                        if replaying && st.is_active() {
+                        if replaying && (st.is_active() || matches!(st, SubagentStatus::Killed)) {
                             st = SubagentStatus::Completed;
+                        }
+                        if matches!(st, SubagentStatus::Killed)
+                            && matches!(sa.status, SubagentStatus::Completed)
+                        {
+                            continue;
                         }
                         sa.status = st;
                     }
@@ -679,8 +692,13 @@ fn apply_swarm_status_payload(
                     None
                 };
                 if let Some(mut st) = next {
-                    if replaying && st.is_active() {
+                    if replaying && (st.is_active() || matches!(st, SubagentStatus::Killed)) {
                         st = SubagentStatus::Completed;
+                    }
+                    if matches!(st, SubagentStatus::Killed)
+                        && matches!(sa.status, SubagentStatus::Completed)
+                    {
+                        continue;
                     }
                     sa.status = st;
                 }
@@ -997,5 +1015,46 @@ mod tests {
             ..rg_exec
         };
         assert!(parse_subagent_tool_call(&rg_none_kind, "parent-1", false).is_none());
+    }
+
+    #[test]
+    fn replayed_swarm_kill_cleanup_preserves_completed_status() {
+        let mut subagents: Vec<SubagentItem> = Vec::new();
+        let mut swarm_title: Option<String> = None;
+
+        let add_info = ToolCallInfo {
+            tool_call_id: "tc-replay-add".into(),
+            title: "swarm".into(),
+            kind: None,
+            status: Some(ToolCallStatus::Completed),
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: Some(json!({
+                "action": "add",
+                "name": "task-cards",
+                "brief": "Build inline task cards"
+            })),
+            raw_output: None,
+            extra: Map::new(),
+        };
+        let add_action = parse_subagent_tool_call(&add_info, "parent-1", true).unwrap();
+        apply_subagent_action(&mut subagents, &mut swarm_title, add_action, &add_info, true);
+        assert_eq!(subagents.len(), 1);
+        assert_eq!(subagents[0].status, SubagentStatus::Completed);
+
+        let kill_info = ToolCallInfo {
+            tool_call_id: "tc-replay-kill".into(),
+            title: "swarm".into(),
+            kind: None,
+            status: Some(ToolCallStatus::Completed),
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: Some(json!({ "action": "kill", "name": "task-cards" })),
+            raw_output: None,
+            extra: Map::new(),
+        };
+        let kill_action = parse_subagent_tool_call(&kill_info, "parent-1", true).unwrap();
+        apply_subagent_action(&mut subagents, &mut swarm_title, kill_action, &kill_info, true);
+        assert_eq!(subagents[0].status, SubagentStatus::Completed);
     }
 }

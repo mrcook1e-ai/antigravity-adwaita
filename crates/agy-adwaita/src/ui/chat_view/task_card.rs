@@ -7,12 +7,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use agy_acp::{ToolCallContent, ToolCallInfo, ToolCallStatus, ToolCallUpdateInfo, ToolKind};
+use agy_acp::{ContentBlock, ToolCallContent, ToolCallInfo, ToolCallStatus, ToolCallUpdateInfo, ToolKind};
 use gtk4 as gtk;
 use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
-use similar::{ChangeTag, TextDiff};
 
 use crate::state::{
     PreviewItem, PreviewObjectKind, TodoItem, TodoStatus, compact_path, folder_display_name,
@@ -21,8 +20,10 @@ use crate::state::{
 
 use super::recap::{RecapData, RecapFileStat, format_elapsed_secs, plural_ru};
 use super::tool_cards::{
-    StandaloneToolCard, clean_file_title, extract_command_text, extract_tool_file_path,
-    format_capsule_title, format_diff_badge, is_web_tool,
+    MAX_STORED_DIFF_BYTES, MAX_STORED_OUTPUT_BYTES, StandaloneToolCard, cap_utf8_bytes,
+    clean_file_title, collapse_single_line, count_diff_lines_fast, extract_command_text,
+    extract_preview_item_from_tool_call, extract_tool_file_path, format_capsule_title,
+    format_diff_badge, is_web_tool,
 };
 
 const TIMER_TICK_INTERVAL_MS: u64 = 200;
@@ -561,7 +562,20 @@ impl TaskActivityModel {
     }
 }
 
+enum DeferredDetailItem {
+    StepHeader(String),
+    Thought(gtk::Box),
+    ToolCall {
+        info: ToolCallInfo,
+        replaying: bool,
+        finalized: bool,
+    },
+}
+
 /// Embedded inline Task / Activity Card widget replacing noisy vertical walls of thoughts and tool calls.
+///
+/// The expandable «Подробности» drawer is lazily materialized: tool capsules, diffs, and terminal
+/// viewers are only built into GTK widgets when the user expands the drawer.
 pub(super) struct TaskActivityCard {
     model: TaskActivityModel,
     header_spinner: adw::Spinner,
@@ -576,10 +590,13 @@ pub(super) struct TaskActivityCard {
     steps_progress_pill: gtk::Label,
     steps_progress_bar: gtk::ProgressBar,
     steps_list_box: gtk::Box,
+    active_step_caption_label: Option<gtk::Label>,
     files_strip_scroll: gtk::ScrolledWindow,
     files_strip_box: gtk::Box,
     details_revealer: gtk::Revealer,
     details_box: gtk::Box,
+    details_materialized: bool,
+    deferred_details: Vec<DeferredDetailItem>,
     tool_cards: HashMap<String, StandaloneToolCard>,
     last_rendered_step_header: Option<usize>,
     thought_seq: usize,
@@ -600,7 +617,7 @@ impl TaskActivityCard {
     ) -> (gtk::Box, Rc<RefCell<Self>>) {
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(8)
+            .spacing(0)
             .css_classes(["task-activity-card"])
             .build();
 
@@ -633,8 +650,8 @@ impl TaskActivityCard {
             .build();
 
         let elapsed_label = gtk::Label::builder()
-            .label("0.0с")
-            .visible(!replaying)
+            .label("")
+            .visible(false)
             .css_classes(["task-activity-meta", "caption", "dim-label"])
             .build();
 
@@ -671,6 +688,7 @@ impl TaskActivityCard {
         let steps_section = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
+            .margin_top(8)
             .visible(false)
             .css_classes(["task-activity-steps"])
             .build();
@@ -717,7 +735,9 @@ impl TaskActivityCard {
         let files_strip_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Automatic)
             .vscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(false)
             .propagate_natural_height(true)
+            .margin_top(8)
             .visible(false)
             .child(&files_strip_box)
             .build();
@@ -727,6 +747,7 @@ impl TaskActivityCard {
         let details_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(5)
+            .margin_top(8)
             .css_classes(["task-activity-details"])
             .build();
         let details_revealer = gtk::Revealer::builder()
@@ -738,22 +759,6 @@ impl TaskActivityCard {
         root.append(&details_revealer);
 
         let user_pinned_open = Rc::new(Cell::new(false));
-        {
-            let rev = details_revealer.clone();
-            let chev = details_chevron.clone();
-            let pinned = Rc::clone(&user_pinned_open);
-            details_btn.connect_clicked(move |_| {
-                let next = !rev.reveals_child();
-                rev.set_reveal_child(next);
-                pinned.set(next);
-                chev.set_icon_name(Some(if next {
-                    "agy-chevron-down-symbolic"
-                } else {
-                    "agy-chevron-right-symbolic"
-                }));
-            });
-        }
-
         let timer_active = Rc::new(Cell::new(false));
         let started_at = (!replaying).then(Instant::now);
 
@@ -764,17 +769,20 @@ impl TaskActivityCard {
             title_label,
             elapsed_label,
             error_badge,
-            details_btn,
+            details_btn: details_btn.clone(),
             details_label,
             details_chevron,
             steps_section,
             steps_progress_pill,
             steps_progress_bar,
             steps_list_box,
+            active_step_caption_label: None,
             files_strip_scroll,
             files_strip_box,
             details_revealer,
             details_box,
+            details_materialized: false,
+            deferred_details: Vec::new(),
             tool_cards: HashMap::new(),
             last_rendered_step_header: None,
             thought_seq: 0,
@@ -786,6 +794,15 @@ impl TaskActivityCard {
             on_open_preview,
         }));
 
+        {
+            let card_weak = Rc::downgrade(&card);
+            details_btn.connect_clicked(move |_| {
+                if let Some(c) = card_weak.upgrade() {
+                    c.borrow_mut().toggle_details();
+                }
+            });
+        }
+
         if !replaying {
             card.borrow_mut().ensure_timer_running();
         }
@@ -793,10 +810,63 @@ impl TaskActivityCard {
         (root, card)
     }
 
+    fn toggle_details(&mut self) {
+        let next = !self.details_revealer.reveals_child();
+        if next && !self.details_materialized {
+            self.materialize_details();
+        }
+        self.details_revealer.set_reveal_child(next);
+        self.user_pinned_open.set(next);
+        self.details_chevron.set_icon_name(Some(if next {
+            "agy-chevron-down-symbolic"
+        } else {
+            "agy-chevron-right-symbolic"
+        }));
+    }
+
+    fn materialize_details(&mut self) {
+        if self.details_materialized {
+            return;
+        }
+        self.details_materialized = true;
+        let items = std::mem::take(&mut self.deferred_details);
+        for item in items {
+            match item {
+                DeferredDetailItem::StepHeader(label) => {
+                    self.append_step_header_widget(&label);
+                }
+                DeferredDetailItem::Thought(widget) => {
+                    self.details_box.append(&widget);
+                }
+                DeferredDetailItem::ToolCall {
+                    info,
+                    replaying,
+                    finalized,
+                } => {
+                    let (card_box, card_widget) = StandaloneToolCard::new(
+                        &info,
+                        replaying || finalized || self.model.finished,
+                        false,
+                        self.model.session_cwd.as_deref(),
+                        Rc::clone(&self.on_register_object),
+                        self.on_open_preview.clone(),
+                    );
+                    if finalized || self.model.finished {
+                        card_widget.finalize_spinner();
+                    }
+                    self.details_box.append(&card_box);
+                    self.tool_cards.insert(info.tool_call_id, card_widget);
+                }
+            }
+        }
+    }
+
     pub(super) fn set_todos(&mut self, todos: &[TodoItem]) {
         self.model.set_todos(todos);
-        self.refresh_steps_ui();
-        self.refresh_header();
+        if !self.model.replaying {
+            self.refresh_steps_ui();
+            self.refresh_header();
+        }
     }
 
     pub(super) fn push_tool_call(&mut self, info: &ToolCallInfo, replaying: bool) {
@@ -807,37 +877,89 @@ impl TaskActivityCard {
         self.model.push_tool_call(info, replaying);
         self.maybe_append_step_group_header();
 
-        let (card_box, card_widget) = StandaloneToolCard::new(
-            info,
-            replaying,
-            self.model.session_cwd.as_deref(),
-            Rc::clone(&self.on_register_object),
-            self.on_open_preview.clone(),
-        );
-        self.details_box.append(&card_box);
-        self.tool_cards.insert(info.tool_call_id.clone(), card_widget);
+        if self.details_materialized {
+            let (card_box, card_widget) = StandaloneToolCard::new(
+                info,
+                replaying,
+                true,
+                self.model.session_cwd.as_deref(),
+                Rc::clone(&self.on_register_object),
+                self.on_open_preview.clone(),
+            );
+            self.details_box.append(&card_box);
+            self.tool_cards.insert(info.tool_call_id.clone(), card_widget);
+        } else {
+            if let Some(preview_item) = extract_preview_item_from_tool_call(info) {
+                (self.on_register_object)(preview_item);
+            }
+            let compact = compact_tool_call_info(info);
+            self.deferred_details.push(DeferredDetailItem::ToolCall {
+                info: compact,
+                replaying,
+                finalized: false,
+            });
+        }
 
-        self.refresh_files_strip();
-        self.refresh_steps_ui();
-        self.refresh_header();
+        if !replaying {
+            self.refresh_files_strip();
+            self.refresh_steps_ui();
+            self.refresh_header();
+        }
     }
 
     pub(super) fn update_tool_call(&mut self, update: &ToolCallUpdateInfo, replaying: bool) -> bool {
         if !self.model.update_tool_call(update, replaying) {
             return false;
         }
-        if let Some(card) = self.tool_cards.get(&update.tool_call_id) {
-            card.update(update, replaying);
+        if self.details_materialized {
+            if let Some(card) = self.tool_cards.get(&update.tool_call_id) {
+                card.update(update, replaying);
+            }
+        } else {
+            for item in self.deferred_details.iter_mut().rev() {
+                if let DeferredDetailItem::ToolCall { info, .. } = item
+                    && info.tool_call_id == update.tool_call_id
+                {
+                    merge_tool_call_update(info, update);
+                    if let Some(preview_item) = extract_preview_item_from_tool_call(info) {
+                        (self.on_register_object)(preview_item);
+                    }
+                    break;
+                }
+            }
         }
-        self.refresh_files_strip();
-        self.refresh_steps_ui();
-        self.refresh_header();
+        if !replaying {
+            self.refresh_files_strip();
+            self.refresh_steps_ui();
+            self.refresh_header();
+        }
         true
     }
 
     pub(super) fn set_thinking_status(&mut self, active: bool, preview: Option<&str>) {
+        let prev_active = self.model.thinking_active;
+        let prev_preview = self.model.thinking_preview.clone();
         self.model.set_thinking_status(active, preview);
-        self.refresh_steps_ui();
+        if self.model.thinking_active == prev_active && self.model.thinking_preview == prev_preview {
+            return;
+        }
+        // Update live step caption in-place instead of rebuilding `steps_list_box` at 60 FPS!
+        if let Some(cap_lbl) = &self.active_step_caption_label {
+            let next_caption = self
+                .model
+                .current_running_label()
+                .unwrap_or_default();
+            if next_caption.is_empty() {
+                cap_lbl.set_visible(false);
+            } else {
+                if cap_lbl.label().as_str() != next_caption.as_str() {
+                    cap_lbl.set_label(&next_caption);
+                }
+                cap_lbl.set_visible(true);
+            }
+        } else if !self.model.todos.is_empty() && prev_active != self.model.thinking_active {
+            self.refresh_steps_ui();
+        }
         self.refresh_header();
     }
 
@@ -850,23 +972,37 @@ impl TaskActivityCard {
         self.model.record_thought(id, "Размышления".to_string());
         self.maybe_append_step_group_header();
         widget.set_visible(true);
-        self.details_box.append(widget);
-        self.refresh_header();
+        if self.details_materialized {
+            self.details_box.append(widget);
+        } else {
+            self.deferred_details
+                .push(DeferredDetailItem::Thought(widget.clone()));
+        }
+        if !self.model.replaying {
+            self.refresh_header();
+        }
     }
 
     pub(super) fn finish(&mut self) {
         self.timer_active.set(false);
         if let Some(start) = self.started_at {
-            self.final_elapsed_secs = Some(start.elapsed().as_secs_f32());
+            let secs = start.elapsed().as_secs_f32();
+            self.final_elapsed_secs = (secs >= 0.1).then_some(secs);
         }
         self.model.finish();
         for card in self.tool_cards.values() {
             card.finalize_spinner();
         }
+        for item in &mut self.deferred_details {
+            if let DeferredDetailItem::ToolCall { finalized, .. } = item {
+                *finalized = true;
+            }
+        }
         if !self.user_pinned_open.get() {
             self.details_revealer.set_reveal_child(false);
             self.details_chevron.set_icon_name(Some("agy-chevron-right-symbolic"));
         }
+        self.refresh_files_strip();
         self.refresh_steps_ui();
         self.refresh_header();
     }
@@ -884,7 +1020,6 @@ impl TaskActivityCard {
         }
         let start = *self.started_at.get_or_insert_with(Instant::now);
         self.timer_active.set(true);
-        self.elapsed_label.set_visible(true);
 
         let active_flag = Rc::clone(&self.timer_active);
         let label_weak = self.elapsed_label.downgrade();
@@ -896,9 +1031,23 @@ impl TaskActivityCard {
                 active_flag.set(false);
                 return glib::ControlFlow::Break;
             };
-            lbl.set_label(&format_elapsed_secs(start.elapsed().as_secs_f32()));
+            let secs = start.elapsed().as_secs_f32();
+            if secs >= 0.1 {
+                lbl.set_label(&format_elapsed_secs(secs));
+                lbl.set_visible(true);
+            }
             glib::ControlFlow::Continue
         });
+    }
+
+    fn append_step_header_widget(&self, text: &str) {
+        let hdr = gtk::Label::builder()
+            .label(text)
+            .halign(gtk::Align::Start)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["task-activity-step-group-hdr", "caption", "dim-label", "heading"])
+            .build();
+        self.details_box.append(&hdr);
     }
 
     fn maybe_append_step_group_header(&mut self) {
@@ -913,18 +1062,18 @@ impl TaskActivityCard {
         };
         self.last_rendered_step_header = Some(step_idx);
 
-        let hdr = gtk::Label::builder()
-            .label(format!(
-                "Шаг {}/{} · {}",
-                step_idx + 1,
-                self.model.todos.len(),
-                truncate_chars(&todo.title, 72)
-            ))
-            .halign(gtk::Align::Start)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .css_classes(["task-activity-step-group-hdr", "caption", "dim-label", "heading"])
-            .build();
-        self.details_box.append(&hdr);
+        let text = format!(
+            "Шаг {}/{} · {}",
+            step_idx + 1,
+            self.model.todos.len(),
+            truncate_chars(&todo.title, 72)
+        );
+        if self.details_materialized {
+            self.append_step_header_widget(&text);
+        } else {
+            self.deferred_details
+                .push(DeferredDetailItem::StepHeader(text));
+        }
     }
 
     fn refresh_header(&self) {
@@ -945,11 +1094,16 @@ impl TaskActivityCard {
             }
         }
 
-        self.title_label.set_label(&self.model.header_title());
+        let next_title = self.model.header_title();
+        if self.title_label.label().as_str() != next_title.as_str() {
+            self.title_label.set_label(&next_title);
+        }
 
         if let Some(secs) = self.final_elapsed_secs {
             self.elapsed_label.set_label(&format_elapsed_secs(secs));
             self.elapsed_label.set_visible(true);
+        } else if !running {
+            self.elapsed_label.set_visible(false);
         }
 
         if self.model.stats.failed > 0 {
@@ -967,15 +1121,18 @@ impl TaskActivityCard {
         let logged = self.model.stats.total_logged();
         self.details_btn.set_visible(logged > 0);
         if logged > 0 {
-            self.details_label
-                .set_label(&format!("Подробности ({logged})"));
+            let next_details = format!("Подробности ({logged})");
+            if self.details_label.label().as_str() != next_details.as_str() {
+                self.details_label.set_label(&next_details);
+            }
         }
     }
 
-    fn refresh_steps_ui(&self) {
+    fn refresh_steps_ui(&mut self) {
         while let Some(child) = self.steps_list_box.first_child() {
             self.steps_list_box.remove(&child);
         }
+        self.active_step_caption_label = None;
 
         let total = self.model.todos.len();
         if total == 0 {
@@ -993,6 +1150,7 @@ impl TaskActivityCard {
         self.steps_progress_bar
             .set_fraction((done as f64 / total as f64).clamp(0.0, 1.0));
 
+        let card_finished = self.model.finished || self.model.replaying;
         for step in self.model.step_summaries() {
             let row_wrap = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
@@ -1006,15 +1164,17 @@ impl TaskActivityCard {
                 .valign(gtk::Align::Center)
                 .build();
 
-            let is_live_step =
-                step.status == TodoStatus::InProgress && !self.model.finished && !self.model.replaying;
+            let is_live_step = step.status == TodoStatus::InProgress && !card_finished;
             if is_live_step {
                 let sp = adw::Spinner::new();
                 row.append(&sp);
             } else {
+                // On a finished/replayed card, do not show a lingering active blue dot (`●`)
+                // for steps whose agent never emitted a final status transition.
                 let marker = match step.status {
                     TodoStatus::Done => "✓",
-                    TodoStatus::InProgress => "●",
+                    TodoStatus::InProgress if !card_finished => "●",
+                    TodoStatus::InProgress => "○",
                     TodoStatus::Failed => "✕",
                     TodoStatus::Skipped => "–",
                     TodoStatus::Pending => "○",
@@ -1023,24 +1183,30 @@ impl TaskActivityCard {
                 match step.status {
                     TodoStatus::Done => m_lbl.add_css_class("tool-status-ok"),
                     TodoStatus::Failed => m_lbl.add_css_class("tool-status-fail"),
-                    TodoStatus::InProgress => m_lbl.add_css_class("todo-status-active"),
-                    TodoStatus::Pending | TodoStatus::Skipped => m_lbl.add_css_class("dim-label"),
+                    TodoStatus::InProgress if !card_finished => {
+                        m_lbl.add_css_class("todo-status-active")
+                    }
+                    TodoStatus::InProgress | TodoStatus::Pending | TodoStatus::Skipped => {
+                        m_lbl.add_css_class("dim-label")
+                    }
                 }
                 row.append(&m_lbl);
             }
 
             let title_lbl = gtk::Label::builder()
                 .label(&step.title)
-                .halign(gtk::Align::Start)
+                .halign(gtk::Align::Fill)
                 .xalign(0.0)
                 .hexpand(true)
+                .width_chars(0)
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
                 .css_classes(["caption"])
                 .build();
             match step.status {
                 TodoStatus::Done | TodoStatus::Skipped => title_lbl.add_css_class("dim-label"),
-                TodoStatus::InProgress => title_lbl.add_css_class("heading"),
+                TodoStatus::InProgress if !card_finished => title_lbl.add_css_class("heading"),
+                TodoStatus::InProgress => title_lbl.add_css_class("dim-label"),
                 TodoStatus::Failed | TodoStatus::Pending => {}
             }
             row.append(&title_lbl);
@@ -1055,15 +1221,18 @@ impl TaskActivityCard {
 
             row_wrap.append(&row);
 
-            if let Some(active_caption) = step.active_action_label {
+            if is_live_step {
+                let cap_text = step.active_action_label.as_deref().unwrap_or("");
                 let cap_lbl = gtk::Label::builder()
-                    .label(&active_caption)
+                    .label(cap_text)
+                    .visible(!cap_text.is_empty())
                     .halign(gtk::Align::Start)
                     .xalign(0.0)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
                     .css_classes(["task-activity-step-caption", "caption", "dim-label"])
                     .build();
                 row_wrap.append(&cap_lbl);
+                self.active_step_caption_label = Some(cap_lbl);
             }
 
             self.steps_list_box.append(&row_wrap);
@@ -1192,9 +1361,9 @@ fn format_action_label(info: &ToolCallInfo, kind: ActivityKind) -> String {
     if kind == ActivityKind::Command
         && let Some(cmd) = extract_command_text(info.kind.as_ref(), info.raw_input.as_ref())
     {
-        let trimmed = cmd.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
+        let compact = collapse_single_line(&cmd, 96);
+        if !compact.is_empty() {
+            return compact;
         }
     }
     format_capsule_title(info)
@@ -1212,6 +1381,106 @@ fn format_running_action_label(action: &ActivityAction) -> String {
     }
 }
 
+fn compact_tool_call_content(items: &[ToolCallContent]) -> Vec<ToolCallContent> {
+    items
+        .iter()
+        .map(|item| match item {
+            ToolCallContent::Diff {
+                path,
+                old_text,
+                new_text,
+            } => ToolCallContent::Diff {
+                path: path.clone(),
+                old_text: old_text
+                    .as_deref()
+                    .map(|s| cap_utf8_bytes(s, MAX_STORED_DIFF_BYTES)),
+                new_text: cap_utf8_bytes(new_text, MAX_STORED_DIFF_BYTES),
+            },
+            ToolCallContent::Content { content } => match content {
+                ContentBlock::Text {
+                    text,
+                    annotations,
+                    meta,
+                } => ToolCallContent::Content {
+                    content: ContentBlock::Text {
+                        text: cap_utf8_bytes(text, MAX_STORED_OUTPUT_BYTES),
+                        annotations: annotations.clone(),
+                        meta: meta.clone(),
+                    },
+                },
+                other => ToolCallContent::Content {
+                    content: other.clone(),
+                },
+            },
+            other => other.clone(),
+        })
+        .collect()
+}
+
+fn compact_json_value(val: &serde_json::Value) -> serde_json::Value {
+    match val {
+        serde_json::Value::String(s) if s.len() > MAX_STORED_OUTPUT_BYTES => {
+            serde_json::Value::String(cap_utf8_bytes(s, MAX_STORED_OUTPUT_BYTES))
+        }
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(k.clone(), compact_json_value(v));
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(arr) => {
+            serde_json::Value::Array(arr.iter().map(compact_json_value).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+fn compact_tool_call_info(info: &ToolCallInfo) -> ToolCallInfo {
+    ToolCallInfo {
+        tool_call_id: info.tool_call_id.clone(),
+        title: info.title.clone(),
+        kind: info.kind.clone(),
+        status: info.status.clone(),
+        content: compact_tool_call_content(&info.content),
+        locations: info.locations.clone(),
+        raw_input: info.raw_input.as_ref().map(compact_json_value),
+        raw_output: info.raw_output.as_ref().map(compact_json_value),
+        extra: info
+            .extra
+            .iter()
+            .map(|(k, v)| (k.clone(), compact_json_value(v)))
+            .collect(),
+    }
+}
+
+fn merge_tool_call_update(info: &mut ToolCallInfo, update: &ToolCallUpdateInfo) {
+    if let Some(title) = &update.title {
+        info.title = title.clone();
+    }
+    if let Some(kind) = &update.kind {
+        info.kind = Some(kind.clone());
+    }
+    if let Some(status) = &update.status {
+        info.status = Some(status.clone());
+    }
+    if let Some(content) = &update.content {
+        info.content = compact_tool_call_content(content);
+    }
+    if let Some(locations) = &update.locations {
+        info.locations = locations.clone();
+    }
+    if let Some(raw_input) = &update.raw_input {
+        info.raw_input = Some(compact_json_value(raw_input));
+    }
+    if let Some(raw_output) = &update.raw_output {
+        info.raw_output = Some(compact_json_value(raw_output));
+    }
+    for (k, v) in &update.extra {
+        info.extra.insert(k.clone(), compact_json_value(v));
+    }
+}
+
 fn extract_action_diffs(tool_call_id: &str, items: &[ToolCallContent]) -> Vec<ActionFileDiff> {
     let mut diffs = Vec::new();
     for item in items {
@@ -1222,7 +1491,7 @@ fn extract_action_diffs(tool_call_id: &str, items: &[ToolCallContent]) -> Vec<Ac
         } = item
         {
             let old_s = old_text.as_deref().unwrap_or("");
-            let (added, removed) = count_diff_lines(old_s, new_text);
+            let (added, removed) = count_diff_lines_fast(old_s, new_text);
             let p = PathBuf::from(path);
             let display_name = folder_display_name(&p);
             let compact = compact_path(&p);
@@ -1234,8 +1503,8 @@ fn extract_action_diffs(tool_call_id: &str, items: &[ToolCallContent]) -> Vec<Ac
                 badge: format_diff_badge(added, removed),
                 kind: PreviewObjectKind::Diff {
                     path: path.clone(),
-                    old_text: old_s.to_string(),
-                    new_text: new_text.clone(),
+                    old_text: cap_utf8_bytes(old_s, MAX_STORED_DIFF_BYTES),
+                    new_text: cap_utf8_bytes(new_text, MAX_STORED_DIFF_BYTES),
                     added,
                     removed,
                 },
@@ -1250,24 +1519,6 @@ fn extract_action_diffs(tool_call_id: &str, items: &[ToolCallContent]) -> Vec<Ac
         }
     }
     diffs
-}
-
-fn count_diff_lines(old_text: &str, new_text: &str) -> (usize, usize) {
-    let diff = TextDiff::from_lines(old_text, new_text);
-    let mut added = 0usize;
-    let mut removed = 0usize;
-    for group in diff.grouped_ops(2) {
-        for op in group {
-            for change in diff.iter_changes(&op) {
-                match change.tag() {
-                    ChangeTag::Insert => added += 1,
-                    ChangeTag::Delete => removed += 1,
-                    ChangeTag::Equal => {}
-                }
-            }
-        }
-    }
-    (added, removed)
 }
 
 fn normalize_path_key(raw: &str, session_cwd: Option<&Path>) -> String {

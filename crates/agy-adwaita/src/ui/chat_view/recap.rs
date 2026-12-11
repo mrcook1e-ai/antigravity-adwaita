@@ -217,8 +217,10 @@ pub(super) fn build_recap_card(
     if !summary_text.is_empty() {
         let summary_lbl = gtk::Label::builder()
             .label(&summary_text)
-            .halign(gtk::Align::Start)
+            .halign(gtk::Align::Fill)
             .xalign(0.0)
+            .hexpand(true)
+            .width_chars(0)
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .css_classes(["recap-summary", "caption", "dim-label"])
@@ -271,6 +273,7 @@ fn build_recap_file_row(
         .label(&file.display_name)
         .halign(gtk::Align::Start)
         .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(28)
         .css_classes(["recap-file-name"])
         .build();
 
@@ -278,6 +281,7 @@ fn build_recap_file_row(
     let path_lbl = gtk::Label::builder()
         .halign(gtk::Align::Start)
         .hexpand(true)
+        .width_chars(0)
         .ellipsize(gtk::pango::EllipsizeMode::Middle)
         .css_classes(["dim-label", "caption"])
         .build();

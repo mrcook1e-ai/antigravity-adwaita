@@ -1,17 +1,22 @@
 //! Local Antigravity transcript (`transcript.jsonl`) and Swarm plan (`swarm/plan.json`) reader.
 //! Implemented by the `swarm-transcripts` track.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::state::{TodoItem, TodoStatus, truncate_chars};
 
-const MAX_TRANSCRIPT_LINE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_TRANSCRIPT_LINE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TRANSCRIPT_TOOL_RESULT_CHARS: usize = 16 * 1024;
+const MAX_UNWRAP_JSON_STR_BYTES: usize = 64 * 1024;
+const MAX_SUMMARY_CACHE_ENTRIES: usize = 64;
 
 /// Returns `~/.gemini/antigravity-cli/brain` if `$HOME` is set.
 pub fn brain_root_dir() -> Option<PathBuf> {
@@ -109,6 +114,19 @@ pub fn parse_swarm_plan_str(raw: &str) -> Option<SwarmPlan> {
     serde_json::from_str::<SwarmPlan>(trimmed).ok()
 }
 
+const MAX_SWARM_PLAN_CACHE_ENTRIES: usize = 32;
+
+#[derive(Default)]
+struct SwarmPlanCache {
+    entries: HashMap<PathBuf, (u64, Option<u128>, Option<SwarmPlan>)>,
+    order: VecDeque<PathBuf>,
+}
+
+fn swarm_plan_cache() -> &'static Mutex<SwarmPlanCache> {
+    static CACHE: OnceLock<Mutex<SwarmPlanCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(SwarmPlanCache::default()))
+}
+
 pub fn load_swarm_plan(session_id: &str) -> Option<SwarmPlan> {
     let root = brain_root_dir()?;
     load_swarm_plan_in(&root, session_id)
@@ -116,8 +134,45 @@ pub fn load_swarm_plan(session_id: &str) -> Option<SwarmPlan> {
 
 pub fn load_swarm_plan_in(base_dir: &Path, session_id: &str) -> Option<SwarmPlan> {
     let path = swarm_plan_path_in(base_dir, session_id)?;
-    let raw = std::fs::read_to_string(path).ok()?;
-    parse_swarm_plan_str(&raw)
+    let meta = std::fs::metadata(&path).ok()?;
+    let file_len = meta.len();
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos());
+
+    if let Ok(mut guard) = swarm_plan_cache().lock()
+        && let Some((cached_len, cached_mtime, cached_plan)) = guard.entries.get(&path)
+        && *cached_len == file_len
+        && *cached_mtime == modified_ns
+    {
+        let out = cached_plan.clone();
+        if let Some(pos) = guard.order.iter().position(|p| p == &path) {
+            guard.order.remove(pos);
+        }
+        guard.order.push_back(path);
+        return out;
+    }
+
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let parsed = parse_swarm_plan_str(&raw);
+
+    if let Ok(mut guard) = swarm_plan_cache().lock() {
+        guard
+            .entries
+            .insert(path.clone(), (file_len, modified_ns, parsed.clone()));
+        if let Some(pos) = guard.order.iter().position(|p| p == &path) {
+            guard.order.remove(pos);
+        }
+        guard.order.push_back(path);
+        while guard.order.len() > MAX_SWARM_PLAN_CACHE_ENTRIES {
+            if let Some(oldest) = guard.order.pop_front() {
+                guard.entries.remove(&oldest);
+            }
+        }
+    }
+    parsed
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,32 +212,96 @@ pub struct ParsedTranscript {
     pub discovered_children: HashMap<String, String>,
 }
 
+/// Compact metadata-only projection of a local `transcript.jsonl` used by Swarm cards,
+/// corner docks, and the Agent panel without retaining full multi-megabyte entry logs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TranscriptSummary {
+    pub latest_steps: Vec<TodoItem>,
+    pub current_activity: Option<String>,
+    pub total_tool_calls: usize,
+    pub model: Option<String>,
+    pub discovered_children: HashMap<String, String>,
+    pub byte_offset: u64,
+    last_file_len: u64,
+    last_modified_ns: Option<u128>,
+    pending_spawns: Vec<String>,
+}
+
+impl TranscriptSummary {
+    pub fn live_activity_summary(&self, is_active: bool) -> Option<String> {
+        format_activity_summary(
+            &self.latest_steps,
+            self.current_activity.as_deref(),
+            self.total_tool_calls,
+            is_active,
+        )
+    }
+}
+
+#[derive(Default)]
+struct SummaryCache {
+    entries: HashMap<PathBuf, TranscriptSummary>,
+    order: VecDeque<PathBuf>,
+}
+
+impl SummaryCache {
+    fn touch(&mut self, path: &PathBuf) {
+        if let Some(pos) = self.order.iter().position(|p| p == path) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(path.clone());
+        while self.order.len() > MAX_SUMMARY_CACHE_ENTRIES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            }
+        }
+    }
+}
+
+fn summary_cache() -> &'static Mutex<SummaryCache> {
+    static CACHE: OnceLock<Mutex<SummaryCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(SummaryCache::default()))
+}
+
+fn format_activity_summary(
+    latest_steps: &[TodoItem],
+    current_activity: Option<&str>,
+    total_tool_calls: usize,
+    is_active: bool,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if !latest_steps.is_empty() {
+        let done = latest_steps
+            .iter()
+            .filter(|s| matches!(s.status, TodoStatus::Done))
+            .count();
+        parts.push(format!("{done}/{} шагов", latest_steps.len()));
+    }
+    if is_active {
+        if let Some(act) = current_activity {
+            parts.push(act.to_string());
+        } else if total_tool_calls > 0 {
+            parts.push(format!("вызовов: {total_tool_calls}"));
+        }
+    } else if total_tool_calls > 0 {
+        parts.push(format!("вызовов: {total_tool_calls}"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
+    }
+}
+
 impl ParsedTranscript {
     /// Formats a compact one-line live activity summary for Swarm cards and the Swarm Board.
     pub fn live_activity_summary(&self, is_active: bool) -> Option<String> {
-        let mut parts = Vec::new();
-        if !self.latest_steps.is_empty() {
-            let done = self
-                .latest_steps
-                .iter()
-                .filter(|s| matches!(s.status, TodoStatus::Done))
-                .count();
-            parts.push(format!("{done}/{} шагов", self.latest_steps.len()));
-        }
-        if is_active {
-            if let Some(act) = &self.current_activity {
-                parts.push(act.clone());
-            } else if self.total_tool_calls > 0 {
-                parts.push(format!("вызовов: {}", self.total_tool_calls));
-            }
-        } else if self.total_tool_calls > 0 {
-            parts.push(format!("вызовов: {}", self.total_tool_calls));
-        }
-        if parts.is_empty() {
-            None
-        } else {
-            Some(parts.join(" · "))
-        }
+        format_activity_summary(
+            &self.latest_steps,
+            self.current_activity.as_deref(),
+            self.total_tool_calls,
+            is_active,
+        )
     }
 }
 
@@ -366,8 +485,135 @@ fn read_transcript_append_file(path: &Path, parsed: &mut ParsedTranscript) -> st
         || parsed.current_activity != prev_activity)
 }
 
-/// Scans the parent session's `transcript.jsonl` to correlate an `invoke_subagent` or `swarm`
-/// worker name/role with its child conversation UUID when ACP omitted `child_session_id`.
+/// Reads a lightweight cached incremental summary of `transcript.jsonl`.
+///
+/// Checks `(len, mtime)` first and returns immediately in O(1) when unchanged, or parses only
+/// newly appended bytes from `byte_offset` without retaining full `TranscriptEntry` logs.
+pub fn read_transcript_summary_cached(conversation_id: &str) -> Option<TranscriptSummary> {
+    let root = brain_root_dir()?;
+    read_transcript_summary_cached_in(&root, conversation_id)
+}
+
+pub fn read_transcript_summary_cached_in(
+    base_dir: &Path,
+    conversation_id: &str,
+) -> Option<TranscriptSummary> {
+    let path = transcript_path_in(base_dir, conversation_id)?;
+    let meta = std::fs::metadata(&path).ok()?;
+    let file_len = meta.len();
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos());
+
+    if let Ok(mut guard) = summary_cache().lock()
+        && let Some(cached) = guard.entries.get(&path)
+        && cached.last_file_len == file_len
+        && cached.last_modified_ns == modified_ns
+    {
+        let out = cached.clone();
+        guard.touch(&path);
+        return Some(out);
+    }
+
+    let mut summary = summary_cache()
+        .lock()
+        .ok()
+        .and_then(|g| g.entries.get(&path).cloned())
+        .unwrap_or_default();
+
+    read_transcript_summary_append_file(&path, file_len, modified_ns, &mut summary).ok()?;
+
+    if let Ok(mut guard) = summary_cache().lock() {
+        guard.entries.insert(path.clone(), summary.clone());
+        guard.touch(&path);
+    }
+    Some(summary)
+}
+
+fn read_transcript_summary_append_file(
+    path: &Path,
+    file_len: u64,
+    modified_ns: Option<u128>,
+    summary: &mut TranscriptSummary,
+) -> std::io::Result<()> {
+    if file_len < summary.byte_offset {
+        *summary = TranscriptSummary::default();
+    } else if file_len == summary.byte_offset && summary.byte_offset > 0 {
+        summary.last_file_len = file_len;
+        summary.last_modified_ns = modified_ns;
+        return Ok(());
+    }
+
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(summary.byte_offset))?;
+
+    let mut reader = BufReader::new(file);
+    let mut buf = Vec::new();
+    let mut current_offset = summary.byte_offset;
+    let mut parsed_sink = ParsedTranscript {
+        entries: Vec::new(),
+        latest_steps: std::mem::take(&mut summary.latest_steps),
+        current_activity: summary.current_activity.take(),
+        total_tool_calls: summary.total_tool_calls,
+        model: summary.model.take(),
+        byte_offset: summary.byte_offset,
+        discovered_children: std::mem::take(&mut summary.discovered_children),
+    };
+    let mut cursor = ParseCursor {
+        pending_spawns: std::mem::take(&mut summary.pending_spawns),
+    };
+
+    loop {
+        buf.clear();
+        let n = reader.read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        if buf.len() > MAX_TRANSCRIPT_LINE_BYTES {
+            if buf.ends_with(b"\n") {
+                current_offset += n as u64;
+            }
+            continue;
+        }
+        let ended_with_newline = buf.ends_with(b"\n");
+        let text = String::from_utf8_lossy(&buf);
+        let trimmed = text.trim_end_matches(['\r', '\n']);
+        if trimmed.trim().is_empty() {
+            current_offset += n as u64;
+            continue;
+        }
+        match serde_json::from_str::<RawTranscriptLine>(trimmed) {
+            Ok(raw_line) => {
+                process_raw_line_inner(raw_line, &mut parsed_sink, &mut cursor, false);
+                current_offset += n as u64;
+            }
+            Err(_) => {
+                let at_eof = current_offset + (n as u64) >= file_len;
+                if !ended_with_newline || at_eof {
+                    break;
+                }
+                current_offset += n as u64;
+            }
+        }
+    }
+
+    summary.latest_steps = parsed_sink.latest_steps;
+    summary.current_activity = parsed_sink.current_activity;
+    summary.total_tool_calls = parsed_sink.total_tool_calls;
+    summary.model = parsed_sink.model;
+    summary.discovered_children = parsed_sink.discovered_children;
+    summary.byte_offset = current_offset;
+    summary.last_file_len = file_len;
+    summary.last_modified_ns = modified_ns;
+    summary.pending_spawns = cursor.pending_spawns;
+    Ok(())
+}
+
+/// Scans the parent session's `transcript.jsonl` (via incremental cached summary) to correlate
+/// an `invoke_subagent` or `swarm` worker name/role with its child conversation UUID when ACP
+/// omitted `child_session_id`.
 pub fn discover_child_conversation_id(
     parent_session_id: &str,
     roster_or_role: &str,
@@ -385,12 +631,12 @@ pub fn discover_child_conversation_id_in(
     if key.is_empty() {
         return None;
     }
-    let parsed = read_transcript_in(base_dir, parent_session_id)?;
-    if let Some(exact) = parsed.discovered_children.get(key) {
+    let summary = read_transcript_summary_cached_in(base_dir, parent_session_id)?;
+    if let Some(exact) = summary.discovered_children.get(key) {
         return Some(exact.clone());
     }
     let lower_key = key.to_ascii_lowercase();
-    parsed
+    summary
         .discovered_children
         .iter()
         .find(|(k, _)| k.to_ascii_lowercase() == lower_key)
@@ -401,6 +647,15 @@ fn process_raw_line(
     raw: RawTranscriptLine,
     parsed: &mut ParsedTranscript,
     cursor: &mut ParseCursor,
+) {
+    process_raw_line_inner(raw, parsed, cursor, true);
+}
+
+fn process_raw_line_inner(
+    raw: RawTranscriptLine,
+    parsed: &mut ParsedTranscript,
+    cursor: &mut ParseCursor,
+    collect_entries: bool,
 ) {
     if let Some(m) = raw
         .model
@@ -432,13 +687,15 @@ fn process_raw_line(
         if let Some(raw_text) = raw.content.as_deref() {
             let clean = unwrap_user_request(raw_text);
             if !clean.is_empty() {
-                parsed.entries.push(TranscriptEntry {
-                    step_index: raw.step_index,
-                    created_at: raw.created_at,
-                    model: raw.model,
-                    status: raw.status,
-                    kind: TranscriptEntryKind::UserMessage(clean),
-                });
+                if collect_entries {
+                    parsed.entries.push(TranscriptEntry {
+                        step_index: raw.step_index,
+                        created_at: raw.created_at,
+                        model: raw.model,
+                        status: raw.status,
+                        kind: TranscriptEntryKind::UserMessage(clean),
+                    });
+                }
                 parsed.current_activity = Some("Читает запрос…".to_string());
             }
         }
@@ -453,13 +710,15 @@ fn process_raw_line(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            parsed.entries.push(TranscriptEntry {
-                step_index: raw.step_index,
-                created_at: raw.created_at.clone(),
-                model: raw.model.clone(),
-                status: raw.status.clone(),
-                kind: TranscriptEntryKind::Thinking(thinking.to_string()),
-            });
+            if collect_entries {
+                parsed.entries.push(TranscriptEntry {
+                    step_index: raw.step_index,
+                    created_at: raw.created_at.clone(),
+                    model: raw.model.clone(),
+                    status: raw.status.clone(),
+                    kind: TranscriptEntryKind::Thinking(thinking.to_string()),
+                });
+            }
             emitted_thinking = true;
         }
 
@@ -473,13 +732,15 @@ fn process_raw_line(
                     && let Some(steps) = extract_steps_from_args(&unwrapped_args)
                 {
                     parsed.latest_steps = steps.clone();
-                    parsed.entries.push(TranscriptEntry {
-                        step_index: raw.step_index,
-                        created_at: raw.created_at.clone(),
-                        model: raw.model.clone(),
-                        status: raw.status.clone(),
-                        kind: TranscriptEntryKind::StepsUpdate(steps),
-                    });
+                    if collect_entries {
+                        parsed.entries.push(TranscriptEntry {
+                            step_index: raw.step_index,
+                            created_at: raw.created_at.clone(),
+                            model: raw.model.clone(),
+                            status: raw.status.clone(),
+                            kind: TranscriptEntryKind::StepsUpdate(steps),
+                        });
+                    }
                     last_tool_activity = Some("Обновляет план…".to_string());
                     continue;
                 }
@@ -489,19 +750,21 @@ fn process_raw_line(
                 }
 
                 let (summary, activity) = format_tool_summary_and_activity(&tc.name, &unwrapped_args);
-                let args_preview = format_args_preview(&unwrapped_args);
                 last_tool_activity = Some(activity);
-                parsed.entries.push(TranscriptEntry {
-                    step_index: raw.step_index,
-                    created_at: raw.created_at.clone(),
-                    model: raw.model.clone(),
-                    status: raw.status.clone(),
-                    kind: TranscriptEntryKind::ToolCall {
-                        name: tc.name,
-                        summary,
-                        args_preview,
-                    },
-                });
+                if collect_entries {
+                    let args_preview = format_args_preview(&unwrapped_args);
+                    parsed.entries.push(TranscriptEntry {
+                        step_index: raw.step_index,
+                        created_at: raw.created_at.clone(),
+                        model: raw.model.clone(),
+                        status: raw.status.clone(),
+                        kind: TranscriptEntryKind::ToolCall {
+                            name: tc.name,
+                            summary,
+                            args_preview,
+                        },
+                    });
+                }
             }
         }
 
@@ -519,13 +782,15 @@ fn process_raw_line(
             .filter(|s| !s.is_empty());
 
         if let Some(text) = assistant_text {
-            parsed.entries.push(TranscriptEntry {
-                step_index: raw.step_index,
-                created_at: raw.created_at.clone(),
-                model: raw.model.clone(),
-                status: raw.status.clone(),
-                kind: TranscriptEntryKind::AssistantMessage(text.to_string()),
-            });
+            if collect_entries {
+                parsed.entries.push(TranscriptEntry {
+                    step_index: raw.step_index,
+                    created_at: raw.created_at.clone(),
+                    model: raw.model.clone(),
+                    status: raw.status.clone(),
+                    kind: TranscriptEntryKind::AssistantMessage(text.to_string()),
+                });
+            }
             if last_tool_activity.is_none() && status_upper != "RUNNING" {
                 parsed.current_activity = None;
             }
@@ -550,16 +815,18 @@ fn process_raw_line(
 
     correlate_child_conversation(raw_body, &cleaned, parsed, cursor);
 
-    if !cleaned.is_empty() {
+    if collect_entries && !cleaned.is_empty() {
+        let preview = if cleaned.len() > MAX_TRANSCRIPT_TOOL_RESULT_CHARS {
+            truncate_chars(&cleaned, MAX_TRANSCRIPT_TOOL_RESULT_CHARS)
+        } else {
+            cleaned
+        };
         parsed.entries.push(TranscriptEntry {
             step_index: raw.step_index,
             created_at: raw.created_at,
             model: raw.model,
             status: raw.status,
-            kind: TranscriptEntryKind::ToolResult {
-                preview: cleaned,
-                failed,
-            },
+            kind: TranscriptEntryKind::ToolResult { preview, failed },
         });
     }
 }
@@ -572,6 +839,9 @@ pub fn unwrap_json_value(val: &Value, depth: u8) -> Value {
     }
     match val {
         Value::String(s) => {
+            if s.len() > MAX_UNWRAP_JSON_STR_BYTES {
+                return val.clone();
+            }
             let trimmed = s.trim();
             let looks_encoded = (trimmed.starts_with('"') && trimmed.ends_with('"'))
                 || (trimmed.starts_with('{') && trimmed.ends_with('}'))
@@ -1144,5 +1414,38 @@ mod tests {
         assert!(swarm_plan_path("a/b").is_none());
         assert!(transcript_path(".").is_none());
         assert!(swarm_plan_path("").is_none());
+    }
+
+    #[test]
+    fn cached_summary_tails_incrementally_and_discovers_children() {
+        let dir = temp_brain_dir("cached_summary");
+        let cid = "cached-worker-1";
+        let path = transcript_path_in(&dir, cid).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        let line1 = r#"{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"RUNNING","model":"gemini-4-hydrogen-high","tool_calls":[{"name":"swarm","args":{"action":"\"add\"","name":"\"inspector\""}}]}"#;
+        std::fs::write(&path, format!("{line1}\n")).unwrap();
+
+        let s1 = read_transcript_summary_cached_in(&dir, cid).expect("first summary");
+        assert_eq!(s1.model.as_deref(), Some("gemini-4-hydrogen-high"));
+        assert_eq!(s1.total_tool_calls, 1);
+        assert!(s1.discovered_children.is_empty());
+
+        // Cached hit on unchanged file
+        let s1_again = read_transcript_summary_cached_in(&dir, cid).expect("cached summary");
+        assert_eq!(s1_again, s1);
+
+        // Append correlation result and verify incremental read resolves child without rescanning
+        let line2 = r#"{"step_index":1,"source":"MODEL","type":"GENERIC","status":"DONE","content":"{\"name\":\"inspector\",\"conversation_id\":\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\"}"}"#;
+        std::fs::write(&path, format!("{line1}\n{line2}\n")).unwrap();
+
+        let s2 = read_transcript_summary_cached_in(&dir, cid).expect("updated summary");
+        assert_eq!(
+            s2.discovered_children.get("inspector").map(String::as_str),
+            Some("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+        );
+        assert!(s2.byte_offset > s1.byte_offset);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

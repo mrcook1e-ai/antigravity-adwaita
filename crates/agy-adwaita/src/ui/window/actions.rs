@@ -348,6 +348,7 @@ impl MainWindow {
         let w_prev = self.clone();
         let w_mcp = self.clone();
         let w_plug = self.clone();
+        let w_cust = self.clone();
         let w_toast = self.clone();
         present_preferences_dialog(
             &self.window,
@@ -386,16 +387,32 @@ impl MainWindow {
                 on_toggle_plugin_cli: Box::new(move |name, enabled| {
                     w_plug.backend.toggle_plugin_cli(name, enabled);
                 }),
+                on_customizations_changed: Box::new(move || {
+                    let w_ctx = w_cust.clone();
+                    glib::idle_add_local_once(move || w_ctx.sync_composer_context_lists());
+                }),
                 on_toast: Box::new(move |msg| w_toast.show_toast(&msg)),
             },
         );
     }
 
     fn apply_live_settings(&self, new_settings: AppSettings) {
-        let (prev_tray, prev_poll, views, save_res) = {
+        let (
+            prev_tray,
+            prev_poll,
+            dirs_changed,
+            chat_prefs_changed,
+            views,
+            save_res,
+        ) = {
             let mut st = self.state.borrow_mut();
             let prev_tray = st.config.settings.show_tray_indicator;
             let prev_poll = st.config.settings.quota_poll;
+            let dirs_changed =
+                st.config.settings.additional_dirs != new_settings.additional_dirs;
+            let chat_prefs_changed = st.config.settings.chat_width != new_settings.chat_width
+                || st.config.settings.smooth_streaming != new_settings.smooth_streaming
+                || st.config.settings.show_thinking != new_settings.show_thinking;
             let preserved_right_pane = st.config.settings.right_pane.clone();
             let preserved_win_w = st.config.settings.window_width;
             let preserved_win_h = st.config.settings.window_height;
@@ -408,29 +425,45 @@ impl MainWindow {
             st.config.settings.window_maximized = preserved_win_max;
             st.config.settings.last_active_session_id = preserved_last_sid;
             let save_res = st.config.settings.save();
-            let views: Vec<ChatView> = st.chat_views.values().cloned().collect();
-            (prev_tray, prev_poll, views, save_res)
+            let views: Vec<ChatView> = if chat_prefs_changed {
+                st.chat_views.values().cloned().collect()
+            } else {
+                Vec::new()
+            };
+            (
+                prev_tray,
+                prev_poll,
+                dirs_changed,
+                chat_prefs_changed,
+                views,
+                save_res,
+            )
         };
         if let Err(err) = save_res {
             tracing::warn!(%err, "failed to save live app settings");
             self.show_toast(&format!("Не удалось сохранить настройки: {err}"));
         }
 
-        let max_px = new_settings.chat_width.max_pixels();
-        self.start_project_clamp.set_maximum_size(max_px);
-        self.todo_strip_clamp.set_maximum_size(max_px);
-        self.composer.set_max_width(max_px);
         self.composer.set_send_key(new_settings.send_key);
         self.code_line_numbers.set(new_settings.code_line_numbers);
-        self.preview_pane
-            .set_files_additional_dirs(&new_settings.additional_dirs);
 
-        for view in views {
-            view.apply_ui_prefs(
-                max_px,
-                new_settings.smooth_streaming,
-                new_settings.show_thinking,
-            );
+        if dirs_changed {
+            self.preview_pane
+                .set_files_additional_dirs(&new_settings.additional_dirs);
+        }
+
+        if chat_prefs_changed {
+            let max_px = new_settings.chat_width.max_pixels();
+            self.start_project_clamp.set_maximum_size(max_px);
+            self.todo_strip_clamp.set_maximum_size(max_px);
+            self.composer.set_max_width(max_px);
+            for view in views {
+                view.apply_ui_prefs(
+                    max_px,
+                    new_settings.smooth_streaming,
+                    new_settings.show_thinking,
+                );
+            }
         }
 
         if new_settings.show_tray_indicator != prev_tray {

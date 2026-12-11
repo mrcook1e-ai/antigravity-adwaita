@@ -106,7 +106,7 @@ impl SubagentCornerDock {
             .margin_bottom(8)
             .margin_start(8)
             .margin_end(8)
-            .width_request(276)
+            .width_request(300)
             .build();
 
         let scroller = gtk::ScrolledWindow::builder()
@@ -197,6 +197,12 @@ impl SubagentCornerDock {
         } else {
             items.iter().filter(|s| s.status.is_active()).count()
         };
+        // On replayed historical chats with no active workers, don't float a redundant
+        // corner overlay over chat text (the inline Swarm Card & right-pane Agent tab remain).
+        if replaying && active_count == 0 {
+            self.container.set_visible(false);
+            return;
+        }
         if active_count > 0 {
             self.dismissed.set(false);
         }
@@ -310,8 +316,11 @@ impl SubagentCornerDock {
 
             top_row.append(
                 &gtk::Label::builder()
-                    .label(truncate_chars(&sa.role, 26))
+                    .label(&sa.role)
+                    .tooltip_text(&sa.role)
                     .halign(gtk::Align::Start)
+                    .hexpand(true)
+                    .width_chars(8)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
                     .css_classes(["caption", "heading"])
                     .build(),
@@ -327,7 +336,10 @@ impl SubagentCornerDock {
             if let Some(badge_txt) = badge {
                 top_row.append(
                     &gtk::Label::builder()
-                        .label(truncate_chars(&badge_txt, 18))
+                        .label(&badge_txt)
+                        .tooltip_text(&badge_txt)
+                        .ellipsize(gtk::pango::EllipsizeMode::End)
+                        .max_width_chars(14)
                         .css_classes(["caption", "subagent-type-pill"])
                         .build(),
                 );

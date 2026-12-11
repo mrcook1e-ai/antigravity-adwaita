@@ -16,12 +16,47 @@ use crate::ui::sidebar::ConnectionState;
 
 use super::{DraftSession, MainWindow, QUOTA_POST_TURN_DEBOUNCE_SECS};
 
+const MAX_EVENTS_PER_MAIN_TICK: usize = 4096;
+const MAX_MAIN_TICK_BUDGET_MS: u64 = 12;
+const BUDGET_CHECK_STRIDE: usize = 32;
+
+async fn yield_to_gtk_main_loop() {
+    let (tx, rx) = async_channel::bounded::<()>(1);
+    glib::idle_add_local_once(move || {
+        let _ = tx.try_send(());
+    });
+    let _ = rx.recv().await;
+}
+
 impl MainWindow {
     pub(super) fn wire_events(&self, event_rx: async_channel::Receiver<BackendEvent>) {
         let w = self.clone();
         glib::spawn_future_local(async move {
-            while let Ok(event) = event_rx.recv().await {
-                w.handle_backend_event(event);
+            while let Ok(first) = event_rx.recv().await {
+                let started = Instant::now();
+                w.handle_backend_event(first);
+                let mut processed = 1usize;
+
+                while processed < MAX_EVENTS_PER_MAIN_TICK {
+                    if processed % BUDGET_CHECK_STRIDE == 0
+                        && started.elapsed() >= Duration::from_millis(MAX_MAIN_TICK_BUDGET_MS)
+                    {
+                        break;
+                    }
+                    match event_rx.try_recv() {
+                        Ok(next) => {
+                            w.handle_backend_event(next);
+                            processed += 1;
+                        }
+                        Err(_) => break,
+                    }
+                }
+
+                // If more events are still queued, yield one GLib idle turn so GTK4 paints
+                // smoothly and responds to user input/Wayland pings without freezing.
+                if !event_rx.is_empty() {
+                    yield_to_gtk_main_loop().await;
+                }
             }
         });
     }
@@ -496,9 +531,7 @@ impl MainWindow {
                 if any_pinned {
                     self.rebucket_sidebar_sessions();
                 } else {
-                    for item in &added_items {
-                        self.sidebar.add_session(item, false);
-                    }
+                    self.sidebar.add_sessions_batch(&added_items);
                 }
 
                 let restore_sid = {
@@ -560,6 +593,9 @@ impl MainWindow {
                 if is_active {
                     self.sync_active_composer_controls();
                     self.sync_active_usage_pill();
+                    self.sync_active_agent_widgets();
+                    let w_ctx = self.clone();
+                    glib::idle_add_local_once(move || w_ctx.sync_composer_context_lists());
                 }
                 self.sync_stats_and_tray();
             }
@@ -571,11 +607,12 @@ impl MainWindow {
                     let mut st = self.state.borrow_mut();
                     if let Some(item) = st.sessions.get_mut(&session_id) {
                         item.is_loading = false;
+                        item.is_loaded = false;
                     }
                     st.chat_views.get(&session_id).cloned()
                 };
                 if let Some(chat_view) = view {
-                    chat_view.set_replaying(false);
+                    chat_view.abort_replay();
                     chat_view.append_error(&message);
                 }
                 self.show_toast(&message);
@@ -623,6 +660,8 @@ impl MainWindow {
                     st.session_order.insert(0, session_id.clone());
                     st.sessions.insert(session_id.clone(), item);
                     st.chat_views.insert(session_id.clone(), chat_view);
+                    st.chat_view_lru.retain(|id| id != &session_id);
+                    st.chat_view_lru.push_back(session_id.clone());
                 }
                 self.composer.set_creating_session(false);
                 self.switch_to_session(&session_id);
@@ -662,6 +701,9 @@ impl MainWindow {
             BackendEvent::PromptStarted { session_id } => {
                 self.set_session_status(&session_id, SessionStatus::Thinking, false);
                 self.sync_active_composer_streaming();
+                if self.state.borrow().active_session_id.as_deref() == Some(session_id.as_str()) {
+                    self.sync_active_agent_widgets();
+                }
             }
             BackendEvent::SessionUpdate(notif) => {
                 let sid = notif.session_id.clone();
@@ -707,10 +749,12 @@ impl MainWindow {
                             }
                             st.active_session_id.as_deref() == Some(sid.as_str())
                         };
-                        if is_active {
-                            self.sync_active_usage_pill();
+                        if !is_replaying {
+                            if is_active {
+                                self.sync_active_usage_pill();
+                            }
+                            self.sync_stats_and_tray();
                         }
-                        self.sync_stats_and_tray();
                     }
                     SessionUpdate::CurrentModeUpdate { current_mode_id } => {
                         let is_active = {
@@ -722,7 +766,7 @@ impl MainWindow {
                             }
                             st.active_session_id.as_deref() == Some(sid.as_str())
                         };
-                        if is_active {
+                        if is_active && !is_replaying {
                             self.sync_active_composer_controls();
                         }
                     }
@@ -734,13 +778,15 @@ impl MainWindow {
                             }
                             st.active_session_id.as_deref() == Some(sid.as_str())
                         };
-                        if is_active {
+                        if is_active && !is_replaying {
                             self.sync_active_composer_controls();
                         }
                     }
                     SessionUpdate::AvailableCommandsUpdate { available_commands } => {
                         self.state.borrow_mut().available_commands = available_commands.clone();
-                        self.sync_composer_context_lists();
+                        if !is_replaying {
+                            self.sync_composer_context_lists();
+                        }
                     }
                     _ => {}
                 }
@@ -842,6 +888,7 @@ impl MainWindow {
                 self.sync_active_composer_streaming();
                 if is_active {
                     self.sync_active_usage_pill();
+                    self.sync_active_agent_widgets();
                 }
                 self.sync_stats_and_tray();
                 if should_refresh_quota {

@@ -8,7 +8,7 @@ mod preview_bridge;
 mod sessions;
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -88,6 +88,7 @@ struct WindowState {
     session_order: Vec<String>,
     sessions: HashMap<String, SessionSummaryItem>,
     chat_views: HashMap<String, ChatView>,
+    chat_view_lru: VecDeque<String>,
 }
 
 /// Pure flat Antigravity App-inspired main window:
@@ -180,6 +181,8 @@ impl MainWindow {
         let stack = gtk::Stack::builder()
             .transition_type(gtk::StackTransitionType::Crossfade)
             .transition_duration(120)
+            .hhomogeneous(false)
+            .vhomogeneous(false)
             .vexpand(true)
             .hexpand(true)
             .visible(false)
@@ -571,6 +574,7 @@ fn build_initial_window_state(
         session_order: Vec::new(),
         sessions: HashMap::new(),
         chat_views: HashMap::new(),
+        chat_view_lru: VecDeque::new(),
     }))
 }
 
@@ -580,7 +584,6 @@ fn build_stats_window(
 ) -> StatsWindow {
     let c_refresh = Rc::clone(window_cell);
     let c_reset = Rc::clone(window_cell);
-    let c_auth = Rc::clone(window_cell);
     let c_prefs = Rc::clone(window_cell);
     StatsWindow::new(
         app,
@@ -592,12 +595,6 @@ fn build_stats_window(
         move || {
             if let Some(w) = c_reset.get() {
                 w.reset_lifetime_stats();
-            }
-        },
-        move |method_id| {
-            if let Some(w) = c_auth.get() {
-                w.show_toast("Запуск авторизации ACP…");
-                w.backend.authenticate(method_id);
             }
         },
         move || {

@@ -8,6 +8,7 @@ pub struct TopBlockSpan {
     pub start: usize,
     pub end: usize,
     pub is_code_block: bool,
+    pub is_table: bool,
 }
 
 /// Splits `src` into top-level Markdown block byte ranges via `pulldown-cmark`.
@@ -16,6 +17,7 @@ pub fn split_top_level_blocks(src: &str) -> Vec<TopBlockSpan> {
     let mut depth: usize = 0;
     let mut current_start: usize = 0;
     let mut current_is_code = false;
+    let mut current_is_table = false;
 
     for (event, range) in Parser::new_ext(src, md_options()).into_offset_iter() {
         match event {
@@ -23,6 +25,7 @@ pub fn split_top_level_blocks(src: &str) -> Vec<TopBlockSpan> {
                 if depth == 0 {
                     current_start = range.start;
                     current_is_code = matches!(tag, Tag::CodeBlock(_));
+                    current_is_table = matches!(tag, Tag::Table(_));
                 }
                 depth += 1;
             }
@@ -34,6 +37,7 @@ pub fn split_top_level_blocks(src: &str) -> Vec<TopBlockSpan> {
                             start: current_start,
                             end: range.end,
                             is_code_block: current_is_code,
+                            is_table: current_is_table,
                         });
                     }
                 }
@@ -43,6 +47,7 @@ pub fn split_top_level_blocks(src: &str) -> Vec<TopBlockSpan> {
                     start: range.start,
                     end: range.end,
                     is_code_block: false,
+                    is_table: false,
                 });
             }
             _ => {}
@@ -50,6 +55,33 @@ pub fn split_top_level_blocks(src: &str) -> Vec<TopBlockSpan> {
     }
 
     spans
+}
+
+/// Computes how many leading blocks in `blocks` are safe to permanently commit during streaming.
+///
+/// A GFM table is never committed while the immediately following trailing text still sits on
+/// the next line without a blank-line separator (`\n\n`), because a partial next row (e.g.
+/// before its first `|` arrives) can temporarily parse as a trailing paragraph and otherwise
+/// split the table into a frozen 1-row table plus raw pipe text.
+pub fn streaming_commit_count(
+    tail_slice: &str,
+    blocks: &[TopBlockSpan],
+    finished: bool,
+) -> usize {
+    if finished {
+        return blocks.len();
+    }
+    let mut commit = blocks.len().saturating_sub(1);
+    while commit > 0 && blocks[commit - 1].is_table {
+        let after_table = tail_slice.get(blocks[commit - 1].end..).unwrap_or("");
+        let has_blank_line = after_table.contains("\n\n") || after_table.contains("\r\n\r\n");
+        let has_completed_following_block = commit + 1 < blocks.len();
+        if has_blank_line || has_completed_following_block {
+            break;
+        }
+        commit -= 1;
+    }
+    commit
 }
 
 /// Extracts `(info_string, code_body)` if `block_src` parses as a single top-level code block.
@@ -126,7 +158,100 @@ pub fn take_smooth_prefix(pending: &mut String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_single_code_block, split_top_level_blocks, take_smooth_prefix};
+    use super::{
+        parse_single_code_block, split_top_level_blocks, streaming_commit_count, take_smooth_prefix,
+    };
+
+    #[test]
+    fn streaming_table_never_commits_prematurely_mid_row() {
+        let full = "Введение:\n\n\
+Сценарий | `raw` | Сейчас (`raw * 0.1`) | Реальность\n\
+--- | ---: | ---: | ---\n\
+Закрыл шторы | 6 | `0.6 lux` | ~5–10 люкс\n\
+Включил свет | 200 | `20.0 lux` | ~200–300 люкс\n\
+Фонарик | 1200 | `120.0 lux` | ~1200 люкс\n\n\
+Готово.";
+
+        let mut committed = 0usize;
+        let mut committed_table_slices: Vec<String> = Vec::new();
+
+        for (byte_end, _) in full.char_indices().skip(1) {
+            let partial = &full[..byte_end];
+            let tail = &partial[committed..];
+            let blocks = split_top_level_blocks(tail);
+            if blocks.is_empty() {
+                continue;
+            }
+            let cc = streaming_commit_count(tail, &blocks, false);
+            if cc > 0 {
+                for b in &blocks[..cc] {
+                    if b.is_table {
+                        committed_table_slices.push(tail[b.start..b.end].to_string());
+                    }
+                }
+                committed += blocks[cc - 1].end;
+            }
+        }
+
+        // Final flush
+        let tail = &full[committed..];
+        let blocks = split_top_level_blocks(tail);
+        for b in &blocks {
+            if b.is_table {
+                committed_table_slices.push(tail[b.start..b.end].to_string());
+            }
+        }
+
+        assert_eq!(
+            committed_table_slices.len(),
+            1,
+            "table must commit as one complete block, got: {committed_table_slices:?}"
+        );
+        assert!(committed_table_slices[0].contains("Закрыл шторы"));
+        assert!(committed_table_slices[0].contains("Включил свет"));
+        assert!(committed_table_slices[0].contains("Фонарик"));
+
+        // Also verify leading-pipe tables streamed character-by-character without blank lines
+        let piped = "| Сценарий | `raw` | Сейчас (`raw * 0.1`) | Реальность |\n\
+| --- | ---: | ---: | --- |\n\
+| Закрыл шторы | 6 | `0.6 lux` | ~5–10 люкс (полумрак за шторами; `0.6` — это лунная ночь) |\n\
+| Включил свет | 200 | `20.0 lux` | ~200–300 люкс |\n\
+| Фонарик | 1200 | `120.0 lux` | ~1200 люкс |\n\
+Итог без пустой строки.";
+
+        let mut committed2 = 0usize;
+        let mut table_count2 = 0usize;
+        let mut table_src2 = String::new();
+        for (byte_end, _) in piped.char_indices().skip(1) {
+            let partial = &piped[..byte_end];
+            let tail = &partial[committed2..];
+            let blocks = split_top_level_blocks(tail);
+            if blocks.is_empty() {
+                continue;
+            }
+            let cc = streaming_commit_count(tail, &blocks, false);
+            if cc > 0 {
+                for b in &blocks[..cc] {
+                    if b.is_table {
+                        table_count2 += 1;
+                        table_src2.push_str(&tail[b.start..b.end]);
+                    }
+                }
+                committed2 += blocks[cc - 1].end;
+            }
+        }
+        let tail = &piped[committed2..];
+        for b in split_top_level_blocks(tail) {
+            if b.is_table {
+                table_count2 += 1;
+                table_src2.push_str(&tail[b.start..b.end]);
+            }
+        }
+        assert_eq!(table_count2, 1);
+        assert!(table_src2.contains("Закрыл шторы"));
+        assert!(table_src2.contains("Включил свет"));
+        assert!(table_src2.contains("Фонарик"));
+    }
 
     #[test]
     fn splits_top_level_blocks_with_utf8_and_unclosed_code_fence() {

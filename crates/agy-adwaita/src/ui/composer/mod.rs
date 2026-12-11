@@ -66,7 +66,7 @@ pub struct Composer {
     shell: gtk::Box,
     attachments_scroll: gtk::ScrolledWindow,
     attachments_box: gtk::Box,
-    shell_badge: gtk::Box,
+    shell_badge: gtk::Button,
     text_view: gtk::TextView,
     placeholder: gtk::Label,
     controls_box: gtk::Box,
@@ -115,28 +115,35 @@ impl Composer {
         let att_widgets = build_attachments_strip();
         main_area.append(&att_widgets.scroll);
 
-        // Input row: optional `$` Shell Mode pill + TextView overlay
+        // Input row: optional `!` Shell Mode pill aligned with the first text line + TextView overlay
         let input_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(6)
+            .spacing(8)
             .valign(gtk::Align::Start)
             .build();
 
-        let shell_badge = gtk::Box::builder()
+        let shell_badge_inner = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(4)
             .valign(gtk::Align::Center)
-            .margin_top(4)
-            .visible(false)
-            .css_classes(["composer-shell-badge"])
             .build();
-        shell_badge.append(&gtk::Image::from_icon_name("agy-terminal-symbolic"));
-        shell_badge.append(
+        shell_badge_inner.append(&gtk::Image::from_icon_name("agy-terminal-symbolic"));
+        shell_badge_inner.append(
             &gtk::Label::builder()
                 .label("!")
                 .css_classes(["caption", "monospace", "heading"])
                 .build(),
         );
+        let shell_badge = gtk::Button::builder()
+            .child(&shell_badge_inner)
+            .tooltip_text("Режим терминала (нажмите или Esc для выхода)")
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Start)
+            .margin_top(2)
+            .focus_on_click(false)
+            .visible(false)
+            .css_classes(["flat", "composer-shell-badge"])
+            .build();
 
         let text_view = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
@@ -293,11 +300,15 @@ impl Composer {
         self.shell_badge.set_visible(enabled);
         if enabled {
             self.shell.add_css_class("composer-shell-bash");
+            self.text_view.add_css_class("composer-input-shell");
+            self.placeholder.add_css_class("composer-input-shell");
             self.placeholder
                 .set_label("Команда терминала (Enter — выполнить, Esc — выход)…");
             self.hide_autocomplete();
         } else {
             self.shell.remove_css_class("composer-shell-bash");
+            self.text_view.remove_css_class("composer-input-shell");
+            self.placeholder.remove_css_class("composer-input-shell");
             self.placeholder
                 .set_label("Спросите что угодно… (@ файлы, / команды, ! терминал)");
         }
@@ -481,7 +492,9 @@ impl Composer {
                 }
             };
             if should_send {
-                if !this.is_streaming.get() && !this.is_busy_creating.get() {
+                if this.shell_mode.get()
+                    || (!this.is_streaming.get() && !this.is_busy_creating.get())
+                {
                     this.trigger_send();
                 }
                 return glib::Propagation::Stop;
@@ -489,6 +502,14 @@ impl Composer {
             glib::Propagation::Proceed
         });
         self.text_view.add_controller(key_ctrl);
+
+        {
+            let this = self.clone();
+            self.shell_badge.connect_clicked(move |_| {
+                this.set_shell_mode(false);
+                this.focus_input();
+            });
+        }
 
         let this = self.clone();
         self.action_btn.connect_clicked(move |_| {

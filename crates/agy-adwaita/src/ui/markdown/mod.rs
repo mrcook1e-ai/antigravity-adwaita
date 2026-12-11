@@ -24,7 +24,8 @@ pub use inline::inline_markdown_to_pango;
 pub use inline::{InlineMarkupBuilder, escape_pango_markup};
 #[allow(unused_imports)]
 pub use pacer::{
-    TopBlockSpan, parse_single_code_block, split_top_level_blocks, take_smooth_prefix,
+    TopBlockSpan, parse_single_code_block, split_top_level_blocks, streaming_commit_count,
+    take_smooth_prefix,
 };
 
 /// Shared callbacks passed from `MainWindow` into rendered Markdown widgets.
@@ -41,14 +42,15 @@ pub struct MarkdownCallbacks {
 }
 
 pub(super) fn md_options() -> Options {
+    // Deliberately omit ENABLE_SUBSCRIPT (`~`) and ENABLE_SUPERSCRIPT (`^`):
+    // agents constantly write `~5–10 люкс`, `~/.config`, and `^1.0` in tables and prose,
+    // while explicit HTML `<sub>`/`<sup>` and LaTeX `$x^2$` / `$H_2O$` remain supported.
     Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_MATH
         | Options::ENABLE_GFM
-        | Options::ENABLE_SUPERSCRIPT
-        | Options::ENABLE_SUBSCRIPT
 }
 
 enum TailKind {
@@ -158,11 +160,7 @@ impl MarkdownView {
             return;
         }
 
-        let commit_count = if finished {
-            blocks.len()
-        } else {
-            blocks.len().saturating_sub(1)
-        };
+        let commit_count = streaming_commit_count(tail_slice, &blocks, finished);
 
         let base_offset = self.committed_offset;
 
@@ -220,18 +218,22 @@ impl MarkdownView {
             return;
         }
 
-        // 2. Render or update only the single mutable trailing block
-        let last_blk = &blocks[blocks.len() - 1];
-        let abs_start = base_offset + last_blk.start;
-        let last_src = &tail_slice[last_blk.start..last_blk.end];
-        update_tail_block(
-            &self.container,
-            &self.callbacks,
-            &mut self.tail,
-            abs_start,
-            last_blk.is_code_block,
-            last_src,
-        );
+        // 2. Render or update the mutable uncommitted trailing slice
+        if commit_count < blocks.len() {
+            let first_uncommitted = &blocks[commit_count];
+            let abs_start = base_offset + first_uncommitted.start;
+            let is_single_code =
+                commit_count + 1 == blocks.len() && first_uncommitted.is_code_block;
+            let last_src = &tail_slice[first_uncommitted.start..];
+            update_tail_block(
+                &self.container,
+                &self.callbacks,
+                &mut self.tail,
+                abs_start,
+                is_single_code,
+                last_src,
+            );
+        }
     }
 }
 

@@ -13,7 +13,9 @@ use tracing::{debug, trace, warn};
 use crate::error::{AcpError, Result, rpc_codes};
 use crate::protocol::{JsonRpcErrorObject, RequestId};
 
-const INCOMING_CHANNEL_CAPACITY: usize = 512;
+const INCOMING_CHANNEL_CAPACITY: usize = 2048;
+const READER_LINE_SHRINK_THRESHOLD: usize = 256 * 1024;
+const READER_LINE_SHRINK_TARGET: usize = 64 * 1024;
 
 /// Configuration for [`JsonRpcTransport`].
 #[derive(Debug, Clone)]
@@ -444,6 +446,9 @@ async fn reader_task<R>(
     let mut line = String::new();
     loop {
         line.clear();
+        if line.capacity() > READER_LINE_SHRINK_THRESHOLD {
+            line.shrink_to(READER_LINE_SHRINK_TARGET);
+        }
         match reader.read_line(&mut line).await {
             Ok(0) => {
                 debug!("ACP reader reached EOF");
@@ -479,14 +484,14 @@ async fn reader_task<R>(
 }
 
 async fn dispatch_incoming(
-    msg: Value,
+    mut msg: Value,
     pending: &PendingMap,
     outbound_tx: &mpsc::UnboundedSender<OutboundFrame>,
     req_tx: &mpsc::Sender<IncomingRequest>,
     notif_tx: &mpsc::Sender<IncomingNotification>,
     wire_logger: &Option<Arc<WireLogger>>,
 ) {
-    let Some(obj) = msg.as_object() else {
+    let Some(obj) = msg.as_object_mut() else {
         warn!("Ignoring non-object JSON-RPC frame");
         return;
     };
@@ -505,8 +510,8 @@ async fn dispatch_incoming(
                 warn!(id = %req_id, "Received JSON-RPC response for unknown or timed-out request");
                 return;
             };
-            if let Some(err_val) = obj.get("error") {
-                match serde_json::from_value::<JsonRpcErrorObject>(err_val.clone()) {
+            if let Some(err_val) = obj.remove("error") {
+                match serde_json::from_value::<JsonRpcErrorObject>(err_val) {
                     Ok(rpc_err) => {
                         let _ = tx.send(Err(AcpError::Rpc {
                             code: rpc_err.code,
@@ -521,13 +526,13 @@ async fn dispatch_incoming(
                     }
                 }
             } else {
-                let result = obj.get("result").cloned().unwrap_or(Value::Null);
+                let result = obj.remove("result").unwrap_or(Value::Null);
                 let _ = tx.send(Ok(result));
             }
         }
         // Incoming Agent -> Client request
         (Some(method), Some(req_id)) => {
-            let params = obj.get("params").cloned().unwrap_or(Value::Null);
+            let params = obj.remove("params").unwrap_or(Value::Null);
             let responder = RequestResponder {
                 id: req_id.clone(),
                 outbound_tx: outbound_tx.clone(),
@@ -551,7 +556,7 @@ async fn dispatch_incoming(
         }
         // Incoming Agent -> Client notification
         (Some(method), None) => {
-            let params = obj.get("params").cloned().unwrap_or(Value::Null);
+            let params = obj.remove("params").unwrap_or(Value::Null);
             if notif_tx
                 .send(IncomingNotification { method, params })
                 .await

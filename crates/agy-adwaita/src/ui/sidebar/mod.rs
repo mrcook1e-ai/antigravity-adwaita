@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use agy_acp::{AccountInfo, AuthMethod, QuotaSnapshot};
 use gtk4 as gtk;
 use gtk::prelude::*;
 use libadwaita as adw;
@@ -43,6 +44,16 @@ pub enum ProjectAction {
     OpenExternal,
 }
 
+/// Account, auth, and quota snapshot rendered in the sidebar account footer.
+#[derive(Clone, Default)]
+pub struct SidebarAccountData {
+    pub account: AccountInfo,
+    pub auth_required: bool,
+    pub auth_methods: Vec<AuthMethod>,
+    pub connection_summary: String,
+    pub quota: Option<QuotaSnapshot>,
+}
+
 /// Typed events emitted by [`Sidebar`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidebarEvent {
@@ -63,7 +74,8 @@ pub enum SidebarEvent {
     NewChatInProject(PathBuf),
     RemoveProject(PathBuf),
     ProjectAction(PathBuf, ProjectAction),
-    StatusClicked(ConnectionState),
+    Authenticate(String),
+    Reconnect,
     ToggleProjectCollapse(PathBuf, bool),
 }
 
@@ -89,13 +101,18 @@ pub(in crate::ui::sidebar) fn emit_sidebar_event(
 #[derive(Clone)]
 pub struct Sidebar {
     root: adw::ToolbarView,
+    search_toggle_btn: gtk::ToggleButton,
+    search_revealer: gtk::Revealer,
     search_entry: gtk::SearchEntry,
+    search_empty_label: gtk::Label,
     pub(in crate::ui::sidebar) search_query: Rc<RefCell<String>>,
+    projects_header_row: gtk::Box,
     projects_box: gtk::Box,
     other_section: gtk::Box,
     other_header_label: gtk::Label,
     other_header_chevron: gtk::Image,
     other_revealer: gtk::Revealer,
+    other_user_expanded: Rc<Cell<bool>>,
     other_list_box: gtk::ListBox,
     other_toggle_btn: gtk::Button,
     other_expanded_all: Rc<Cell<bool>>,
@@ -114,12 +131,21 @@ pub struct Sidebar {
 impl Sidebar {
     pub fn new() -> Self {
         let event_handler: SidebarEventHandler = Rc::new(RefCell::new(None));
-        let (sb_header, search_entry) = build_header_bar(&event_handler);
+        let (sb_header, search_toggle_btn, search_revealer, search_entry) =
+            build_header_and_search(&event_handler);
         let search_query = Rc::new(RefCell::new(String::new()));
         let inbox = Rc::new(inbox::build_inbox());
 
         let (section_row, projects_box) = build_projects_header(&event_handler);
         let other = build_other_section();
+        let search_empty_label = gtk::Label::builder()
+            .label("Ничего не найдено")
+            .halign(gtk::Align::Center)
+            .margin_top(24)
+            .margin_bottom(12)
+            .visible(false)
+            .css_classes(["dim-label", "caption"])
+            .build();
 
         // Unified horizontal margins (`start = 10`, `end = 12` to keep clear of overlay scrollbar)
         let list_container = gtk::Box::builder()
@@ -135,6 +161,7 @@ impl Sidebar {
         list_container.append(&section_row);
         list_container.append(&projects_box);
         list_container.append(&other.section);
+        list_container.append(&search_empty_label);
 
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -145,21 +172,33 @@ impl Sidebar {
 
         let footer = Rc::new(footer::build_footer());
 
+        let top_bar_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .build();
+        top_bar_box.append(&sb_header);
+        top_bar_box.append(&search_revealer);
+
         let root = adw::ToolbarView::new();
         root.add_css_class("sidebar-pane");
-        root.add_top_bar(&sb_header);
+        root.add_top_bar(&top_bar_box);
         root.set_content(Some(&scroller));
         root.add_bottom_bar(&footer.container);
 
         let sidebar = Self {
             root,
+            search_toggle_btn: search_toggle_btn.clone(),
+            search_revealer: search_revealer.clone(),
             search_entry: search_entry.clone(),
+            search_empty_label,
             search_query: Rc::clone(&search_query),
+            projects_header_row: section_row,
             projects_box,
             other_section: other.section,
             other_header_label: other.header_label,
             other_header_chevron: other.header_chevron,
             other_revealer: other.revealer,
+            other_user_expanded: other.user_expanded,
             other_list_box: other.list_box,
             other_toggle_btn: other.toggle_btn.clone(),
             other_expanded_all: Rc::new(Cell::new(false)),
@@ -176,11 +215,33 @@ impl Sidebar {
         };
 
         {
+            let rev = search_revealer.clone();
+            let entry = search_entry.clone();
+            search_toggle_btn.connect_toggled(move |btn| {
+                let active = btn.is_active();
+                rev.set_reveal_child(active);
+                if active {
+                    entry.grab_focus();
+                    entry.select_region(0, -1);
+                } else if !entry.text().is_empty() {
+                    entry.set_text("");
+                }
+            });
+        }
+        {
+            let toggle_btn = search_toggle_btn.clone();
+            search_entry.connect_stop_search(move |entry| {
+                if !entry.text().is_empty() {
+                    entry.set_text("");
+                }
+                toggle_btn.set_active(false);
+            });
+        }
+        {
             let sb = sidebar.clone();
             search_entry.connect_search_changed(move |entry| {
                 *search_query.borrow_mut() = entry.text().trim().to_ascii_lowercase();
-                sb.refresh_all_project_sections();
-                sb.refresh_other_visibility();
+                sb.refresh_all_visibility();
             });
         }
 
@@ -219,12 +280,23 @@ impl Sidebar {
     }
 
     pub fn focus_search(&self) {
-        self.search_entry.grab_focus();
+        if !self.search_toggle_btn.is_active() {
+            self.search_toggle_btn.set_active(true);
+        } else {
+            self.search_revealer.set_reveal_child(true);
+            self.search_entry.grab_focus();
+            self.search_entry.select_region(0, -1);
+        }
     }
 
     /// Updates the footer ACP connection indicator (colored dot + short label + tooltip details).
     pub fn set_connection_state(&self, state: ConnectionState, tooltip: Option<&str>) {
         footer::set_connection_state(&self.footer, &self.connection_state, state, tooltip);
+    }
+
+    /// Updates the footer account tile, popover metadata, and compact 5h quota indicator.
+    pub fn set_account_data(&self, data: SidebarAccountData) {
+        footer::set_account_data(&self.footer, &self.connection_state, data);
     }
 
     pub fn set_project_git_branch(
@@ -273,6 +345,9 @@ impl Sidebar {
             .cloned()
             .collect();
 
+        if !to_remove.is_empty() {
+            self.dismiss_active_popover();
+        }
         for path in to_remove {
             if let Some(sec) = self.project_sections.borrow_mut().remove(&path) {
                 self.projects_box.remove(&sec.container);
@@ -307,8 +382,18 @@ impl Sidebar {
         }
     }
 
+    fn dismiss_active_popover(&self) {
+        if let Some(pop) = self.active_popover.borrow_mut().take() {
+            pop.popdown();
+            if pop.parent().is_some() {
+                pop.unparent();
+            }
+        }
+    }
+
     /// Re-buckets existing session rows after projects are added or removed.
     pub fn rebucket_sessions(&self, sessions: &[SessionSummaryItem], active_session: Option<&str>) {
+        self.dismiss_active_popover();
         *self.suppress_select.borrow_mut() = true;
         for w in self.rows.borrow().values() {
             w.parent_list.remove(&w.row);
@@ -321,17 +406,27 @@ impl Sidebar {
         sorted.sort_by_key(|s| !s.pinned);
 
         for item in sorted {
-            self.add_session(item, false);
+            self.insert_session_row_inner(item, false);
         }
-        self.refresh_all_project_sections();
-        self.refresh_other_visibility();
+        self.refresh_all_visibility();
         self.select_session(active_session);
     }
 
-    pub fn add_session(&self, item: &SessionSummaryItem, prepend: bool) {
+    /// Inserts multiple historical sessions in one batch and refreshes sidebar visibility once.
+    pub fn add_sessions_batch(&self, items: &[SessionSummaryItem]) {
+        if items.is_empty() {
+            return;
+        }
+        for item in items {
+            self.insert_session_row_inner(item, false);
+        }
+        self.refresh_all_visibility();
+    }
+
+    fn insert_session_row_inner(&self, item: &SessionSummaryItem, prepend: bool) -> Option<PathBuf> {
         if self.rows.borrow().contains_key(&item.session_id) {
             self.update_session(item);
-            return;
+            return None;
         }
 
         let matched_project = {
@@ -354,6 +449,7 @@ impl Sidebar {
             parent_project.clone(),
             prepend,
             &self.event_handler,
+            &self.active_popover,
         );
 
         self.row_to_session
@@ -362,18 +458,12 @@ impl Sidebar {
         self.rows
             .borrow_mut()
             .insert(item.session_id.clone(), widgets);
+        parent_project
+    }
 
-        if let Some(proj_path) = parent_project {
-            if let Some(sec) = self.project_sections.borrow().get(&proj_path) {
-                refresh_project_section(
-                    sec,
-                    &self.search_query.borrow(),
-                    &self.row_to_session.borrow(),
-                    &self.rows.borrow(),
-                );
-            }
-        }
-        self.refresh_other_visibility();
+    pub fn add_session(&self, item: &SessionSummaryItem, prepend: bool) {
+        let _ = self.insert_session_row_inner(item, prepend);
+        self.refresh_all_visibility();
     }
 
     pub fn update_session(&self, item: &SessionSummaryItem) {
@@ -405,12 +495,17 @@ impl Sidebar {
         *self.suppress_select.borrow_mut() = false;
 
         if selected_in_other && !self.other_revealer.reveals_child() {
+            self.other_user_expanded.set(true);
             self.other_revealer.set_reveal_child(true);
             self.other_header_chevron
                 .set_icon_name(Some("agy-chevron-down-symbolic"));
         }
         if let Some(proj) = selected_project {
             if let Some(sec) = self.project_sections.borrow().get(&proj) {
+                if !sec.revealer.reveals_child() {
+                    sec.user_collapsed.set(false);
+                    sec.revealer.set_reveal_child(true);
+                }
                 refresh_project_section(
                     sec,
                     &self.search_query.borrow(),
@@ -423,14 +518,14 @@ impl Sidebar {
     }
 
     pub fn remove_session(&self, session_id: &str) {
+        self.dismiss_active_popover();
         *self.suppress_select.borrow_mut() = true;
         if let Some(w) = self.rows.borrow_mut().remove(session_id) {
             self.row_to_session.borrow_mut().remove(&w.row);
             w.parent_list.remove(&w.row);
         }
         *self.suppress_select.borrow_mut() = false;
-        self.refresh_all_project_sections();
-        self.refresh_other_visibility();
+        self.refresh_all_visibility();
     }
 
     pub(in crate::ui::sidebar) fn wire_listbox_selection(&self, lb: &gtk::ListBox) {
@@ -463,16 +558,28 @@ impl Sidebar {
         });
     }
 
-    fn refresh_all_project_sections(&self) {
+    fn refresh_all_visibility(&self) {
+        let project_matches = self.refresh_all_project_sections();
+        let other_matches = self.refresh_other_visibility();
+        let filtering = !self.search_query.borrow().is_empty();
+        self.projects_header_row
+            .set_visible(!filtering || project_matches > 0);
+        self.search_empty_label
+            .set_visible(filtering && project_matches == 0 && other_matches == 0);
+    }
+
+    fn refresh_all_project_sections(&self) -> usize {
         let q = self.search_query.borrow();
         let r2s = self.row_to_session.borrow();
         let rows = self.rows.borrow();
+        let mut total = 0usize;
         for sec in self.project_sections.borrow().values() {
-            refresh_project_section(sec, &q, &r2s, &rows);
+            total += refresh_project_section(sec, &q, &r2s, &rows);
         }
+        total
     }
 
-    fn refresh_other_visibility(&self) {
+    fn refresh_other_visibility(&self) -> usize {
         let q = self.search_query.borrow();
         let r2s = self.row_to_session.borrow();
         let rows = self.rows.borrow();
@@ -489,16 +596,25 @@ impl Sidebar {
         if total > 0 {
             self.other_header_label
                 .set_label(&format!("Разговоры ({total})"));
-            if !q.is_empty() {
-                self.other_revealer.set_reveal_child(true);
-                self.other_header_chevron
-                    .set_icon_name(Some("agy-chevron-down-symbolic"));
-            }
+            let should_reveal = if !q.is_empty() {
+                true
+            } else {
+                self.other_user_expanded.get()
+            };
+            self.other_revealer.set_reveal_child(should_reveal);
+            self.other_header_chevron.set_icon_name(Some(if should_reveal {
+                "agy-chevron-down-symbolic"
+            } else {
+                "agy-chevron-right-symbolic"
+            }));
         }
+        total
     }
 }
 
-fn build_header_bar(event_handler: &SidebarEventHandler) -> (adw::HeaderBar, gtk::SearchEntry) {
+fn build_header_and_search(
+    event_handler: &SidebarEventHandler,
+) -> (adw::HeaderBar, gtk::ToggleButton, gtk::Revealer, gtk::SearchEntry) {
     // Matching top HeaderBar drag region + clean flat sidebar toggle
     let sb_header = adw::HeaderBar::builder()
         .show_start_title_buttons(false)
@@ -517,7 +633,6 @@ fn build_header_bar(event_handler: &SidebarEventHandler) -> (adw::HeaderBar, gtk
     hide_sb_btn.connect_clicked(move |_| emit_sidebar_event(&eh_toggle, SidebarEvent::ToggleSidebar));
     sb_header.pack_start(&hide_sb_btn);
 
-    // Compact header: [hide sidebar] [search …] [new chat]
     let new_btn = gtk::Button::builder()
         .icon_name("agy-plus-symbolic")
         .tooltip_text("Новый чат (Ctrl+N)")
@@ -528,17 +643,34 @@ fn build_header_bar(event_handler: &SidebarEventHandler) -> (adw::HeaderBar, gtk
     new_btn.connect_clicked(move |_| emit_sidebar_event(&eh_new, SidebarEvent::NewChat));
     sb_header.pack_end(&new_btn);
 
-    // Compact search entry for filtering sessions across projects
-    let search_entry = gtk::SearchEntry::builder()
-        .placeholder_text("Поиск по чатам")
+    let search_toggle_btn = gtk::ToggleButton::builder()
+        .icon_name("agy-search-symbolic")
         .tooltip_text("Поиск по чатам (Ctrl+Shift+F)")
+        .focus_on_click(false)
+        .css_classes(["flat"])
+        .build();
+    sb_header.pack_end(&search_toggle_btn);
+
+    // Collapsible full-width search bar tucked directly beneath the sidebar header
+    let search_entry = gtk::SearchEntry::builder()
+        .placeholder_text("Поиск по чатам…")
+        .tooltip_text("Поиск по чатам (Esc — закрыть)")
         .hexpand(true)
-        .valign(gtk::Align::Center)
+        .width_chars(0)
+        .margin_start(10)
+        .margin_end(10)
+        .margin_bottom(6)
         .css_classes(["sidebar-search-entry"])
         .build();
-    sb_header.set_title_widget(Some(&search_entry));
 
-    (sb_header, search_entry)
+    let search_revealer = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideDown)
+        .transition_duration(130)
+        .reveal_child(false)
+        .child(&search_entry)
+        .build();
+
+    (sb_header, search_toggle_btn, search_revealer, search_entry)
 }
 
 fn build_projects_header(event_handler: &SidebarEventHandler) -> (gtk::Box, gtk::Box) {
@@ -583,6 +715,7 @@ struct OtherSectionWidgets {
     header_label: gtk::Label,
     header_chevron: gtk::Image,
     revealer: gtk::Revealer,
+    user_expanded: Rc<Cell<bool>>,
     list_box: gtk::ListBox,
     toggle_btn: gtk::Button,
 }
@@ -605,6 +738,8 @@ fn build_other_section() -> OtherSectionWidgets {
         .label("Разговоры")
         .halign(gtk::Align::Start)
         .hexpand(true)
+        .width_chars(0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
     let header_chevron = gtk::Image::from_icon_name("agy-chevron-right-symbolic");
     header_chevron.add_css_class("sidebar-chevron");
@@ -644,10 +779,13 @@ fn build_other_section() -> OtherSectionWidgets {
         .child(&body)
         .build();
 
+    let user_expanded = Rc::new(Cell::new(false));
     let rev_other = revealer.clone();
     let chev_other = header_chevron.clone();
+    let exp_ref = Rc::clone(&user_expanded);
     header_btn.connect_clicked(move |_| {
         let next = !rev_other.reveals_child();
+        exp_ref.set(next);
         rev_other.set_reveal_child(next);
         chev_other.set_icon_name(Some(if next {
             "agy-chevron-down-symbolic"
@@ -664,6 +802,7 @@ fn build_other_section() -> OtherSectionWidgets {
         header_label,
         header_chevron,
         revealer,
+        user_expanded,
         list_box,
         toggle_btn,
     }

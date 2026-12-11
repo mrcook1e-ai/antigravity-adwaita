@@ -41,6 +41,8 @@ pub(super) fn build_action_row() -> ActionRowWidgets {
         .icon_name("agy-plus-symbolic")
         .popover(&plus_popover)
         .tooltip_text("Добавить контекст, файл, изображение или команду (+)")
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
         .focus_on_click(false)
         .css_classes(["flat", "circular", "composer-plus-btn"])
         .build();
@@ -48,22 +50,34 @@ pub(super) fn build_action_row() -> ActionRowWidgets {
     let controls_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(2)
+        .halign(gtk::Align::Start)
         .valign(gtk::Align::Center)
         .build();
 
-    let spacer = gtk::Box::builder().hexpand(true).build();
+    let controls_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::External)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_width(true)
+        .propagate_natural_height(true)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .child(&controls_box)
+        .build();
 
     let action_btn = gtk::Button::builder()
         .icon_name("agy-arrow-up-symbolic")
         .tooltip_text("Отправить (Enter)")
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .width_request(32)
+        .height_request(32)
         .focus_on_click(false)
         .css_classes(["circular", "composer-send-btn", "composer-send-idle"])
         .sensitive(false)
         .build();
 
     row.append(&plus_btn);
-    row.append(&controls_box);
-    row.append(&spacer);
+    row.append(&controls_scroll);
     row.append(&action_btn);
 
     ActionRowWidgets {

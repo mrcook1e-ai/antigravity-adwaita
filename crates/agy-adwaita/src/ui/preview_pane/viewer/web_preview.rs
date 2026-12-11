@@ -1350,6 +1350,7 @@ fn rebuild_console_list(
             .build();
         let level_lbl = gtk::Label::builder()
             .label(entry.level.tag())
+            .xalign(0.5)
             .valign(gtk::Align::Start)
             .css_classes([
                 "caption",

@@ -341,8 +341,10 @@ fn build_question_block(
     };
     let q_lbl = gtk::Label::builder()
         .label(&heading_text)
-        .halign(gtk::Align::Start)
+        .halign(gtk::Align::Fill)
         .xalign(0.0)
+        .hexpand(true)
+        .width_chars(0)
         .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .css_classes(["clarification-question"])
@@ -369,7 +371,17 @@ fn build_question_block(
         let suppress_entry_clear = Rc::new(Cell::new(false));
 
         for opt in &q.options {
-            let chk = gtk::CheckButton::with_label(opt);
+            let opt_lbl = gtk::Label::builder()
+                .label(opt)
+                .halign(gtk::Align::Fill)
+                .xalign(0.0)
+                .hexpand(true)
+                .width_chars(0)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .build();
+            let chk = gtk::CheckButton::new();
+            chk.set_child(Some(&opt_lbl));
             chk.set_focus_on_click(false);
             if let Some(anchor) = &single_select_anchor {
                 chk.set_group(Some(anchor));

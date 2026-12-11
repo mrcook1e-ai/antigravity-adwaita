@@ -10,10 +10,8 @@ use libadwaita::prelude::*;
 use crate::state::LifetimeStats;
 use crate::state::SessionSummaryItem;
 
-mod account_card;
 mod breakdown_card;
 mod helpers;
-mod kpi;
 mod quotas_card;
 mod sessions_card;
 
@@ -23,7 +21,6 @@ pub use helpers::quota_rgb;
 #[derive(Clone, Default)]
 pub struct StatsDashboardData {
     pub account: AccountInfo,
-    pub connected: bool,
     pub auth_required: bool,
     pub auth_methods: Vec<AuthMethod>,
     pub connection_summary: String,
@@ -36,52 +33,48 @@ pub struct StatsDashboardData {
     pub sessions: Vec<SessionSummaryItem>,
 }
 
-/// Standalone Libadwaita window displaying live account profile & status, account quotas (Cairo radial rings),
-/// prompt cache hit rate, token breakdown (Cairo stacked bar), and per-session usage.
+/// Native Libadwaita window displaying account quota meters, prompt cache hit rate,
+/// token breakdown, and per-session context usage.
 #[derive(Clone)]
 pub struct StatsWindow {
     window: adw::Window,
     title_widget: adw::WindowTitle,
     refresh_spinner: adw::Spinner,
     refresh_btn: gtk::Button,
-    account_box: gtk::Box,
-    kpi: kpi::KpiStrip,
+    info_btn: gtk::MenuButton,
+    info_label: gtk::Label,
     quotas_box: gtk::Box,
-    breakdown_box: gtk::Box,
-    sessions_box: gtk::Box,
+    breakdown_group: adw::PreferencesGroup,
+    breakdown_rows: Rc<RefCell<Vec<gtk::ListBoxRow>>>,
+    sessions_group: adw::PreferencesGroup,
+    sessions_rows: Rc<RefCell<Vec<adw::ActionRow>>>,
     show_lifetime: Rc<RefCell<bool>>,
     last_data: Rc<RefCell<StatsDashboardData>>,
-    on_authenticate: Rc<dyn Fn(String)>,
-    on_open_preferences: Rc<dyn Fn()>,
 }
 
 impl StatsWindow {
-    pub fn new<FRefresh, FReset, FAuth, FPrefs>(
+    pub fn new<FRefresh, FReset, FPrefs>(
         app: &adw::Application,
         on_refresh_quota: FRefresh,
         on_reset_lifetime: FReset,
-        on_authenticate: FAuth,
         on_open_preferences: FPrefs,
     ) -> Self
     where
         FRefresh: Fn() + 'static,
         FReset: Fn() + 'static,
-        FAuth: Fn(String) + 'static,
         FPrefs: Fn() + 'static,
     {
         let window = adw::Window::builder()
             .application(app)
             .title("Лимиты и статистика")
-            .default_width(780)
-            .default_height(680)
-            .width_request(420)
-            .height_request(460)
+            .default_width(580)
+            .default_height(660)
+            .width_request(380)
+            .height_request(420)
             .hide_on_close(true)
             .build();
 
-        let header = adw::HeaderBar::builder()
-            .css_classes(["clean-headerbar"])
-            .build();
+        let header = adw::HeaderBar::new();
 
         let title_widget = adw::WindowTitle::new("Лимиты и статистика", "");
         header.set_title_widget(Some(&title_widget));
@@ -100,55 +93,59 @@ impl StatsWindow {
         header.pack_start(&refresh_btn);
         header.pack_start(&refresh_spinner);
 
-        // Main scrollable content
+        // Optional info popover for `quota.description` (keeps the main canvas calm & uncluttered)
+        let info_label = gtk::Label::builder()
+            .halign(gtk::Align::Start)
+            .xalign(0.0)
+            .wrap(true)
+            .max_width_chars(44)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(8)
+            .margin_end(8)
+            .css_classes(["caption"])
+            .build();
+        let info_popover = gtk::Popover::builder().child(&info_label).build();
+        let info_btn = gtk::MenuButton::builder()
+            .icon_name("agy-info-circle-symbolic")
+            .popover(&info_popover)
+            .tooltip_text("Как считаются лимиты")
+            .visible(false)
+            .css_classes(["flat"])
+            .build();
+
+        let prefs_btn = gtk::Button::builder()
+            .icon_name("agy-settings-symbolic")
+            .tooltip_text("Настройки (Ctrl+,)")
+            .css_classes(["flat"])
+            .build();
+        prefs_btn.connect_clicked(move |_| on_open_preferences());
+
+        header.pack_end(&prefs_btn);
+        header.pack_end(&info_btn);
+
+        // Main native PreferencesPage-style scrollable body
         let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(16)
-            .margin_top(12)
-            .margin_bottom(24)
-            .margin_start(18)
-            .margin_end(18)
+            .spacing(22)
+            .margin_top(16)
+            .margin_bottom(28)
+            .margin_start(16)
+            .margin_end(16)
             .build();
 
-        // 0. Account & Connection Profile Card
-        let account_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(8)
-            .build();
-        body.append(&account_box);
-
-        // 1. Hero KPI strip (4 cards)
-        let (kpi_grid, kpi) = kpi::build_kpi_strip();
-        body.append(&kpi_grid);
-
-        // 2. Account Quotas section
-        let quota_heading = gtk::Label::builder()
-            .label("Лимиты аккаунта")
-            .halign(gtk::Align::Start)
-            .css_classes(["title-4"])
-            .margin_top(4)
-            .build();
-        body.append(&quota_heading);
-
+        // 1. Account Quotas (one native adw::PreferencesGroup per model family)
         let quotas_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(10)
+            .spacing(18)
             .build();
         body.append(&quotas_box);
 
-        // 3. Token & Cache Breakdown section
-        let breakdown_hdr = gtk::Box::builder()
+        // 2. Token & Cache Breakdown
+        let breakdown_suffix = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
+            .spacing(6)
             .valign(gtk::Align::Center)
-            .margin_top(4)
-            .build();
-
-        let breakdown_heading = gtk::Label::builder()
-            .label("Токены и кэш")
-            .halign(gtk::Align::Start)
-            .hexpand(true)
-            .css_classes(["title-4"])
             .build();
 
         let scope_box = gtk::Box::builder()
@@ -169,35 +166,25 @@ impl StatsWindow {
             .build();
         reset_btn.connect_clicked(move |_| on_reset_lifetime());
 
-        breakdown_hdr.append(&breakdown_heading);
-        breakdown_hdr.append(&scope_box);
-        breakdown_hdr.append(&reset_btn);
-        body.append(&breakdown_hdr);
+        breakdown_suffix.append(&scope_box);
+        breakdown_suffix.append(&reset_btn);
 
-        let breakdown_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(10)
+        let breakdown_group = adw::PreferencesGroup::builder()
+            .title("Токены и кэш")
+            .header_suffix(&breakdown_suffix)
             .build();
-        body.append(&breakdown_box);
+        body.append(&breakdown_group);
 
-        // 4. Per-session usage section
-        let sessions_heading = gtk::Label::builder()
-            .label("Активные сессии")
-            .halign(gtk::Align::Start)
-            .css_classes(["title-4"])
-            .margin_top(4)
+        // 3. Per-session usage
+        let sessions_group = adw::PreferencesGroup::builder()
+            .title("Активные сессии")
+            .visible(false)
             .build();
-        body.append(&sessions_heading);
-
-        let sessions_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(8)
-            .build();
-        body.append(&sessions_box);
+        body.append(&sessions_group);
 
         let clamp = adw::Clamp::builder()
-            .maximum_size(760)
-            .tightening_threshold(560)
+            .maximum_size(580)
+            .tightening_threshold(420)
             .child(&body)
             .build();
 
@@ -209,7 +196,6 @@ impl StatsWindow {
             .build();
 
         let toolbar_view = adw::ToolbarView::new();
-        toolbar_view.add_css_class("main-canvas");
         toolbar_view.add_top_bar(&header);
         toolbar_view.set_content(Some(&scroller));
         window.set_content(Some(&toolbar_view));
@@ -222,15 +208,15 @@ impl StatsWindow {
             title_widget,
             refresh_spinner,
             refresh_btn,
-            account_box,
-            kpi,
+            info_btn,
+            info_label,
             quotas_box,
-            breakdown_box,
-            sessions_box,
+            breakdown_group,
+            breakdown_rows: Rc::new(RefCell::new(Vec::new())),
+            sessions_group,
+            sessions_rows: Rc::new(RefCell::new(Vec::new())),
             show_lifetime,
             last_data,
-            on_authenticate: Rc::new(on_authenticate),
-            on_open_preferences: Rc::new(on_open_preferences),
         };
 
         // Wire Запуск / Всё время toggle
@@ -239,19 +225,23 @@ impl StatsWindow {
             let show_all = btn.is_active();
             *this_ref.show_lifetime.borrow_mut() = show_all;
             let snapshot = this_ref.last_data.borrow().clone();
-            breakdown_card::render_breakdown(&this_ref.breakdown_box, &snapshot, show_all);
+            breakdown_card::render_breakdown(
+                &this_ref.breakdown_group,
+                &this_ref.breakdown_rows,
+                &snapshot,
+                show_all,
+            );
         });
 
         this
     }
 
     pub fn present(&self) {
+        self.render_body();
         self.window.present();
     }
 
     pub fn update(&self, data: StatsDashboardData) {
-        *self.last_data.borrow_mut() = data.clone();
-
         let subtitle = data
             .account
             .tier_name
@@ -263,20 +253,35 @@ impl StatsWindow {
         self.refresh_spinner.set_visible(data.quota_loading);
         self.refresh_btn.set_sensitive(!data.quota_loading);
 
-        self.kpi.update(&data);
+        let info_text = data
+            .quota
+            .as_ref()
+            .map(|q| q.description.trim())
+            .filter(|d| !d.is_empty());
+        if let Some(text) = info_text {
+            self.info_label.set_label(text);
+            self.info_btn.set_visible(true);
+        } else {
+            self.info_btn.set_visible(false);
+        }
 
-        account_card::render_account_card(
-            &self.account_box,
-            &data,
-            &self.on_authenticate,
-            &self.on_open_preferences,
-        );
+        *self.last_data.borrow_mut() = data;
+
+        // Avoid rebuilding widgets while the window is hidden (re-rendered lazily in `present()`).
+        if self.window.is_visible() {
+            self.render_body();
+        }
+    }
+
+    fn render_body(&self) {
+        let data = self.last_data.borrow().clone();
         quotas_card::render_quotas(&self.quotas_box, &data);
         breakdown_card::render_breakdown(
-            &self.breakdown_box,
+            &self.breakdown_group,
+            &self.breakdown_rows,
             &data,
             *self.show_lifetime.borrow(),
         );
-        sessions_card::render_sessions(&self.sessions_box, &data);
+        sessions_card::render_sessions(&self.sessions_group, &self.sessions_rows, &data);
     }
 }
