@@ -471,6 +471,37 @@ pub(super) async fn backend_loop(
                         .await;
                 });
             }
+            BackendCommand::DiscoverCustomizations { cwd, generation } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let cwd_bg = cwd.clone();
+                    let res = tokio::task::spawn_blocking(move || {
+                        let inventory = crate::customizations::discover_customizations(Some(&cwd_bg));
+                        let rule_files = ["AGENTS.md", "GEMINI.md", "CLAUDE.md"]
+                            .into_iter()
+                            .filter(|rel| cwd_bg.join(rel).is_file())
+                            .map(str::to_string)
+                            .collect::<Vec<_>>();
+                        (inventory, rule_files)
+                    })
+                    .await;
+                    match res {
+                        Ok((inventory, rule_files)) => {
+                            let _ = tx
+                                .send(BackendEvent::CustomizationsDiscovered {
+                                    cwd,
+                                    generation,
+                                    inventory,
+                                    rule_files,
+                                })
+                                .await;
+                        }
+                        Err(err) => {
+                            warn!(error = %err, "Background customization discovery task failed");
+                        }
+                    }
+                });
+            }
             BackendCommand::RunShellCommand {
                 session_id,
                 cwd,
@@ -895,61 +926,26 @@ pub(super) async fn backend_loop(
                 });
             }
             BackendCommand::TogglePluginCli { name, enabled } => {
-                let tx = event_tx.clone();
-                tokio::spawn(async move {
-                    let action = if enabled { "enable" } else { "disable" };
-                    let res = tokio::time::timeout(
-                        Duration::from_secs(10),
-                        tokio::process::Command::new("agy")
-                            .args(["plugin", action, &name])
-                            .output(),
-                    )
-                    .await;
-                    let (message, is_error) = match res {
-                        Ok(Ok(out)) if out.status.success() => (
-                            format!(
-                                "Плагин «{name}» {} (переподключите ACP для применения)",
-                                if enabled { "включён" } else { "отключён" }
-                            ),
-                            false,
-                        ),
-                        Ok(Ok(out)) => {
-                            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                            let detail = if err.is_empty() { stdout } else { err };
-                            (format!("Ошибка agy plugin {action} {name}: {detail}"), true)
-                        }
-                        _ => (
-                            format!("Не удалось выполнить agy plugin {action} {name}"),
-                            true,
-                        ),
-                    };
-                    let _ = tx
-                        .send(BackendEvent::CustomizationCliResult { message, is_error })
-                        .await;
-                });
+                spawn_toggle_customization_cli(
+                    event_tx.clone(),
+                    "plugin",
+                    "Плагин",
+                    name,
+                    enabled,
+                    10,
+                    "переподключите ACP для применения",
+                );
             }
             BackendCommand::ToggleMcpCli { name, enabled } => {
-                let tx = event_tx.clone();
-                tokio::spawn(async move {
-                    let action = if enabled { "enable" } else { "disable" };
-                    let _ = tokio::time::timeout(
-                        Duration::from_secs(8),
-                        tokio::process::Command::new("agy")
-                            .args(["mcp", action, &name])
-                            .output(),
-                    )
-                    .await;
-                    let _ = tx
-                        .send(BackendEvent::CustomizationCliResult {
-                            message: format!(
-                                "MCP «{name}» {} (применится в новой сессии / при переподключении)",
-                                if enabled { "включён" } else { "отключён" }
-                            ),
-                            is_error: false,
-                        })
-                        .await;
-                });
+                spawn_toggle_customization_cli(
+                    event_tx.clone(),
+                    "mcp",
+                    "MCP",
+                    name,
+                    enabled,
+                    8,
+                    "применится в новой сессии / при переподключении",
+                );
             }
             BackendCommand::Shutdown => {
                 active_gen.fetch_add(1, Ordering::AcqRel);
@@ -962,4 +958,58 @@ pub(super) async fn backend_loop(
     }
 
     debug!("Backend Tokio loop exited");
+}
+
+fn spawn_toggle_customization_cli(
+    tx: async_channel::Sender<BackendEvent>,
+    subcmd: &'static str,
+    label: &'static str,
+    name: String,
+    enabled: bool,
+    timeout_secs: u64,
+    success_hint: &'static str,
+) {
+    tokio::spawn(async move {
+        let action = if enabled { "enable" } else { "disable" };
+        let res = tokio::time::timeout(
+            Duration::from_secs(timeout_secs),
+            tokio::process::Command::new("agy")
+                .args([subcmd, action, &name])
+                .output(),
+        )
+        .await;
+        let (message, is_error) = match res {
+            Ok(Ok(out)) if out.status.success() => (
+                format!(
+                    "{label} «{name}» {} ({success_hint})",
+                    if enabled { "включён" } else { "отключён" }
+                ),
+                false,
+            ),
+            Ok(Ok(out)) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let detail = match (err.is_empty(), stdout.is_empty()) {
+                    (false, _) => err,
+                    (true, false) => stdout,
+                    (true, true) => format!("код выхода {:?}", out.status.code()),
+                };
+                (
+                    format!("Ошибка agy {subcmd} {action} {name}: {detail}"),
+                    true,
+                )
+            }
+            Ok(Err(err)) => (
+                format!("Не удалось запустить agy {subcmd} {action} {name}: {err}"),
+                true,
+            ),
+            Err(_) => (
+                format!("Таймаут выполнения agy {subcmd} {action} {name}"),
+                true,
+            ),
+        };
+        let _ = tx
+            .send(BackendEvent::CustomizationCliResult { message, is_error })
+            .await;
+    });
 }

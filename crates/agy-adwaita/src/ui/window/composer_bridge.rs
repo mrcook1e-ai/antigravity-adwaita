@@ -1,15 +1,26 @@
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use agy_acp::AvailableCommand;
 use gtk4 as gtk;
 use gtk::prelude::*;
 use serde_json::Value;
 
-use crate::customizations::discover_customizations;
+use crate::customizations::CustomizationsInventory;
 use crate::state::{
-    ComposerSubmission, MentionCandidate, MentionKind, SessionSummaryItem, SlashCommandItem,
-    folder_display_name,
+    ComposerDraft, ComposerSubmission, MentionCandidate, MentionKind, SessionSummaryItem,
+    SlashCommandItem, folder_display_name, normalize_dir_path,
 };
 use crate::ui::preferences::PreferencesPageTarget;
 
 use super::MainWindow;
+
+thread_local! {
+    static COMPOSER_CTX_GEN: RefCell<HashMap<PathBuf, u64>> = RefCell::new(HashMap::new());
+    static CUSTOMIZATIONS_CACHE: RefCell<HashMap<PathBuf, (CustomizationsInventory, Vec<String>)>> =
+        RefCell::new(HashMap::new());
+}
 
 impl MainWindow {
     pub(super) fn submit_user_prompt(&self, submission: ComposerSubmission) {
@@ -65,6 +76,45 @@ impl MainWindow {
 
         match active_sid {
             Some(sid) => {
+                let (is_loaded, is_loading, can_reload) = {
+                    let st = self.state.borrow();
+                    let (loaded, loading) = st
+                        .sessions
+                        .get(&sid)
+                        .map(|item| (item.is_loaded, item.is_loading))
+                        .unwrap_or((false, false));
+                    (
+                        loaded,
+                        loading,
+                        st.capabilities.supports_load_session() || st.capabilities.supports_resume(),
+                    )
+                };
+                if is_loading {
+                    self.composer.restore_draft(ComposerDraft {
+                        text,
+                        attachments,
+                        shell_mode: false,
+                    });
+                    self.show_toast("Подождите, история сессии загружается…");
+                    return;
+                }
+                if !is_loaded {
+                    self.composer.restore_draft(ComposerDraft {
+                        text,
+                        attachments,
+                        shell_mode: false,
+                    });
+                    if can_reload {
+                        self.show_toast("Сессия выгружена — загружаем повторно…");
+                        self.switch_to_session(&sid);
+                    } else {
+                        self.show_toast(
+                            "Сессия была отключена и не поддерживает восстановление; создайте новый чат",
+                        );
+                    }
+                    return;
+                }
+
                 let mut row_updated = None;
                 let mut title_changed = false;
                 let view = {
@@ -127,8 +177,11 @@ impl MainWindow {
                         st.session_order.insert(0, draft.session_id.clone());
                         st.sessions.insert(draft.session_id.clone(), item);
                         st.chat_views.insert(draft.session_id.clone(), chat_view);
+                        st.chat_view_lru.retain(|id| id != &draft.session_id);
+                        st.chat_view_lru.push_back(draft.session_id.clone());
                     }
                     self.switch_to_session(&draft.session_id);
+                    self.evict_excess_idle_chat_views();
                     self.backend
                         .send_prompt(draft.session_id, text, attachments);
                 } else {
@@ -240,9 +293,91 @@ impl MainWindow {
                 st.available_commands.clone(),
             )
         };
+        let norm_cwd = normalize_dir_path(&cwd);
 
-        let inv = discover_customizations(Some(&cwd));
+        let (cached_inv, cached_rules) = CUSTOMIZATIONS_CACHE.with(|cache| {
+            cache
+                .borrow()
+                .get(&norm_cwd)
+                .cloned()
+                .unwrap_or_default()
+        });
+        self.apply_composer_context_lists(
+            &norm_cwd,
+            has_git,
+            &files,
+            &acp_commands,
+            &cached_inv,
+            &cached_rules,
+        );
 
+        let generation = COMPOSER_CTX_GEN.with(|gens| {
+            let mut map = gens.borrow_mut();
+            let entry = map.entry(norm_cwd.clone()).or_insert(0);
+            *entry = entry.wrapping_add(1);
+            *entry
+        });
+        self.backend.discover_customizations(norm_cwd, generation);
+    }
+
+    pub(super) fn on_customizations_discovered(
+        &self,
+        cwd: PathBuf,
+        generation: u64,
+        inventory: CustomizationsInventory,
+        rule_files: Vec<String>,
+    ) {
+        let norm_cwd = normalize_dir_path(&cwd);
+        let is_latest = COMPOSER_CTX_GEN.with(|gens| {
+            gens.borrow()
+                .get(&norm_cwd)
+                .is_some_and(|&latest| latest == generation)
+        });
+        if !is_latest {
+            return;
+        }
+
+        CUSTOMIZATIONS_CACHE.with(|cache| {
+            let mut map = cache.borrow_mut();
+            if map.len() >= 32 && !map.contains_key(&norm_cwd) {
+                map.clear();
+            }
+            map.insert(norm_cwd.clone(), (inventory.clone(), rule_files.clone()));
+        });
+
+        let (is_curr, has_git, files, acp_commands) = {
+            let st = self.state.borrow();
+            (
+                st.cwd == norm_cwd,
+                st.git_info_by_cwd.contains_key(&norm_cwd),
+                st.workspace_files
+                    .get(&norm_cwd)
+                    .cloned()
+                    .unwrap_or_default(),
+                st.available_commands.clone(),
+            )
+        };
+        if is_curr {
+            self.apply_composer_context_lists(
+                &norm_cwd,
+                has_git,
+                &files,
+                &acp_commands,
+                &inventory,
+                &rule_files,
+            );
+        }
+    }
+
+    fn apply_composer_context_lists(
+        &self,
+        cwd: &Path,
+        has_git: bool,
+        files: &[String],
+        acp_commands: &[AvailableCommand],
+        inv: &CustomizationsInventory,
+        rule_files: &[String],
+    ) {
         // 1. Build `@` mention candidates: Git diff, Rules, Enabled Skills, Workspace Files
         let mut mentions = Vec::new();
         if has_git {
@@ -254,17 +389,14 @@ impl MainWindow {
                 path: None,
             });
         }
-        for rule_rel in ["AGENTS.md", "GEMINI.md", "CLAUDE.md"] {
-            let p = cwd.join(rule_rel);
-            if p.is_file() {
-                mentions.push(MentionCandidate {
-                    kind: MentionKind::Rule,
-                    label: rule_rel.to_string(),
-                    subtitle: "Правила проекта".to_string(),
-                    icon_name: "agy-book-symbolic",
-                    path: Some(p),
-                });
-            }
+        for rule_rel in rule_files {
+            mentions.push(MentionCandidate {
+                kind: MentionKind::Rule,
+                label: rule_rel.clone(),
+                subtitle: "Правила проекта".to_string(),
+                icon_name: "agy-book-symbolic",
+                path: Some(cwd.join(rule_rel)),
+            });
         }
         for skill in &inv.skills {
             if skill.enabled {
@@ -278,11 +410,11 @@ impl MainWindow {
             }
         }
         for rel in files {
-            let full = cwd.join(&rel);
+            let full = cwd.join(rel);
             mentions.push(MentionCandidate {
                 kind: MentionKind::File,
-                label: rel,
-                subtitle: folder_display_name(&cwd),
+                label: rel.clone(),
+                subtitle: folder_display_name(cwd),
                 icon_name: "agy-file-text-symbolic",
                 path: Some(full),
             });
@@ -291,14 +423,14 @@ impl MainWindow {
 
         // 2. Build `/` slash commands: ACP available_commands + enabled skills + local GUI commands
         let mut cmds: Vec<SlashCommandItem> = Vec::new();
-        let mut seen = std::collections::HashSet::<String>::new();
+        let mut seen = HashSet::<String>::new();
 
         for c in acp_commands {
             let clean = c.name.trim_start_matches('/').to_string();
             if !clean.is_empty() && seen.insert(clean.clone()) {
                 cmds.push(SlashCommandItem {
                     name: clean,
-                    description: c.description,
+                    description: c.description.clone(),
                     is_local: false,
                 });
             }

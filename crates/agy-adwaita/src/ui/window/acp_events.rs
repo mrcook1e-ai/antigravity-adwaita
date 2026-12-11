@@ -76,6 +76,7 @@ impl MainWindow {
                 self.composer.set_connected(false);
                 self.banner.set_revealed(false);
                 self.sidebar.set_connection_state(ConnectionState::Connecting, None);
+                self.sync_stats_and_tray();
             }
             BackendEvent::Connected {
                 agent_name,
@@ -114,7 +115,7 @@ impl MainWindow {
 
                 let supports_image = capabilities.supports_image();
                 self.cancel_reconnect_timer();
-                {
+                let reload_active = {
                     let mut st = self.state.borrow_mut();
                     st.connected = true;
                     st.reconnect_attempts = 0;
@@ -123,7 +124,20 @@ impl MainWindow {
                     st.account.merge_from(&account_hint);
                     st.capabilities = capabilities;
                     st.connection_summary = summary;
-                }
+
+                    let can_reload =
+                        st.capabilities.supports_load_session() || st.capabilities.supports_resume();
+                    if can_reload {
+                        st.active_session_id.as_ref().and_then(|sid| {
+                            st.sessions
+                                .get(sid)
+                                .filter(|item| !item.is_loaded && !item.is_loading)
+                                .map(|_| sid.clone())
+                        })
+                    } else {
+                        None
+                    }
+                };
                 self.composer.set_supports_image(supports_image);
                 self.composer.set_connected(true);
                 self.banner.set_button_label(Some("Переподключить"));
@@ -134,6 +148,10 @@ impl MainWindow {
                 );
                 self.prepare_draft_session_if_needed();
                 self.sync_stats_and_tray();
+
+                if let Some(sid) = reload_active {
+                    self.switch_to_session(&sid);
+                }
 
                 // Load saved session history from ACP so past chats under every project appear!
                 if supports_list {
@@ -178,6 +196,7 @@ impl MainWindow {
                 self.banner.set_revealed(true);
                 self.sidebar
                     .set_connection_state(ConnectionState::Error, Some(&msg));
+                self.sync_stats_and_tray();
                 self.schedule_auto_reconnect(&err_title);
             }
             BackendEvent::GitInfoDetected { cwd, info } => {
@@ -371,6 +390,14 @@ impl MainWindow {
                     self.preview_pane.set_workspace_files(&files);
                     self.sync_composer_context_lists();
                 }
+            }
+            BackendEvent::CustomizationsDiscovered {
+                cwd,
+                generation,
+                inventory,
+                rule_files,
+            } => {
+                self.on_customizations_discovered(cwd, generation, inventory, rule_files);
             }
             BackendEvent::ShellCommandFinished {
                 session_id,
@@ -665,6 +692,7 @@ impl MainWindow {
                 }
                 self.composer.set_creating_session(false);
                 self.switch_to_session(&session_id);
+                self.evict_excess_idle_chat_views();
                 self.sync_stats_and_tray();
             }
             BackendEvent::ConfigOptionsUpdated {
@@ -966,8 +994,15 @@ impl MainWindow {
                     st.connection_summary = format!("Отключено: {reason}");
                     let mut updated = Vec::new();
                     for item in st.sessions.values_mut() {
-                        if item.status.is_busy() {
+                        let was_busy = item.status.is_busy();
+                        let was_loading = item.is_loading;
+                        let was_loaded = item.is_loaded;
+                        item.is_loaded = false;
+                        item.is_loading = false;
+                        if was_busy {
                             item.status = SessionStatus::Idle;
+                        }
+                        if was_busy || was_loading || was_loaded {
                             updated.push(item.clone());
                         }
                     }
@@ -993,6 +1028,7 @@ impl MainWindow {
                 };
                 self.sidebar
                     .set_connection_state(ConnectionState::Disconnected, Some(&tip));
+                self.sync_stats_and_tray();
                 self.schedule_auto_reconnect(&reason);
             }
         }

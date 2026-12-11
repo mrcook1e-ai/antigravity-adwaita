@@ -347,7 +347,7 @@ impl MainWindow {
         }
     }
 
-    fn evict_excess_idle_chat_views(&self) {
+    pub(super) fn evict_excess_idle_chat_views(&self) {
         let evicted = {
             let mut st = self.state.borrow_mut();
             let active = st.active_session_id.clone();
@@ -375,21 +375,32 @@ impl MainWindow {
                 let to_drop = idle_views.len() - MAX_IDLE_CHAT_VIEWS;
                 for sid in idle_views.into_iter().take(to_drop) {
                     if let Some(view) = st.chat_views.remove(&sid) {
-                        if let Some(item) = st.sessions.get_mut(&sid) {
+                        let (was_loaded, updated_item) = if let Some(item) = st.sessions.get_mut(&sid)
+                        {
+                            let loaded = item.is_loaded;
                             item.is_loaded = false;
-                        }
-                        evict_ids.push((sid, view));
+                            (loaded, loaded.then(|| item.clone()))
+                        } else {
+                            (false, None)
+                        };
+                        evict_ids.push((sid, view, was_loaded, updated_item));
                     }
                 }
-                for (sid, _) in &evict_ids {
+                for (sid, _, _, _) in &evict_ids {
                     st.chat_view_lru.retain(|id| id != sid);
                 }
             }
             evict_ids
         };
 
-        for (_, view) in evicted {
+        for (sid, view, was_loaded, updated_item) in evicted {
             self.stack.remove(view.widget());
+            if was_loaded {
+                self.backend.close_session(sid);
+            }
+            if let Some(item) = updated_item {
+                self.sidebar.update_session(&item);
+            }
         }
     }
 

@@ -1,6 +1,6 @@
 # Дорожная карта развития `agy-adwaita` (`v0.1` → `v1.0` Desktop App)
 
-> **Контекст:** Первоначальный MVP-план ([PLAN.md](../PLAN.md)) практически полностью закрыт в виде ~30.4k LOC рабочего Rust + GTK4 / Libadwaita приложения. Этот документ задаёт **приоритетную дорожную карту превращения `agy-adwaita` в полноценное AI Desktop-приложение** на основе полного каталога модулей ([DESKTOP_MODULES.md](DESKTOP_MODULES.md)).
+> **Контекст:** Первоначальный MVP-план ([PLAN.md](../PLAN.md)) полностью закрыт, а приложение выросло в **~69.7k LOC** рабочего Rust + GTK4 / Libadwaita кода (**94 встроенные Tabler symbolic-иконки**, **171 тест**). Этот документ задаёт **актуальную дорожную карту развития `agy-adwaita` в полноценное AI Desktop-приложение** на основе полного каталога модулей ([DESKTOP_MODULES.md](DESKTOP_MODULES.md)).
 
 ---
 
@@ -11,7 +11,7 @@
 | **Правая рабочая область** | Текущий `adw::OverlaySplitView` + **Tab Bar (вкладки)** + сохранение позиций `gtk::Paned` | Не ломает уже работающий модульный стек в `preview_pane.rs`, даёт нужную многовкладочность без тяжелой миграции на `libpanel` |
 | **Встроенный терминал** | Нативный **`vte4`** (`vte-2.91-gtk4`) | Системная библиотека **`vte-2.91-gtk4 0.84.1` уже установлена** на машине — подключается сразу в Phase 1 |
 | **Универсальный Preview** | Изолированный **`webkit6`** (`webkitgtk-6.0`) под Cargo feature `preview-webkit` | Используется **только** во вкладке `Просмотр` (HTML, localhost dev-server, Mermaid/LaTeX); **лента чата остаётся 100% нативной на GTK4 без WebView**. На Fedora подключён `webkitgtk-6.0 2.54.3` (`webkit6 0.6.1`, feature включён по умолчанию) |
-| **Система иконок** | Гибрид **GNOME Adwaita symbolic + курируемый Tabler Icons** (`agy-*-symbolic.svg`, MIT) + официальная иконка Google Antigravity | Базовый UI остаётся нативным для GNOME, 12 SVG из Tabler (`stroke-width="2.25"`) и официальные full-color/symbolic иконки Antigravity встроены в бинарник через `gio::Resource` (`add_resource_path`) |
+| **Система иконок** | Гибрид **GNOME Adwaita symbolic + курируемый Tabler Icons** (`agy-*-symbolic.svg`, MIT) + официальная иконка Google Antigravity | Базовый UI остаётся нативным для GNOME, **94 SVG-иконки** из Tabler (`stroke-width="2.25"`) и официальные full-color/symbolic иконки Antigravity встроены в бинарник через `gio::Resource` (`add_resource_path`) |
 | **Проверка текущего окружения (Fedora 45)** | Установлены: `gtk4 4.24.2`, `libadwaita-1 1.10.0`, `gtksourceview-5 5.22.0`, `vte-2.91-gtk4 0.84.1`, `webkitgtk-6.0 2.54.3`, `pdftoppm`/`pdfinfo` | Опциональные пакеты для Phase 5: `libsecret-devel` |
 
 ---
@@ -23,11 +23,12 @@ flowchart LR
     P0["Phase 0 (v0.1.1)<br/>Фундамент, Git,<br/>декомпозиция и баги"]
     P1["Phase 1 (v0.2)<br/>Файлы проекта,<br/>vte4 PTY, Tab Bar"]
     P2["Phase 2 (v0.3)<br/>WebKit6 Preview,<br/>SVG/MD, Git Review 2.0"]
-    P3["Phase 3 (v0.4)<br/>Чат 2.0: Queue,<br/>Checkpoints, Ctrl+F"]
-    P4["Phase 4 (v0.5)<br/>Mission Control, Inbox,<br/>Worktrees, MCP Hub 2.0"]
-    P5["Phase 5 (v1.0)<br/>Мульти-окна, Keyring,<br/>Onboarding, RPM/Flatpak"]
+    P3a["Phase 3a (v0.3.5)<br/>Output 2.0, Swarm UI,<br/>Perf и Hardening"]
+    P3b["Phase 3b (v0.4.0)<br/>Input 2.0, Checkpoints,<br/>Ctrl+F и Context"]
+    P4["Phase 4 (v0.5.0)<br/>Mission Control, Inbox,<br/>Worktrees, MCP Hub 2.0"]
+    P5["Phase 5 (v1.0.0)<br/>Мульти-окна, Keyring,<br/>Onboarding, RPM/Flatpak"]
 
-    P0 --> P1 --> P2 --> P3 --> P4 --> P5
+    P0 --> P1 --> P2 --> P3a --> P3b --> P4 --> P5
 ```
 
 | Фаза | Версия | Главный результат для пользователя | Новые системные зависимости |
@@ -35,9 +36,10 @@ flowchart LR
 | **Phase 0** | `v0.1.1` ✅ | Чистый фундамент, Git-история, модульная структура кода, закрыты накопленные баги и утечка черновиков | Нет (собственный ротируемый `tracing::Subscriber`, `glib-compile-resources`) |
 | **Phase 1** | `v0.2.0` ✅ | **Рабочая среда в правой панели:** дерево файлов проекта, настоящий `vte4` PTY-терминал с вкладками, Tab Bar и редактируемый код | Нет (`vte-2.91-gtk4 0.84.1` уже установлен; crate `vte4 0.10`) |
 | **Phase 2** | `v0.3.0` ✅ | **Универсальный превьюер и Code Review:** `WebKitGTK6` для HTML/localhost/Mermaid/LaTeX, SVG zoom/XML, CSV/JSON/YAML/PDF/Video, Dev-серверы, Side-by-Side Diff + inline-комментарии + Hunk-операции + Commit/Sync/Log/PR | `webkitgtk6.0-devel` (crate `webkit6 0.6.1` за feature `preview-webkit`, собирается и без неё) |
-| **Phase 3** | `v0.4` | **Агентный чат уровня 2026:** Prompt Queue/Steering, Checkpoints & Rewind, `Ctrl+F`, Edit/Retry/Fork с хода, медиа от модели, Context Inspector | Нет |
-| **Phase 4** | `v0.5` | **Mission Control и экосистема:** Inbox по всем проектам, иерархия Worktrees/Forks/Subagents, MCP Hub 2.0, Rules/Hooks/Scheduler | Нет |
-| **Phase 5** | `v1.0` | **Production Linux Desktop:** мульти-окна, фон в трее, GNOME Keyring, ACP Diagnostics Console, Onboarding, i18n, RPM/Flatpak | Опционально `libsecret-devel`, `poppler-glib-devel` |
+| **Phase 3a** | `v0.3.5` ✅ | **Output 2.0, производительность и стабилизация:** Task/Swarm/Live Transcript карточки, Media/Permission/Clarification/Recap, пагинация реплея + LRU-выгрузка `ChatView`, budgeted event loop, футер квот сайдбара и hardening | Нет |
+| **Phase 3b** | `v0.4.0` ⬜ | **Input 2.0, Checkpoints и навигация (следующий этап):** Prompt Queue/Steering, история ввода, snippet-чипы, Checkpoints & Rewind, `Ctrl+F`, Edit/Retry/Fork с хода, `/btw`, `/compact`, Context Inspector | Нет |
+| **Phase 4** | `v0.5.0` ⬜ | **Mission Control и экосистема:** Inbox по всем проектам, иерархия Worktrees/Forks/Subagents, MCP Hub 2.0, Rules/Hooks/Scheduler | Нет |
+| **Phase 5** | `v1.0.0` ⬜ | **Production Linux Desktop:** мульти-окна, фон в трее, GNOME Keyring, ACP Diagnostics Console, Onboarding, i18n, RPM/Flatpak | Опционально `libsecret-devel`, `poppler-glib-devel` |
 
 ---
 
@@ -128,61 +130,82 @@ flowchart LR
 
 ---
 
-## Phase 3 (`v0.4`) — Агентный чат 2.0 (Input + Output)
+## Phase 3a (`v0.3.5`) — Output 2.0, производительность и стабилизация ✅
 
-**Зачем четвёртой:** теперь, когда рабочая среда готова, доводим само взаимодействие с моделью до золотого стандарта агентного кодинга 2026 года.
+**Статус:** полностью выполнено (171/171 тестов зелёные, ~69.7k LOC, 94 встроенные Tabler symbolic-иконки, 0 предупреждений компилятора как с `preview-webkit`, так и с `--no-default-features`).
 
 ### Задачи
-1. **Input (Композер 2.0)**
+1. **Task Cards, Swarm UI и Live Transcripts** ✅
+   - `TaskActivityCard`: объединение мыслей, шагов плана (`plan` / `TodoWrite` / `update_steps`) и вызовов инструментов в единую карточку с чипами изменённых файлов (`+N -M`) и раскрываемой шторкой «Подробности».
+   - `InlineSwarmCard` + `Swarm Board` в правой панели и **Live Transcripts** (`transcript.rs` + `viewer/transcript_view.rs`): живой просмотр `transcript.jsonl` с авто-обновлением, быстрыми действиями по воркерам и переходом в дочерние сессии.
+2. **Rich Output Cards (Media / Permission / Clarification / Recap)** ✅
+   - `media_card.rs`: нативный рендер `ContentBlock::Image` и `Audio` (`gtk::MediaControls`), кэширование в XDG-кэше, извлечение вывода `ToolCallContent::Terminal` из `raw_output`/`extra` со скроллом без перехвата resize.
+   - `permission_card.rs`: inline-diff со статистикой `+N -M`, горячие клавиши (`Enter` / `Esc` / `1..9`) и сохранение allowlist в `settings.json` (с честной проверкой результата записи).
+   - `clarification_card.rs`: нативные Libadwaita-карточки single/multi-choice вопросов агента с отправкой структурированного ответа.
+   - `recap.rs`: итоговая карточка правок (файлы, `+N -M`, переходы в diff и просмотр сводки).
+3. **Пагинация реплея, LRU-выгрузка `ChatView`, budgeted main loop и футер квот** ✅
+   - Порционная пагинация `session/load` (`replay.rs`): отображаются последние ходы, более ранние догружаются батчами с сохранением позиции скролла через `vadj` и изоляцией replay-хэндлов.
+   - LRU-выгрузка неактивных `ChatView` (`MAX_IDLE_CHAT_VIEWS = 6`) с закрытием выгруженных сессий в ACP (`session/close`) и разрывом всех циклов `Rc`/GObject.
+   - Бюджетированная обработка `BackendEvent` в `wire_events` (`MAX_MAIN_TICK_BUDGET_MS = 12` мс) с уступкой GTK main loop.
+   - **Ранний перенос из Phase 4 — Sidebar account/quota footer (`sidebar/footer.rs`)**: компактный футер сайдбара с аватаром, статусом ACP-соединения, 5h/weekly полосками квот и поповером аккаунта.
+4. **Hardening-проход (жизненный цикл, неблокирующий UI и гигиена)** ✅
+   - Жизненный цикл ACP disconnect/reconnect: сброс `is_loaded`/`is_loading` и busy-статусов, бесшовная перезагрузка активной сессии без дублирования сообщений, защита `submit_user_prompt` от отправки в выгруженную сессию и мгновенная синхронизация футера.
+   - Асинхронный `discover_customizations` вне GTK main thread (`spawn_blocking` + generation guard и кэш по `cwd`).
+   - Корректная обработка ошибок/таймаутов `agy mcp enable/disable` (`ToggleMcpCli`) и поддержка кириллических/Unicode-путей в `git status` (`-c core.quotepath=false` + декодирование C-экранирования).
+   - Устранение `RefCell` borrow-конфликтов поповеров, оптимизация перерисовок `StatsWindow` и чистка `style.css`.
+
+**DoD Phase 3a:** ✅ выполнено — лента чата 2.0 стабильна на длинных сессиях, память не утекает при закрытии/выгрузке `ChatView`, реконнект и фоновые операции не блокируют UI, все 171 тест и сборка в обоих feature-профилях проходят с 0 warnings.
+
+---
+
+## Phase 3b (`v0.4.0`) — Input 2.0, Checkpoints и Навигация ⬜
+
+**Зачем следующей:** рабочая среда и лента Output 2.0 уже готовы и стабилизированы; следующим шагом доводим сценарии ввода, отката и навигации по длинному диалогу до полного стандарта 2026 года.
+
+### Задачи
+1. **Input (Композер 2.0)** ⬜
    - **Prompt Queue & Steering**: во время генерации поле ввода остаётся активным — `Enter` ставит промпт в очередь (визуальная плашка «В очереди: N» с редактированием/удалением) или отправляет как steering-коррекцию, без принудительного `Stop`.
    - **История промптов (`↑`/`↓`)**, автоматическая свёртка больших вставок (40+ строк) в компактный snippet-чип, индикатор оценочных токенов ввода.
    - **Расширенные `@`-упоминания**: `@dir/`, `@file:L10-50`, `@branch`/`@commit`, `@url`, `@mcp:`.
    - **Быстрый скриншот через XDG Desktop Portal** (`Screenshot`) прямо из `+` меню.
    - **Side Chat (`/btw`, `Ctrl+;`)**: всплывающая/боковая мини-ветка для быстрого вопроса без засорения основного контекста.
    - Оперативные переключатели **Sandbox** и **ACP-профиля** прямо в нижней панели композера.
-2. **Output (Лента 2.0) и управление состоянием**
+2. **Checkpoints, Действия на ходах и Навигация** ⬜
    - **Checkpoints & Rewind (`/rewind`, `Esc+Esc`)**: лёгкий локальный снапшот изменённых файлов перед каждым ходом агента (через внутренний git-tree / shadow snapshot) + диалог отката «Откатить только код / только чат / код и чат».
-   - **Полный набор действий на каждом ходе**: Edit & Resend, Retry/Regenerate, Fork с конкретного хода, Copy Markdown, Export диалога (`.md` / `.json`).
+   - **Полный набор действий на каждом ходе**: Edit & Resend, Retry/Regenerate, Fork с конкретного хода, Export диалога (`.md` / `.json`).
    - **Поиск внутри чата (`Ctrl+F`)** с подсветкой и переходом `Enter` / `Shift+Enter`.
-   - **Медиа и улучшенные карточки**:
-     - Отображение `ContentBlock::Image` (и локальное кэширование удалённых изображений по желанию) от модели.
-     - Inline-diff прямо внутри **Permission Card** + быстрые клавиши (`Enter` / `Esc` / `1-3`) + кнопка «Всегда разрешать (allowlist)».
-     - Нативные карточки **Clarification / Multi-choice** для вопросов агента.
-     - Реальный вывод для `ToolCallContent::Terminal` и живой скролл длинного stdout команд.
-     - Markdown-форматирование внутри `ThoughtBlock` и компактная **Recap / Walkthrough** карточка по завершении крупной задачи.
-   - **Управление контекстом**:
-     - Поповер по клику на `usage_pill`: разбивка контекста + кнопки `/compact` и «Новый чат из саммари».
-     - Новый блок **Context Inspector** в правой панели (`Агент` → `Контекст`): загруженные файлы правил, `cwd` + `additionalDirs`, активные MCP-инструменты, прикреплённые файлы.
-   - **Empty State & Perf**: контекстные стартовые промпты на пустом экране; виртуализация / ленивое выгружение неактивных `ChatView` при длинных сессиях.
+   - **Управление контекстом**: поповер по клику на `usage_pill` с разбивкой контекста и кнопками `/compact` и «Новый чат из саммари».
+   - **Context Inspector** в правой панели (`Агент` → `Контекст`): загруженные файлы правил, `cwd` + `additionalDirs`, активные MCP-инструменты, прикреплённые файлы.
+   - **Empty State**: контекстные стартовые быстрые промпты на пустом экране.
 
-**DoD Phase 3:** можно управлять длинной агентной сессией без боли — докидывать задачи в очередь, откатывать неудачные ветки через Checkpoints, искать по истории, видеть всё медиа и контролировать контекстное окно.
+**DoD Phase 3b:** можно управлять длинной агентной сессией без боли — докидывать задачи в очередь, откатывать неудачные ветки через Checkpoints, искать по истории (`Ctrl+F`), экспортировать диалоги и контролировать контекстное окно.
 
 ---
 
-## Phase 4 (`v0.5`) — Mission Control, Параллельные агенты и Экосистема
+## Phase 4 (`v0.5.0`) — Mission Control, Параллельные агенты и Экосистема ⬜
 
 **Зачем пятой:** закрывает сценарий работы с **3–5 параллельными сессиями/агентами** и делает приложение полноценным центром управления кастомизациями.
 
 ### Задачи
 1. **Left Sidebar → Mission Control**
-   - **Inbox** в верхней части сайдбара: агрегированная лента по всем проектам — сессии, ожидающие апрува, завершившие фоновую работу или упавшие с ошибкой (с бейджем количества).
+   - **Inbox** в верхней части сайдбара ✅ (уже реализован в Phase 1: апрувы → ошибки → готовые фоновые чаты со счётчиком и сбросом); **Sidebar account/quota footer** ✅ (5h/weekly квота + аккаунт уже реализованы в Phase 3a).
    - **Иерархия Git Worktrees и деревьев сессий**: worktrees отображаются вложенно под родительским проектом; `Fork` и `Subagent` — визуально под родительской сессией; на карточке активной сессии показывается `+N -M` и статус PR.
-   - **Контекстное меню проекта**: открыть в Files / IDE / Terminal, создать Worktree, проектные настройки (`sandbox`, `additionalDirs`, `systemPrompt.append`), переупорядочивание проектов.
+   - **Контекстное меню проекта** (расширение): открыть в IDE, создать Worktree, проектные настройки (`sandbox`, `additionalDirs`, `systemPrompt.append`), переупорядочивание проектов («Открыть в Файлах / Терминале / системе» уже работают).
    - **Поиск и фильтры**: перевести поиск сайдбара на `fuzzy.rs`, добавить чипы-фильтры (`Все`, `Активные`, `Ждут апрува`, `Закреплённые`) и полноценный раздел **Архив**.
-   - **Усиленный футер сайдбара**: компактная полоска 5h/weekly квоты (клик → `StatsWindow`), быстрый переключатель прокси/профиля, кнопка **ACP Diagnostics**.
+   - **Усиление футера сайдбара**: быстрый переключатель прокси/профиля и кнопка **ACP Diagnostics** поверх уже готового виджета квот и аккаунта.
 2. **Управление субагентами и роями**
-   - В `SubagentCornerDock` и правой панели «Агент»: отправка сообщения воркеру, остановка, переключение модели; обзорная вкладка **Swarm Board** при активном рое.
+   - В `SubagentCornerDock` и правой панели «Агент»: отправка сообщения воркеру, остановка, переключение модели поверх уже готового **Swarm Board** и **Live Transcripts**.
 3. **Экосистема расширений (Preferences / Extensions 2.0)**
    - **MCP Hub 2.0**: поля `env` и HTTP `headers`, редактирование существующего сервера, живой статус подключения, список доступных инструментов, просмотр ошибок MCP, hot-reload.
    - **Rules & Memory Manager**: просмотр/редактирование глобальных и проектных правил (`AGENTS.md`, `GEMINI.md`, `CLAUDE.md`) и памяти агента.
    - **Skills / Workflows / Hooks / Scheduler UI**: создание и редактирование скилла/воркфлоу из UI, визуальный просмотр/редактирование hooks и расписаний (cron), конструктор кастомных профилей агентов.
    - Проброс `additionalDirectories` и `mcpServers` в ACP `session/new` для всех профилей (не только через CLI-флаги `agy`).
 
-**DoD Phase 4:** комфортное параллельное ведение нескольких веток/worktrees и агентов из одного окна с прозрачным Inbox и полным управлением MCP/Rules/Skills без ручного редактирования JSON.
+**DoD Phase 4:** комфортное параллельное ведение нескольких веток/worktrees и агентов из одного окна с полным управлением MCP/Rules/Skills без ручного редактирования JSON.
 
 ---
 
-## Phase 5 (`v1.0`) — Production Linux Desktop, Наблюдаемость и Поставка
+## Phase 5 (`v1.0.0`) — Production Linux Desktop, Наблюдаемость и Поставка ⬜
 
 **Зачем финальной:** доводит приложение до уровня зрелого GNOME-продукта, готового к ежедневному использованию и распространению.
 

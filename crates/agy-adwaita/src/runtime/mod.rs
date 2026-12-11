@@ -14,6 +14,7 @@ use agy_acp::{
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+use crate::customizations::CustomizationsInventory;
 use crate::state::{
     ComposerAttachment, GitCommitEntry, GitHunkAction, GitRepoInfo, GitStashAction, GitStashEntry,
     GitSyncAction, LaunchConfig,
@@ -98,6 +99,10 @@ pub enum BackendCommand {
     },
     ScanWorkspaceFiles {
         cwd: PathBuf,
+    },
+    DiscoverCustomizations {
+        cwd: PathBuf,
+        generation: u64,
     },
     RunShellCommand {
         session_id: Option<String>,
@@ -236,6 +241,12 @@ pub enum BackendEvent {
     WorkspaceFilesScanned {
         cwd: PathBuf,
         files: Vec<String>,
+    },
+    CustomizationsDiscovered {
+        cwd: PathBuf,
+        generation: u64,
+        inventory: CustomizationsInventory,
+        rule_files: Vec<String>,
     },
     ShellCommandFinished {
         session_id: Option<String>,
@@ -446,6 +457,10 @@ impl BackendController {
 
     pub fn scan_workspace_files(&self, cwd: PathBuf) {
         self.send(BackendCommand::ScanWorkspaceFiles { cwd });
+    }
+
+    pub fn discover_customizations(&self, cwd: PathBuf, generation: u64) {
+        self.send(BackendCommand::DiscoverCustomizations { cwd, generation });
     }
 
     pub fn run_shell_command(&self, session_id: Option<String>, cwd: PathBuf, command: String) {

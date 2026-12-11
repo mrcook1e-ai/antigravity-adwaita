@@ -19,6 +19,7 @@ pub(super) async fn run_git(
         tokio::process::Command::new("git")
             .arg("-C")
             .arg(cwd)
+            .args(["-c", "core.quotepath=false"])
             .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::null())
@@ -41,6 +42,7 @@ async fn run_git_res(
         tokio::process::Command::new("git")
             .arg("-C")
             .arg(cwd)
+            .args(["-c", "core.quotepath=false"])
             .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::null())
@@ -200,6 +202,64 @@ pub fn parse_git_nul_paths(raw: &[u8]) -> Vec<String> {
         .collect()
 }
 
+fn unquote_git_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !(trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2) {
+        return trimmed.to_string();
+    }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    let bytes = inner.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'n' => {
+                    out.push(b'\n');
+                    i += 2;
+                }
+                b't' => {
+                    out.push(b'\t');
+                    i += 2;
+                }
+                b'r' => {
+                    out.push(b'\r');
+                    i += 2;
+                }
+                b'\\' => {
+                    out.push(b'\\');
+                    i += 2;
+                }
+                b'"' => {
+                    out.push(b'"');
+                    i += 2;
+                }
+                b'0'..=b'7' => {
+                    let mut val = 0u8;
+                    let mut digits = 0;
+                    while digits < 3
+                        && i + 1 + digits < bytes.len()
+                        && matches!(bytes[i + 1 + digits], b'0'..=b'7')
+                    {
+                        val = val.wrapping_mul(8).wrapping_add(bytes[i + 1 + digits] - b'0');
+                        digits += 1;
+                    }
+                    out.push(val);
+                    i += 1 + digits;
+                }
+                other => {
+                    out.push(other);
+                    i += 2;
+                }
+            }
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 pub fn parse_git_porcelain_status(raw: &str) -> Vec<GitFileChange> {
     let mut out = Vec::new();
     for line in raw.lines().take(250) {
@@ -213,13 +273,12 @@ pub fn parse_git_porcelain_status(raw: &str) -> Vec<GitFileChange> {
         if raw_path.is_empty() {
             continue;
         }
-        // Handle renames (`old -> new`) and C-quoted paths
+        // Handle renames (`old -> new`) and optional C-quoted paths
         let path_part = raw_path
             .rsplit(" -> ")
             .next()
-            .unwrap_or(raw_path)
-            .trim_matches('"')
-            .to_string();
+            .map(unquote_git_path)
+            .unwrap_or_else(|| unquote_git_path(raw_path));
 
         let untracked = x == '?' && y == '?';
         let staged = !untracked && x != ' ';
@@ -1338,5 +1397,52 @@ mod tests {
         let raw = b"target/\0node_modules/\0logs/app 1.log\0";
         let paths = super::parse_git_nul_paths(raw);
         assert_eq!(paths, vec!["target", "node_modules", "logs/app 1.log"]);
+    }
+
+    #[test]
+    fn parses_cyrillic_and_c_quoted_porcelain_paths() {
+        let raw = concat!(
+            " M папка/заметка.md\n",
+            "?? \"\\320\\277\\321\\200\\320\\270\\320\\262\\320\\265\\321\\202.txt\"\n",
+            "R  \"\\321\\201\\321\\202\\320\\260\\321\\200.rs\" -> \"\\320\\275\\320\\276\\320\\262.rs\"\n",
+        );
+        let changes = parse_git_porcelain_status(raw);
+        assert_eq!(changes.len(), 3);
+        assert_eq!(changes[0].path, "папка/заметка.md");
+        assert_eq!(changes[0].status, "M");
+        assert_eq!(changes[1].path, "привет.txt");
+        assert!(changes[1].untracked);
+        assert_eq!(changes[2].path, "нов.rs");
+        assert_eq!(changes[2].status, "R");
+    }
+
+    #[tokio::test]
+    async fn resolves_cyrillic_paths_in_git_status() {
+        let dir = std::env::temp_dir().join(format!(
+            "agy-adwaita-git-cyrillic-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("папка")).unwrap();
+
+        let status = std::process::Command::new("git")
+            .arg("init")
+            .arg("-b")
+            .arg("main")
+            .arg(&dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        std::fs::write(dir.join("папка/заметка мир.txt"), "привет\n").unwrap();
+
+        let info = resolve_git_info(&dir).await.expect("must detect repo");
+        assert!(
+            info.changes.iter().any(|c| c.path == "папка/заметка мир.txt"),
+            "expected unescaped Cyrillic path in {:?}",
+            info.changes
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
