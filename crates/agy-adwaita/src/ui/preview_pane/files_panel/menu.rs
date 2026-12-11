@@ -11,12 +11,7 @@ use super::node::FileNodeData;
 
 impl FilesPanel {
     fn present_popover_at(&self, anchor: &impl IsA<gtk::Widget>, x: f64, y: f64, content: gtk::Box) {
-        if let Some(prev) = self.active_popover.borrow_mut().take() {
-            prev.popdown();
-            if prev.parent().is_some() {
-                prev.unparent();
-            }
-        }
+        self.close_active_popover();
         let popover = gtk::Popover::builder()
             .has_arrow(false)
             .position(gtk::PositionType::Bottom)
@@ -28,7 +23,8 @@ impl FilesPanel {
 
         let slot = Rc::clone(&self.active_popover);
         popover.connect_closed(move |pop| {
-            if slot.borrow().as_ref() == Some(pop) {
+            let is_current = slot.borrow().as_ref() == Some(pop);
+            if is_current {
                 *slot.borrow_mut() = None;
             }
             if pop.parent().is_some() {
@@ -248,8 +244,12 @@ impl FilesPanel {
     }
 
     fn close_active_popover(&self) {
-        if let Some(pop) = self.active_popover.borrow().clone() {
+        let pop = self.active_popover.borrow_mut().take();
+        if let Some(pop) = pop {
             pop.popdown();
+            if pop.parent().is_some() {
+                pop.unparent();
+            }
         }
     }
 }

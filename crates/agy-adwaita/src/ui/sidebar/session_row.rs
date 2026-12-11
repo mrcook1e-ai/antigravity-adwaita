@@ -9,7 +9,10 @@ use libadwaita as adw;
 
 use crate::state::{SessionStatus, SessionSummaryItem, compact_path};
 
-use super::{SidebarEvent, SidebarEventHandler, emit_sidebar_event};
+use super::{
+    SidebarEvent, SidebarEventHandler, dismiss_popover_slot, emit_sidebar_event,
+    wire_popover_lifecycle,
+};
 
 pub(super) struct SessionRowWidgets {
     pub(super) row: gtk::ListBoxRow,
@@ -255,12 +258,7 @@ fn present_session_context_popover(
     event_handler: &SidebarEventHandler,
     active_popover: &Rc<RefCell<Option<gtk::Popover>>>,
 ) {
-    if let Some(prev) = active_popover.borrow_mut().take() {
-        prev.popdown();
-        if prev.parent().is_some() {
-            prev.unparent();
-        }
-    }
+    dismiss_popover_slot(active_popover);
 
     let ctx_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -274,16 +272,6 @@ fn present_session_context_popover(
         .child(&ctx_box)
         .build();
     ctx_popover.set_parent(anchor);
-    {
-        let pop_weak = ctx_popover.downgrade();
-        anchor.connect_destroy(move |_| {
-            if let Some(pop) = pop_weak.upgrade()
-                && pop.parent().is_some()
-            {
-                pop.unparent();
-            }
-        });
-    }
     ctx_popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
 
     let mk_ctx_btn = |icon: &str, label: &str| -> gtk::Button {
@@ -339,18 +327,7 @@ fn present_session_context_popover(
     wire_ctx_action(&fork_btn, SidebarEvent::ForkSession);
     wire_ctx_action(&ctx_close_btn, SidebarEvent::CloseSession);
 
-    let slot = Rc::clone(active_popover);
-    ctx_popover.connect_closed(move |pop| {
-        if slot.borrow().as_ref() == Some(pop) {
-            *slot.borrow_mut() = None;
-        }
-        let pop = pop.clone();
-        gtk::glib::idle_add_local_once(move || {
-            if pop.parent().is_some() {
-                pop.unparent();
-            }
-        });
-    });
+    wire_popover_lifecycle(&ctx_popover, anchor, active_popover);
 
     *active_popover.borrow_mut() = Some(ctx_popover.clone());
     ctx_popover.popup();

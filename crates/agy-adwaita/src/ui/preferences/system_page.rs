@@ -174,20 +174,24 @@ pub(super) fn build_system_page(
     {
         let ctx_c = Rc::clone(ctx);
         let initial_wire = current.wire_log_enabled;
-        let apply_grp = wire_apply_group.clone();
+        let apply_grp_weak = wire_apply_group.downgrade();
         wire_row.connect_active_notify(move |row| {
             let val = row.is_active();
-            apply_grp.set_visible(val != initial_wire);
+            if let Some(apply_grp) = apply_grp_weak.upgrade() {
+                apply_grp.set_visible(val != initial_wire);
+            }
             ctx_c.emit_live(|s| s.wire_log_enabled = val);
         });
     }
     {
         let restore_cb = Rc::clone(&ctx.on_restore);
-        let row_ref = hidden_row.clone();
+        let row_weak = hidden_row.downgrade();
         restore_btn.connect_clicked(move |btn| {
             let restored = restore_cb();
             btn.set_sensitive(false);
-            row_ref.set_subtitle(&format!("Восстановлено чатов: {restored}"));
+            if let Some(row_ref) = row_weak.upgrade() {
+                row_ref.set_subtitle(&format!("Восстановлено чатов: {restored}"));
+            }
         });
     }
 

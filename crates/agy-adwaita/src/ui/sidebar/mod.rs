@@ -81,6 +81,71 @@ pub enum SidebarEvent {
 
 pub(in crate::ui::sidebar) type SidebarEventHandler = Rc<RefCell<Option<Rc<dyn Fn(SidebarEvent)>>>>;
 
+/// Takes the current value out of `slot`, dropping the `RefMut` before invoking `on_take`.
+/// Prevents `RefCell` `BorrowError` panics when `on_take` synchronously triggers callbacks
+/// (such as GTK4 `Popover::popdown()` emitting `"closed"`) that inspect or mutate `slot`.
+pub(in crate::ui::sidebar) fn take_and_run<T>(slot: &RefCell<Option<T>>, on_take: impl FnOnce(T)) {
+    let prev = slot.borrow_mut().take();
+    if let Some(item) = prev {
+        on_take(item);
+    }
+}
+
+pub(in crate::ui::sidebar) fn dismiss_popover_slot(slot: &RefCell<Option<gtk::Popover>>) {
+    take_and_run(slot, |pop| {
+        pop.popdown();
+        if pop.parent().is_some() {
+            pop.unparent();
+        }
+    });
+}
+
+/// Wires `anchor` destruction cleanup and `"closed"` cleanup for an active context popover,
+/// disconnecting the `destroy` handler once the popover closes so repeated menu opens
+/// never accumulate leaked signal handlers on `anchor`.
+pub(in crate::ui::sidebar) fn wire_popover_lifecycle(
+    popover: &gtk::Popover,
+    anchor: &impl IsA<gtk::Widget>,
+    slot: &Rc<RefCell<Option<gtk::Popover>>>,
+) {
+    let destroy_id: Rc<RefCell<Option<gtk::glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+    {
+        let pop_weak = popover.downgrade();
+        let destroy_id_c = Rc::clone(&destroy_id);
+        let sig_id = anchor.connect_destroy(move |_| {
+            let _ = destroy_id_c.borrow_mut().take();
+            if let Some(pop) = pop_weak.upgrade()
+                && pop.parent().is_some()
+            {
+                pop.unparent();
+            }
+        });
+        *destroy_id.borrow_mut() = Some(sig_id);
+    }
+
+    let slot_c = Rc::clone(slot);
+    let anchor_weak = anchor.upcast_ref::<gtk::Widget>().downgrade();
+    let destroy_id_c = Rc::clone(&destroy_id);
+    popover.connect_closed(move |pop| {
+        if let Some(sig_id) = destroy_id_c.borrow_mut().take()
+            && let Some(a) = anchor_weak.upgrade()
+        {
+            a.disconnect(sig_id);
+        }
+        let is_current = slot_c.borrow().as_ref() == Some(pop);
+        if is_current {
+            *slot_c.borrow_mut() = None;
+        }
+        // Defer unparent until GTK finishes dispatching the click that closed us
+        let pop = pop.clone();
+        gtk::glib::idle_add_local_once(move || {
+            if pop.parent().is_some() {
+                pop.unparent();
+            }
+        });
+    });
+}
+
 pub(in crate::ui::sidebar) fn emit_sidebar_event(
     handler: &SidebarEventHandler,
     ev: SidebarEvent,
@@ -349,7 +414,8 @@ impl Sidebar {
             self.dismiss_active_popover();
         }
         for path in to_remove {
-            if let Some(sec) = self.project_sections.borrow_mut().remove(&path) {
+            let removed = self.project_sections.borrow_mut().remove(&path);
+            if let Some(sec) = removed {
                 self.projects_box.remove(&sec.container);
             }
             self.project_order.borrow_mut().retain(|p| p != &path);
@@ -383,12 +449,7 @@ impl Sidebar {
     }
 
     fn dismiss_active_popover(&self) {
-        if let Some(pop) = self.active_popover.borrow_mut().take() {
-            pop.popdown();
-            if pop.parent().is_some() {
-                pop.unparent();
-            }
-        }
+        dismiss_popover_slot(&self.active_popover);
     }
 
     /// Re-buckets existing session rows after projects are added or removed.
@@ -520,7 +581,8 @@ impl Sidebar {
     pub fn remove_session(&self, session_id: &str) {
         self.dismiss_active_popover();
         *self.suppress_select.borrow_mut() = true;
-        if let Some(w) = self.rows.borrow_mut().remove(session_id) {
+        let removed = self.rows.borrow_mut().remove(session_id);
+        if let Some(w) = removed {
             self.row_to_session.borrow_mut().remove(&w.row);
             w.parent_list.remove(&w.row);
         }
@@ -551,7 +613,8 @@ impl Sidebar {
                 }
                 *sup_ref.borrow_mut() = false;
 
-                if let Some(sid) = map_ref.borrow().get(row).cloned() {
+                let sid = map_ref.borrow().get(row).cloned();
+                if let Some(sid) = sid {
                     emit_sidebar_event(&eh, SidebarEvent::SelectSession(sid));
                 }
             }
@@ -813,7 +876,30 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use super::{SidebarEvent, SidebarEventHandler, emit_sidebar_event};
+    use super::{SidebarEvent, SidebarEventHandler, emit_sidebar_event, take_and_run};
+
+    #[test]
+    fn reentrant_slot_access_during_popover_replacement_does_not_panic() {
+        let slot: Rc<RefCell<Option<&'static str>>> = Rc::new(RefCell::new(Some("first")));
+        let saw_none_inside_closed = Rc::new(RefCell::new(false));
+
+        let slot_for_closed = Rc::clone(&slot);
+        let saw_flag = Rc::clone(&saw_none_inside_closed);
+        take_and_run(&slot, move |prev| {
+            assert_eq!(prev, "first");
+            // Simulate GTK4 synchronously emitting `"closed"` inside `prev.popdown()`,
+            // which borrows `slot` and checks whether `prev` is still active.
+            let is_current = slot_for_closed.borrow().as_deref() == Some(prev);
+            if is_current {
+                *slot_for_closed.borrow_mut() = None;
+            }
+            *saw_flag.borrow_mut() = !is_current && slot_for_closed.borrow().is_none();
+        });
+
+        assert!(*saw_none_inside_closed.borrow());
+        *slot.borrow_mut() = Some("second");
+        assert_eq!(*slot.borrow(), Some("second"));
+    }
 
     #[test]
     fn sidebar_emit_is_reentrant_when_reconnecting_and_reemitting() {

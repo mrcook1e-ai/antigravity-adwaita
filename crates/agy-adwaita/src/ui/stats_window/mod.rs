@@ -33,6 +33,96 @@ pub struct StatsDashboardData {
     pub sessions: Vec<SessionSummaryItem>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct QuotasFingerprint {
+    loading: bool,
+    error: Option<String>,
+    groups: Option<Vec<(String, String, Vec<(String, String, String, String, u64, Option<String>)>)>>,
+}
+
+impl QuotasFingerprint {
+    fn from_data(data: &StatsDashboardData) -> Self {
+        Self {
+            loading: data.quota_loading,
+            error: data.quota_error.clone(),
+            groups: data.quota.as_ref().map(|q| {
+                q.groups
+                    .iter()
+                    .map(|g| {
+                        let buckets = g
+                            .buckets
+                            .iter()
+                            .map(|b| {
+                                (
+                                    b.id.clone(),
+                                    b.name.clone(),
+                                    b.description.clone(),
+                                    b.window.clone(),
+                                    b.remaining_fraction.to_bits(),
+                                    b.reset_time.clone(),
+                                )
+                            })
+                            .collect();
+                        (g.name.clone(), g.description.clone(), buckets)
+                    })
+                    .collect()
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BreakdownFingerprint {
+    show_lifetime: bool,
+    stats: (u64, u64, u64, u64, u64, u64, u64),
+    active_context: Option<(u64, u64)>,
+}
+
+impl BreakdownFingerprint {
+    fn from_data(data: &StatsDashboardData, show_lifetime: bool) -> Self {
+        let s = if show_lifetime {
+            &data.lifetime_stats
+        } else {
+            &data.run_stats
+        };
+        Self {
+            show_lifetime,
+            stats: (
+                s.turns,
+                s.input_tokens,
+                s.cached_read_tokens,
+                s.cached_write_tokens,
+                s.output_tokens,
+                s.thought_tokens,
+                s.total_tokens,
+            ),
+            active_context: data.active_context,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SessionsFingerprint(Vec<(String, u64, u64, u64, u64)>);
+
+impl SessionsFingerprint {
+    fn from_data(data: &StatsDashboardData) -> Self {
+        Self(
+            data.sessions
+                .iter()
+                .map(|s| {
+                    (
+                        s.title.clone(),
+                        s.usage.cumulative_input,
+                        s.usage.cumulative_cached_read,
+                        s.usage.context_used,
+                        s.usage.context_size,
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
 /// Native Libadwaita window displaying account quota meters, prompt cache hit rate,
 /// token breakdown, and per-session context usage.
 #[derive(Clone)]
@@ -50,6 +140,9 @@ pub struct StatsWindow {
     sessions_rows: Rc<RefCell<Vec<adw::ActionRow>>>,
     show_lifetime: Rc<RefCell<bool>>,
     last_data: Rc<RefCell<StatsDashboardData>>,
+    last_quotas_fp: Rc<RefCell<Option<QuotasFingerprint>>>,
+    last_breakdown_fp: Rc<RefCell<Option<BreakdownFingerprint>>>,
+    last_sessions_fp: Rc<RefCell<Option<SessionsFingerprint>>>,
 }
 
 impl StatsWindow {
@@ -217,6 +310,9 @@ impl StatsWindow {
             sessions_rows: Rc::new(RefCell::new(Vec::new())),
             show_lifetime,
             last_data,
+            last_quotas_fp: Rc::new(RefCell::new(None)),
+            last_breakdown_fp: Rc::new(RefCell::new(None)),
+            last_sessions_fp: Rc::new(RefCell::new(None)),
         };
 
         // Wire Запуск / Всё время toggle
@@ -225,12 +321,7 @@ impl StatsWindow {
             let show_all = btn.is_active();
             *this_ref.show_lifetime.borrow_mut() = show_all;
             let snapshot = this_ref.last_data.borrow().clone();
-            breakdown_card::render_breakdown(
-                &this_ref.breakdown_group,
-                &this_ref.breakdown_rows,
-                &snapshot,
-                show_all,
-            );
+            this_ref.render_breakdown_if_changed(&snapshot, show_all);
         });
 
         this
@@ -273,15 +364,113 @@ impl StatsWindow {
         }
     }
 
+    fn render_breakdown_if_changed(&self, data: &StatsDashboardData, show_lifetime: bool) {
+        let fp = BreakdownFingerprint::from_data(data, show_lifetime);
+        if self.last_breakdown_fp.borrow().as_ref() != Some(&fp) {
+            breakdown_card::render_breakdown(
+                &self.breakdown_group,
+                &self.breakdown_rows,
+                data,
+                show_lifetime,
+            );
+            *self.last_breakdown_fp.borrow_mut() = Some(fp);
+        }
+    }
+
     fn render_body(&self) {
         let data = self.last_data.borrow().clone();
-        quotas_card::render_quotas(&self.quotas_box, &data);
-        breakdown_card::render_breakdown(
-            &self.breakdown_group,
-            &self.breakdown_rows,
-            &data,
-            *self.show_lifetime.borrow(),
+        let show_lifetime = *self.show_lifetime.borrow();
+
+        let q_fp = QuotasFingerprint::from_data(&data);
+        if self.last_quotas_fp.borrow().as_ref() != Some(&q_fp) {
+            quotas_card::render_quotas(&self.quotas_box, &data);
+            *self.last_quotas_fp.borrow_mut() = Some(q_fp);
+        }
+
+        self.render_breakdown_if_changed(&data, show_lifetime);
+
+        let s_fp = SessionsFingerprint::from_data(&data);
+        if self.last_sessions_fp.borrow().as_ref() != Some(&s_fp) {
+            sessions_card::render_sessions(&self.sessions_group, &self.sessions_rows, &data);
+            *self.last_sessions_fp.borrow_mut() = Some(s_fp);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use agy_acp::{AccountInfo, QuotaBucket, QuotaGroup, QuotaSnapshot};
+
+    use crate::state::{LifetimeStats, SessionSummaryItem};
+
+    use super::{
+        BreakdownFingerprint, QuotasFingerprint, SessionsFingerprint, StatsDashboardData,
+    };
+
+    #[test]
+    fn fingerprints_ignore_non_body_fields_and_isolate_card_changes() {
+        let mut session =
+            SessionSummaryItem::new("s1".into(), PathBuf::from("/tmp"), None, Vec::new());
+        session.title = "Chat 1".into();
+
+        let mut a = StatsDashboardData {
+            quota_loading: false,
+            quota_error: None,
+            quota: Some(QuotaSnapshot {
+                description: String::new(),
+                groups: vec![QuotaGroup {
+                    name: "Gemini".into(),
+                    description: String::new(),
+                    buckets: vec![QuotaBucket {
+                        id: "5h".into(),
+                        name: "5h".into(),
+                        description: String::new(),
+                        window: "5h".into(),
+                        remaining_fraction: 0.8,
+                        reset_time: None,
+                    }],
+                }],
+                account: AccountInfo::default(),
+                fetched_at_unix: 0,
+            }),
+            lifetime_stats: LifetimeStats {
+                turns: 3,
+                total_tokens: 1500,
+                ..Default::default()
+            },
+            active_context: Some((500, 100_000)),
+            sessions: vec![session],
+            connection_summary: "Connected · Direct".into(),
+            ..Default::default()
+        };
+
+        let mut b = a.clone();
+        b.connection_summary = "Disconnected".into();
+        b.auth_required = true;
+
+        // Non-rendered metadata changes must leave all 3 body fingerprints identical.
+        assert_eq!(QuotasFingerprint::from_data(&a), QuotasFingerprint::from_data(&b));
+        assert_eq!(
+            BreakdownFingerprint::from_data(&a, true),
+            BreakdownFingerprint::from_data(&b, true)
         );
-        sessions_card::render_sessions(&self.sessions_group, &self.sessions_rows, &data);
+        assert_eq!(
+            SessionsFingerprint::from_data(&a),
+            SessionsFingerprint::from_data(&b)
+        );
+
+        // Streaming UsageUpdate changes breakdown/sessions without invalidating quotas.
+        a.lifetime_stats.total_tokens = 2100;
+        assert_eq!(QuotasFingerprint::from_data(&a), QuotasFingerprint::from_data(&b));
+        assert_ne!(
+            BreakdownFingerprint::from_data(&a, true),
+            BreakdownFingerprint::from_data(&b, true)
+        );
+        assert_eq!(
+            SessionsFingerprint::from_data(&a),
+            SessionsFingerprint::from_data(&b)
+        );
     }
 }

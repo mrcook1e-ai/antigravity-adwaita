@@ -9,7 +9,10 @@ use gtk::prelude::*;
 use crate::state::{compact_path, folder_display_name};
 
 use super::session_row::{SessionRowWidgets, apply_listbox_row_cap};
-use super::{PROJECT_VISIBLE_LIMIT, ProjectAction, Sidebar, SidebarEvent, emit_sidebar_event};
+use super::{
+    PROJECT_VISIBLE_LIMIT, ProjectAction, Sidebar, SidebarEvent, dismiss_popover_slot,
+    emit_sidebar_event, wire_popover_lifecycle,
+};
 
 pub(super) struct ProjectSectionWidgets {
     pub(super) container: gtk::Box,
@@ -274,8 +277,11 @@ pub(super) fn build_project_section(
         // pointer moves into the popover, which would otherwise unmap its parent.
         let sb = sidebar.clone();
         let key = path.to_path_buf();
-        let anchor = header_overlay.clone();
+        let anchor_weak = header_overlay.downgrade();
         menu_btn.connect_clicked(move |btn| {
+            let Some(anchor) = anchor_weak.upgrade() else {
+                return;
+            };
             let center = gtk::graphene::Point::new(btn.width() as f32 / 2.0, btn.height() as f32);
             let (x, y) = btn
                 .compute_point(&anchor, &center)
@@ -288,9 +294,12 @@ pub(super) fn build_project_section(
         let rclick = gtk::GestureClick::builder().button(3).build();
         let sb = sidebar.clone();
         let key = path.to_path_buf();
-        let anchor = header_overlay.clone();
+        let anchor_weak = header_overlay.downgrade();
         rclick.connect_pressed(move |g, _, x, y| {
             g.set_state(gtk::EventSequenceState::Claimed);
+            let Some(anchor) = anchor_weak.upgrade() else {
+                return;
+            };
             show_project_menu(&sb, &anchor, x, y, &key);
         });
         header_overlay.add_controller(rclick);
@@ -327,12 +336,7 @@ pub(super) fn show_project_menu(
     y: f64,
     path: &Path,
 ) {
-    if let Some(prev) = sidebar.active_popover.borrow_mut().take() {
-        prev.popdown();
-        if prev.parent().is_some() {
-            prev.unparent();
-        }
-    }
+    dismiss_popover_slot(&sidebar.active_popover);
     let (is_collapsed, can_remove) = {
         let sections = sidebar.project_sections.borrow();
         let Some(sec) = sections.get(path) else {
@@ -357,16 +361,6 @@ pub(super) fn show_project_menu(
         .child(&menu_box)
         .build();
     popover.set_parent(anchor);
-    {
-        let pop_weak = popover.downgrade();
-        anchor.connect_destroy(move |_| {
-            if let Some(pop) = pop_weak.upgrade()
-                && pop.parent().is_some()
-            {
-                pop.unparent();
-            }
-        });
-    }
     popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
 
     let add_item = |icon: &str, label: &str, destructive: bool| -> gtk::Button {
@@ -459,20 +453,7 @@ pub(super) fn show_project_menu(
         });
     }
 
-    let slot = Rc::clone(&sidebar.active_popover);
-    popover.connect_closed(move |pop| {
-        let is_current = slot.borrow().as_ref() == Some(pop);
-        if is_current {
-            *slot.borrow_mut() = None;
-        }
-        // Defer unparent until GTK finishes dispatching the click that closed us
-        let pop = pop.clone();
-        gtk::glib::idle_add_local_once(move || {
-            if pop.parent().is_some() {
-                pop.unparent();
-            }
-        });
-    });
+    wire_popover_lifecycle(&popover, anchor, &sidebar.active_popover);
     *sidebar.active_popover.borrow_mut() = Some(popover.clone());
     popover.popup();
 }

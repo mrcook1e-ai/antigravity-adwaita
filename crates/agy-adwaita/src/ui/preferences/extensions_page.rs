@@ -156,18 +156,22 @@ fn build_mcp_group(
                         let name_del = server.name.clone();
                         let toast_del = Rc::clone(&on_toast_c);
                         let cust_del = Rc::clone(&on_cust_changed);
-                        let lb_ref = list_box.clone();
-                        let row_ref = row.clone();
+                        let lb_weak = list_box.downgrade();
+                        let row_weak = row.downgrade();
                         del_btn.connect_clicked(move |_| {
                             match remove_mcp_server(&path_del, &name_del) {
                                 Ok(()) => {
-                                    lb_ref.remove(&row_ref);
-                                    if lb_ref.first_child().is_none() {
-                                        let empty_row = adw::ActionRow::builder()
-                                            .title("MCP-серверы не настроены")
-                                            .subtitle("Добавьте сервер ниже или отредактируйте ~/.gemini/config/mcp_config.json")
-                                            .build();
-                                        lb_ref.append(&empty_row);
+                                    if let (Some(lb_ref), Some(row_ref)) =
+                                        (lb_weak.upgrade(), row_weak.upgrade())
+                                    {
+                                        lb_ref.remove(&row_ref);
+                                        if lb_ref.first_child().is_none() {
+                                            let empty_row = adw::ActionRow::builder()
+                                                .title("MCP-серверы не настроены")
+                                                .subtitle("Добавьте сервер ниже или отредактируйте ~/.gemini/config/mcp_config.json")
+                                                .build();
+                                            lb_ref.append(&empty_row);
+                                        }
                                     }
                                     cust_del();
                                     toast_del(format!("MCP «{name_del}» удалён"));
@@ -221,11 +225,15 @@ fn build_mcp_group(
     // Enable «Добавить» only when both name and command/URL are non-empty.
     {
         let sync_add_sens = {
-            let n = new_mcp_name.clone();
-            let c = new_mcp_cmd.clone();
-            let b = add_mcp_btn.clone();
+            let n_weak = new_mcp_name.downgrade();
+            let c_weak = new_mcp_cmd.downgrade();
+            let b_weak = add_mcp_btn.downgrade();
             Rc::new(move || {
-                b.set_sensitive(!n.text().trim().is_empty() && !c.text().trim().is_empty());
+                if let (Some(n), Some(c), Some(b)) =
+                    (n_weak.upgrade(), c_weak.upgrade(), b_weak.upgrade())
+                {
+                    b.set_sensitive(!n.text().trim().is_empty() && !c.text().trim().is_empty());
+                }
             })
         };
         let s1 = Rc::clone(&sync_add_sens);
@@ -235,15 +243,24 @@ fn build_mcp_group(
     }
 
     let submit_mcp: Rc<dyn Fn()> = {
-        let n_row = new_mcp_name.clone();
-        let c_row = new_mcp_cmd.clone();
-        let a_row = new_mcp_args.clone();
-        let exp_ref = add_mcp_exp.clone();
-        let box_ref = mcp_list_box.clone();
+        let n_weak = new_mcp_name.downgrade();
+        let c_weak = new_mcp_cmd.downgrade();
+        let a_weak = new_mcp_args.downgrade();
+        let exp_weak = add_mcp_exp.downgrade();
+        let box_weak = mcp_list_box.downgrade();
         let rerender = Rc::clone(&render_mcp_rows);
         let cust_cb = Rc::clone(&ctx.on_customizations_changed);
         let toast_cb = Rc::clone(&ctx.on_toast);
         Rc::new(move || {
+            let (Some(n_row), Some(c_row), Some(a_row), Some(exp_ref), Some(box_ref)) = (
+                n_weak.upgrade(),
+                c_weak.upgrade(),
+                a_weak.upgrade(),
+                exp_weak.upgrade(),
+                box_weak.upgrade(),
+            ) else {
+                return;
+            };
             let Some(mcp_path) = global_mcp_config_path() else {
                 toast_cb("Не определён путь HOME для mcp_config.json".into());
                 return;
@@ -330,7 +347,7 @@ fn build_skills_group(
         .visible(false)
         .build();
 
-    let mut skill_filter_items: Vec<(adw::SwitchRow, String)> = Vec::new();
+    let mut skill_filter_items: Vec<(gtk::glib::WeakRef<adw::SwitchRow>, String)> = Vec::new();
     if inventory.skills.is_empty() {
         let empty = adw::ActionRow::builder()
             .title("Навыки не найдены")
@@ -383,7 +400,7 @@ fn build_skills_group(
             let toast_cb = Rc::clone(&ctx.on_toast);
             let cust_cb = Rc::clone(&ctx.on_customizations_changed);
             let enabled_ref = Rc::clone(&enabled_count);
-            let group_ref = skills_group.clone();
+            let group_weak = skills_group.downgrade();
             row.connect_active_notify(move |sw| {
                 let active = sw.is_active();
                 let Some(path) = target_json.as_deref() else {
@@ -399,9 +416,11 @@ fn build_skills_group(
                             cur.saturating_sub(1)
                         };
                         enabled_ref.set(next);
-                        group_ref.set_title(&format!(
-                            "Навыки / Skills ({next}/{total_skills} вкл.)"
-                        ));
+                        if let Some(group_ref) = group_weak.upgrade() {
+                            group_ref.set_title(&format!(
+                                "Навыки / Skills ({next}/{total_skills} вкл.)"
+                            ));
+                        }
                         cust_cb();
                         toast_cb(format!(
                             "Навык «{}» {} (применится в новой сессии)",
@@ -421,24 +440,28 @@ fn build_skills_group(
                 skill.description.to_ascii_lowercase(),
                 skill.scope.label().to_ascii_lowercase()
             );
-            skill_filter_items.push((row.clone(), search_hay));
+            skill_filter_items.push((row.downgrade(), search_hay));
             skills_list_box.append(&row);
         }
         skills_list_box.append(&no_match_row);
     }
 
-    let no_match_ref = no_match_row;
+    let no_match_weak = no_match_row.downgrade();
     skills_filter.connect_search_changed(move |entry| {
         let q = entry.text().trim().to_ascii_lowercase();
         let mut shown = 0usize;
-        for (row, hay) in &skill_filter_items {
-            let visible = q.is_empty() || hay.contains(&q);
-            row.set_visible(visible);
-            if visible {
-                shown += 1;
+        for (row_weak, hay) in &skill_filter_items {
+            if let Some(row) = row_weak.upgrade() {
+                let visible = q.is_empty() || hay.contains(&q);
+                row.set_visible(visible);
+                if visible {
+                    shown += 1;
+                }
             }
         }
-        no_match_ref.set_visible(!q.is_empty() && shown == 0);
+        if let Some(no_match_ref) = no_match_weak.upgrade() {
+            no_match_ref.set_visible(!q.is_empty() && shown == 0);
+        }
     });
 
     skills_group.add(&skills_list_box);

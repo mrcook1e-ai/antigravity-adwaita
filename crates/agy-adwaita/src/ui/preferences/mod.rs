@@ -5,6 +5,7 @@ mod interface_page;
 mod network_page;
 mod system_page;
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -105,54 +106,59 @@ pub fn present_preferences_dialog(
     let net_apply_btn = network_state.apply_btn.clone();
     let sys_apply_btn = system_state.apply_btn.clone();
     let dlg_weak = dialog.downgrade();
-    let trigger_apply = Rc::new(move || {
-        if let Err(msg) = agent_state.validate() {
-            if let Some(d) = dlg_weak.upgrade() {
-                d.set_visible_page_name("agent");
+    let trigger_apply: Rc<RefCell<Option<Rc<dyn Fn()>>>> =
+        Rc::new(RefCell::new(Some(Rc::new(move || {
+            if let Err(msg) = agent_state.validate() {
+                if let Some(d) = dlg_weak.upgrade() {
+                    d.set_visible_page_name("agent");
+                }
+                (ctx.on_toast)(msg.to_string());
+                return;
             }
-            (ctx.on_toast)(msg.to_string());
-            return;
-        }
-        if let Err(msg) = network_state.validate() {
-            if let Some(d) = dlg_weak.upgrade() {
-                d.set_visible_page_name("network");
+            if let Err(msg) = network_state.validate() {
+                if let Some(d) = dlg_weak.upgrade() {
+                    d.set_visible_page_name("network");
+                }
+                (ctx.on_toast)(msg.to_string());
+                return;
             }
-            (ctx.on_toast)(msg.to_string());
-            return;
-        }
 
-        let mut settings = ctx.draft.borrow().clone();
-        let mut cli = ctx.draft_cli.borrow().clone();
+            let mut settings = ctx.draft.borrow().clone();
+            let mut cli = ctx.draft_cli.borrow().clone();
 
-        agent_state.apply_to(&mut settings, &mut cli);
-        settings.wire_log_enabled = system_state.wire_log_enabled();
-        network_state.apply_to(&mut settings);
+            agent_state.apply_to(&mut settings, &mut cli);
+            settings.wire_log_enabled = system_state.wire_log_enabled();
+            network_state.apply_to(&mut settings);
 
-        cli.show_thinking = settings.show_thinking;
-        cli.notifications = settings.desktop_notifications;
+            cli.show_thinking = settings.show_thinking;
+            cli.notifications = settings.desktop_notifications;
 
-        (ctx.on_apply)(settings, cli);
-        if let Some(d) = dlg_weak.upgrade() {
-            d.close();
-        }
+            (ctx.on_apply)(settings, cli);
+            if let Some(d) = dlg_weak.upgrade() {
+                d.close();
+            }
+        }))));
+
+    for btn in [
+        &agent_apply_btn,
+        &ext_apply_btn,
+        &net_apply_btn,
+        &sys_apply_btn,
+    ] {
+        let apply_slot = Rc::clone(&trigger_apply);
+        btn.connect_clicked(move |_| {
+            let cb = apply_slot.borrow().clone();
+            if let Some(cb) = cb {
+                cb();
+            }
+        });
+    }
+
+    let apply_slot_close = Rc::clone(&trigger_apply);
+    dialog.connect_closed(move |_| {
+        // Drop captured page states when the dialog closes so widget/Rc cycles cannot leak.
+        *apply_slot_close.borrow_mut() = None;
     });
-
-    {
-        let apply = Rc::clone(&trigger_apply);
-        agent_apply_btn.connect_clicked(move |_| apply());
-    }
-    {
-        let apply = Rc::clone(&trigger_apply);
-        ext_apply_btn.connect_clicked(move |_| apply());
-    }
-    {
-        let apply = Rc::clone(&trigger_apply);
-        net_apply_btn.connect_clicked(move |_| apply());
-    }
-    {
-        let apply = Rc::clone(&trigger_apply);
-        sys_apply_btn.connect_clicked(move |_| apply());
-    }
 
     dialog.present(Some(parent));
 }

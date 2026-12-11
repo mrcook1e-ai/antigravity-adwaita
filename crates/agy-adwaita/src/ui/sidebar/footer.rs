@@ -399,18 +399,39 @@ fn refresh_account_strip(footer: &FooterWidgets, state: ConnectionState) {
     update_quota_button(footer, data.quota.as_ref());
 }
 
+fn compute_min_quota_fraction(quota: Option<&QuotaSnapshot>) -> Option<f64> {
+    quota.and_then(|q| {
+        q.groups
+            .iter()
+            .filter_map(|g| g.five_hour().or_else(|| g.buckets.first()))
+            .map(|b| b.remaining_fraction.clamp(0.0, 1.0))
+            .reduce(f64::min)
+    })
+}
+
+fn resolve_connection_detail<'a>(
+    state: ConnectionState,
+    connection_summary: &'a str,
+    connection_tooltip: Option<&'a str>,
+) -> Option<&'a str> {
+    let tip = connection_tooltip.map(str::trim).filter(|s| !s.is_empty());
+    let summary = {
+        let s = connection_summary.trim();
+        if s.is_empty() { None } else { Some(s) }
+    };
+    if state != ConnectionState::Connected {
+        tip.or(summary)
+    } else {
+        summary.or(tip)
+    }
+}
+
 fn update_quota_button(footer: &FooterWidgets, quota: Option<&QuotaSnapshot>) {
     for cls in ["kpi-warn", "kpi-bad"] {
         footer.stats_btn.remove_css_class(cls);
     }
 
-    let min_frac = quota.and_then(|q| {
-        q.groups
-            .iter()
-            .filter_map(|g| g.five_hour())
-            .map(|b| b.remaining_fraction.clamp(0.0, 1.0))
-            .reduce(f64::min)
-    });
+    let min_frac = compute_min_quota_fraction(quota);
 
     let Some(min_frac) = min_frac else {
         footer.quota_label.set_visible(false);
@@ -440,6 +461,11 @@ fn update_quota_button(footer: &FooterWidgets, quota: Option<&QuotaSnapshot>) {
             }
             if let Some(bw) = g.weekly() {
                 parts.push(format!("нед {:.0}%", bw.remaining_percent()));
+            }
+            if parts.is_empty()
+                && let Some(first) = g.buckets.first()
+            {
+                parts.push(format!("{} {:.0}%", first.name, first.remaining_percent()));
             }
             if !parts.is_empty() {
                 lines.push(format!("{}: {}", g.name, parts.join(" · ")));
@@ -574,11 +600,7 @@ fn rebuild_account_popover(
     );
     header.append(&status_line);
 
-    let conn_detail = if !data.connection_summary.is_empty() {
-        Some(data.connection_summary.as_str())
-    } else {
-        connection_tooltip.filter(|s| !s.is_empty())
-    };
+    let conn_detail = resolve_connection_detail(state, &data.connection_summary, connection_tooltip);
     if let Some(detail) = conn_detail {
         for part in detail.split(" · ").map(str::trim).filter(|s| !s.is_empty()) {
             header.append(
@@ -833,9 +855,12 @@ fn extract_initials(name: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use agy_acp::AccountInfo;
+    use agy_acp::{AccountInfo, QuotaBucket, QuotaGroup, QuotaSnapshot};
 
-    use super::{account_display_parts, extract_initials};
+    use super::{
+        ConnectionState, account_display_parts, compute_min_quota_fraction, extract_initials,
+        resolve_connection_detail,
+    };
 
     #[test]
     fn tier_only_account_omits_redundant_prefix_and_uses_icon_avatar() {
@@ -862,5 +887,73 @@ mod tests {
         assert_eq!(sub.as_deref(), Some("Google AI Pro"));
         assert_eq!(initials.as_deref(), Some("AS"));
         assert_eq!(extract_initials("mrcook1e").as_deref(), Some("M"));
+    }
+
+    #[test]
+    fn quota_button_falls_back_to_first_bucket_when_five_hour_is_missing() {
+        let snap = QuotaSnapshot {
+            description: String::new(),
+            groups: vec![
+                QuotaGroup {
+                    name: "Weekly-only".into(),
+                    description: String::new(),
+                    buckets: vec![QuotaBucket {
+                        id: "weekly".into(),
+                        name: "Weekly".into(),
+                        description: String::new(),
+                        window: "7d".into(),
+                        remaining_fraction: 0.42,
+                        reset_time: None,
+                    }],
+                },
+                QuotaGroup {
+                    name: "FiveHour".into(),
+                    description: String::new(),
+                    buckets: vec![QuotaBucket {
+                        id: "5h".into(),
+                        name: "5h".into(),
+                        description: String::new(),
+                        window: "5h".into(),
+                        remaining_fraction: 0.75,
+                        reset_time: None,
+                    }],
+                },
+            ],
+            account: AccountInfo::default(),
+            fetched_at_unix: 0,
+        };
+        let min_frac = compute_min_quota_fraction(Some(&snap));
+        assert_eq!(min_frac, Some(0.42));
+        assert_eq!(compute_min_quota_fraction(None), None);
+    }
+
+    #[test]
+    fn disconnected_states_prioritize_connection_tooltip_over_stale_summary() {
+        let stale = "gemini-2.5-pro · Direct";
+        let err_reason = "ACP process exited (status 1)";
+
+        for state in [
+            ConnectionState::Connecting,
+            ConnectionState::Error,
+            ConnectionState::Disconnected,
+        ] {
+            assert_eq!(
+                resolve_connection_detail(state, stale, Some(err_reason)),
+                Some(err_reason)
+            );
+            assert_eq!(
+                resolve_connection_detail(state, stale, Some("  ")),
+                Some(stale)
+            );
+        }
+
+        assert_eq!(
+            resolve_connection_detail(ConnectionState::Connected, stale, Some("Connected")),
+            Some(stale)
+        );
+        assert_eq!(
+            resolve_connection_detail(ConnectionState::Connected, "", Some("Connected")),
+            Some("Connected")
+        );
     }
 }
