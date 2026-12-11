@@ -1,7 +1,8 @@
 use std::cell::Cell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gtk4 as gtk;
+use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
@@ -25,6 +26,45 @@ pub(super) struct SubagentCornerDock {
     dismissed: Rc<Cell<bool>>,
     on_open_subagent: Rc<dyn Fn(String, String)>,
     on_preview: Option<Rc<dyn Fn(PreviewItem)>>,
+}
+
+#[derive(Clone)]
+pub(super) struct WeakSubagentCornerDock {
+    container: glib::WeakRef<gtk::Box>,
+    spinner: glib::WeakRef<adw::Spinner>,
+    status_icon: glib::WeakRef<gtk::Image>,
+    title_label: glib::WeakRef<gtk::Label>,
+    dismiss_btn: glib::WeakRef<gtk::Button>,
+    chevron: glib::WeakRef<gtk::Image>,
+    revealer: glib::WeakRef<gtk::Revealer>,
+    rows_box: glib::WeakRef<gtk::Box>,
+    user_collapsed: Weak<Cell<bool>>,
+    dismissed: Weak<Cell<bool>>,
+    on_open_subagent: Weak<dyn Fn(String, String)>,
+    on_preview: Option<Weak<dyn Fn(PreviewItem)>>,
+}
+
+impl WeakSubagentCornerDock {
+    pub(super) fn upgrade(&self) -> Option<SubagentCornerDock> {
+        let on_preview = match &self.on_preview {
+            Some(w) => Some(w.upgrade()?),
+            None => None,
+        };
+        Some(SubagentCornerDock {
+            container: self.container.upgrade()?,
+            spinner: self.spinner.upgrade()?,
+            status_icon: self.status_icon.upgrade()?,
+            title_label: self.title_label.upgrade()?,
+            dismiss_btn: self.dismiss_btn.upgrade()?,
+            chevron: self.chevron.upgrade()?,
+            revealer: self.revealer.upgrade()?,
+            rows_box: self.rows_box.upgrade()?,
+            user_collapsed: self.user_collapsed.upgrade()?,
+            dismissed: self.dismissed.upgrade()?,
+            on_open_subagent: self.on_open_subagent.upgrade()?,
+            on_preview,
+        })
+    }
 }
 
 impl SubagentCornerDock {
@@ -134,14 +174,17 @@ impl SubagentCornerDock {
         let dismissed = Rc::new(Cell::new(false));
 
         {
-            let rev = revealer.clone();
-            let chev = chevron.clone();
+            let rev = revealer.downgrade();
+            let chev = chevron.downgrade();
             let uc = Rc::clone(&user_collapsed);
             toggle_btn.connect_clicked(move |_| {
-                let next = !rev.reveals_child();
-                rev.set_reveal_child(next);
+                let (Some(rev_w), Some(chev_w)) = (rev.upgrade(), chev.upgrade()) else {
+                    return;
+                };
+                let next = !rev_w.reveals_child();
+                rev_w.set_reveal_child(next);
                 uc.set(!next);
-                chev.set_icon_name(Some(if next {
+                chev_w.set_icon_name(Some(if next {
                     "agy-chevron-down-symbolic"
                 } else {
                     "agy-chevron-right-symbolic"
@@ -150,11 +193,13 @@ impl SubagentCornerDock {
         }
 
         {
-            let cont = container.clone();
+            let cont = container.downgrade();
             let dis = Rc::clone(&dismissed);
             dismiss_btn.connect_clicked(move |_| {
                 dis.set(true);
-                cont.set_visible(false);
+                if let Some(cont_w) = cont.upgrade() {
+                    cont_w.set_visible(false);
+                }
             });
         }
 
@@ -174,6 +219,23 @@ impl SubagentCornerDock {
             dismissed,
             on_open_subagent,
             on_preview,
+        }
+    }
+
+    pub(super) fn downgrade(&self) -> WeakSubagentCornerDock {
+        WeakSubagentCornerDock {
+            container: self.container.downgrade(),
+            spinner: self.spinner.downgrade(),
+            status_icon: self.status_icon.downgrade(),
+            title_label: self.title_label.downgrade(),
+            dismiss_btn: self.dismiss_btn.downgrade(),
+            chevron: self.chevron.downgrade(),
+            revealer: self.revealer.downgrade(),
+            rows_box: self.rows_box.downgrade(),
+            user_collapsed: Rc::downgrade(&self.user_collapsed),
+            dismissed: Rc::downgrade(&self.dismissed),
+            on_open_subagent: Rc::downgrade(&self.on_open_subagent),
+            on_preview: self.on_preview.as_ref().map(Rc::downgrade),
         }
     }
 

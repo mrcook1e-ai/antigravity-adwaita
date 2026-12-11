@@ -1,6 +1,48 @@
-use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
+use std::collections::HashMap;
+
+use pulldown_cmark::{BrokenLink, CowStr, Event, HeadingLevel, Parser, Tag, TagEnd};
 
 use super::md_options;
+
+pub(super) type ReferenceMap = HashMap<String, (String, String)>;
+
+pub(super) fn normalize_ref_label(label: &str) -> String {
+    label
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+pub(super) fn collect_reference_definitions(src: &str) -> ReferenceMap {
+    let parser = Parser::new_ext(src, md_options());
+    let mut map = ReferenceMap::new();
+    for (label, def) in parser.reference_definitions().iter() {
+        map.insert(
+            normalize_ref_label(label),
+            (
+                def.dest.to_string(),
+                def.title.as_deref().unwrap_or("").to_string(),
+            ),
+        );
+    }
+    map
+}
+
+pub(super) fn collect_events_with_refs<'a>(
+    md: &'a str,
+    refs: &'a ReferenceMap,
+) -> Vec<Event<'a>> {
+    if refs.is_empty() {
+        return Parser::new_ext(md, md_options()).collect();
+    }
+    let cb = |broken: BrokenLink<'a>| -> Option<(CowStr<'a>, CowStr<'a>)> {
+        let key = normalize_ref_label(broken.reference.as_ref());
+        refs.get(&key)
+            .map(|(url, title)| (CowStr::from(url.clone()), CowStr::from(title.clone())))
+    };
+    Parser::new_with_broken_link_callback(md, md_options(), Some(cb)).collect()
+}
 
 /// Pure XML/Pango markup escaper (usable in headless unit tests without GTK init).
 pub fn escape_pango_markup(input: &str) -> String {
@@ -136,7 +178,7 @@ impl InlineMarkupBuilder {
             Event::End(TagEnd::Subscript) => self.close_tag(InlineTag::Subscript),
             Event::Start(Tag::Link { dest_url, .. }) => {
                 let url = dest_url.trim();
-                if !url.is_empty() {
+                if !url.is_empty() && !self.stack.contains(&InlineTag::Link) {
                     self.buf.push_str("<a href=\"");
                     self.buf.push_str(&escape_pango_markup(url));
                     self.buf.push_str("\">");
@@ -146,7 +188,9 @@ impl InlineMarkupBuilder {
             Event::End(TagEnd::Link) => self.close_tag(InlineTag::Link),
             Event::Start(Tag::Image { dest_url, .. }) => {
                 let url = dest_url.trim();
-                if !url.is_empty() {
+                // Pango/GtkLabel forbids nested `<a href="...">` tags, so render linked
+                // images (`[![badge](img)](url)`) as plain `[🖼 alt]` inside the outer `<a>`.
+                if !url.is_empty() && !self.stack.contains(&InlineTag::Link) {
                     self.buf.push_str("<a href=\"");
                     self.buf.push_str(&escape_pango_markup(url));
                     self.buf.push_str("\">🖼 ");
@@ -211,10 +255,11 @@ pub fn inline_markdown_to_pango(md: &str) -> String {
     builder.finish()
 }
 
-pub(super) fn try_extract_simple_text_block(
+pub(super) fn try_extract_simple_text_block_with_refs(
     block_src: &str,
+    refs: &ReferenceMap,
 ) -> Option<(Option<HeadingLevel>, String)> {
-    let events: Vec<Event<'_>> = Parser::new_ext(block_src, md_options()).collect();
+    let events = collect_events_with_refs(block_src, refs);
     let first = events.first()?;
     let heading = match first {
         Event::Start(Tag::Paragraph) => None,
@@ -279,7 +324,8 @@ mod tests {
     use pulldown_cmark::{BlockQuoteKind, Event, Parser, Tag};
 
     use super::{
-        super::md_options, escape_pango_markup, extract_summary_text, inline_markdown_to_pango,
+        super::md_options, collect_events_with_refs, collect_reference_definitions,
+        escape_pango_markup, extract_summary_text, inline_markdown_to_pango, InlineMarkupBuilder,
     };
 
     fn assert_valid_pango_markup(markup: &str) {
@@ -362,6 +408,36 @@ mod tests {
         assert!(markup.contains("<s>старое</s>"));
         assert!(!markup.contains("rise=\"-3000\""));
         assert!(!markup.contains("rise=\"4500\""));
+        assert_valid_pango_markup(&markup);
+    }
+
+    #[test]
+    fn linked_image_badge_never_emits_nested_anchor_tags() {
+        let md = "[![CI Status](https://img.shields.io/badge/build-ok-green.svg)](https://example.com/ci)";
+        let markup = inline_markdown_to_pango(md);
+        assert_eq!(markup.matches("<a ").count(), 1, "markup: {markup}");
+        assert_eq!(markup.matches("</a>").count(), 1, "markup: {markup}");
+        assert!(markup.contains("<a href=\"https://example.com/ci\">"));
+        assert!(markup.contains("CI Status"));
+        assert_valid_pango_markup(&markup);
+    }
+
+    #[test]
+    fn reference_style_links_resolve_across_split_block_slices() {
+        let full = "Смотрите [документацию][1] и [исходник][src].\n\nЕщё абзац.\n\n[1]: https://example.com/docs\n[src]: https://example.com/src";
+        let refs = collect_reference_definitions(full);
+        let first_block = "Смотрите [документацию][1] и [исходник][src].";
+        let events = collect_events_with_refs(first_block, &refs);
+        let mut builder = InlineMarkupBuilder::new();
+        for ev in &events {
+            match ev {
+                Event::Start(Tag::Paragraph) | Event::End(pulldown_cmark::TagEnd::Paragraph) => {}
+                other => builder.push_event(other),
+            }
+        }
+        let markup = builder.finish();
+        assert!(markup.contains("<a href=\"https://example.com/docs\">документацию</a>"));
+        assert!(markup.contains("<a href=\"https://example.com/src\">исходник</a>"));
         assert_valid_pango_markup(&markup);
     }
 }

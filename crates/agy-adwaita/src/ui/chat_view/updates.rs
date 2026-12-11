@@ -81,10 +81,10 @@ impl ChatView {
                         let mut newly_created = None;
                         if st.active_thought.is_none() {
                             let thought = ThoughtBlockWidget::new_with_callbacks(
-                                self.md_callbacks.clone(),
+                                self.shared.md_callbacks.clone(),
                                 replaying,
                             );
-                            thought.container.set_visible(self.show_thinking.get());
+                            thought.container.set_visible(self.shared.show_thinking.get());
                             let container = thought.container.clone();
                             st.thought_containers.push(container.clone());
                             if st.active_task_card.is_none() {
@@ -94,7 +94,7 @@ impl ChatView {
                             }
                             st.active_thought = Some(thought);
                         }
-                        let instant = replaying || !self.smooth_streaming.get();
+                        let instant = replaying || !self.shared.smooth_streaming.get();
                         let mut summary = None;
                         if let Some(thought) = st.active_thought.as_mut() {
                             thought.push_chunk(&chunk);
@@ -112,7 +112,7 @@ impl ChatView {
                         let mut card_ref = card.borrow_mut();
                         if let Some(thought_box) = newly_created_thought {
                             card_ref.attach_thought_widget(&thought_box);
-                            if !self.show_thinking.get() {
+                            if !self.shared.show_thinking.get() {
                                 thought_box.set_visible(false);
                             }
                         }
@@ -133,14 +133,17 @@ impl ChatView {
                     uri,
                 } => {
                     self.finish_active_work_before_response();
-                    let view_for_reg = self.clone();
-                    let on_register: Rc<dyn Fn(PreviewItem)> =
-                        Rc::new(move |item| view_for_reg.register_preview_item(item));
+                    let weak_view = self.downgrade();
+                    let on_register: Rc<dyn Fn(PreviewItem)> = Rc::new(move |item| {
+                        if let Some(view) = weak_view.upgrade() {
+                            view.register_preview_item(item);
+                        }
+                    });
                     if let Some(img_card) = build_model_image_card(
                         &data,
                         &mime_type,
                         uri.as_deref(),
-                        self.md_callbacks.on_preview.clone(),
+                        self.shared.md_callbacks.on_preview.clone(),
                         Some(on_register),
                     ) {
                         target_box.append(&img_card);
@@ -151,7 +154,7 @@ impl ChatView {
                     if let Some(audio_card) = build_model_audio_card(
                         &data,
                         &mime_type,
-                        Rc::clone(&self.md_callbacks.on_toast),
+                        Rc::clone(&self.shared.md_callbacks.on_toast),
                     ) {
                         target_box.append(&audio_card);
                     }
@@ -173,11 +176,11 @@ impl ChatView {
                         let instant = {
                             let mut st = self.state.borrow_mut();
                             if st.active_assistant.is_none() {
-                                let assistant = MarkdownView::new(self.md_callbacks.clone());
+                                let assistant = MarkdownView::new(self.shared.md_callbacks.clone());
                                 target_box.append(assistant.widget());
                                 st.active_assistant = Some(assistant);
                             }
-                            let instant = replaying || !self.smooth_streaming.get();
+                            let instant = replaying || !self.shared.smooth_streaming.get();
                             if let Some(assistant) = st.active_assistant.as_mut() {
                                 assistant.push_chunk(&chunk);
                                 // During replay, defer parsing/rendering until the message finishes
@@ -215,7 +218,7 @@ impl ChatView {
                     };
                     card.borrow_mut().set_todos(&todos);
                     if !suppress {
-                        (self.on_todos_changed)(todos);
+                        (self.shared.on_todos_changed)(todos);
                     }
                     return;
                 }
@@ -228,7 +231,7 @@ impl ChatView {
                     let card = build_clarification_card(
                         &questions,
                         replaying,
-                        Rc::clone(&self.on_send_answer),
+                        Rc::clone(&self.shared.on_send_answer),
                     );
                     target_box.append(&card);
                     self.state
@@ -240,7 +243,7 @@ impl ChatView {
 
                 // 3. Intercept spawned subagents & swarm control calls (`invoke_subagent`, `swarm`, `Agent`, `Task`)
                 if let Some(sub_action) =
-                    parse_subagent_tool_call(&info, &self.session_id, replaying)
+                    parse_subagent_tool_call(&info, &self.shared.session_id, replaying)
                 {
                     let (updated_list, swarm_title, suppress) = {
                         let mut st_guard = self.state.borrow_mut();
@@ -269,7 +272,7 @@ impl ChatView {
                         swarm_card.render(&updated_list, swarm_title.as_deref(), replaying);
                         self.subagent_dock
                             .render(&updated_list, swarm_title.as_deref(), replaying);
-                        (self.on_subagents_changed)(updated_list);
+                        (self.shared.on_subagents_changed)(updated_list);
                     }
                     return;
                 }
@@ -313,7 +316,7 @@ impl ChatView {
                         }
                         self.subagent_dock
                             .render(&list, title.as_deref(), replaying);
-                        (self.on_subagents_changed)(list);
+                        (self.shared.on_subagents_changed)(list);
                     }
                 }
 
@@ -330,7 +333,7 @@ impl ChatView {
                         if container.parent().is_some_and(|p| p == *target_box) {
                             let mut card_ref = card.borrow_mut();
                             card_ref.attach_thought_widget(&container);
-                            if !self.show_thinking.get() {
+                            if !self.shared.show_thinking.get() {
                                 container.set_visible(false);
                             }
                             if !replaying {
@@ -408,7 +411,7 @@ impl ChatView {
                             }
                             self.subagent_dock
                                 .render(&updated_list, swarm_title.as_deref(), replaying);
-                            (self.on_subagents_changed)(updated_list);
+                            (self.shared.on_subagents_changed)(updated_list);
                         }
                     }
                     Some(Dispatch::Todo) => {
@@ -429,7 +432,7 @@ impl ChatView {
                             };
                             card.borrow_mut().set_todos(&todos);
                             if !suppress {
-                                (self.on_todos_changed)(todos);
+                                (self.shared.on_todos_changed)(todos);
                             }
                         }
                     }
@@ -452,16 +455,45 @@ impl ChatView {
                 };
                 card.borrow_mut().set_todos(&todos);
                 if !suppress {
-                    (self.on_todos_changed)(todos);
+                    (self.shared.on_todos_changed)(todos);
                 }
             }
             SessionUpdate::UserMessageChunk { content } => {
-                if let Some(text) = content_to_display_text(&content) {
+                enum UserChunkPayload {
+                    Text(String),
+                    Image {
+                        data: String,
+                        mime_type: String,
+                        uri: Option<String>,
+                    },
+                    Audio {
+                        data: String,
+                        mime_type: String,
+                    },
+                }
+
+                let payload = match content {
+                    ContentBlock::Image {
+                        data,
+                        mime_type,
+                        uri,
+                    } => Some(UserChunkPayload::Image {
+                        data,
+                        mime_type,
+                        uri,
+                    }),
+                    ContentBlock::Audio { data, mime_type } => {
+                        Some(UserChunkPayload::Audio { data, mime_type })
+                    }
+                    other => content_to_display_text(&other).map(UserChunkPayload::Text),
+                };
+
+                if let Some(payload) = payload {
                     let mut new_turn_widget: Option<(gtk::Widget, String)> = None;
                     let mut updated_turn_text: Option<String> = None;
                     let mut finalized_prev_md: Option<String> = None;
                     let mut started_new_turn = false;
-                    let (card_to_finish, swarm_to_flush) = {
+                    let (card_to_finish, swarm_to_flush, existing_card) = {
                         let mut st = self.state.borrow_mut();
                         if let Some(mut thought) = st.active_thought.take() {
                             thought.finish();
@@ -472,11 +504,32 @@ impl ChatView {
                         }
                         let card = st.active_task_card.take();
                         let mut swarm_flush = None;
-                        if let Some(user_blk) = st.active_user_replay.as_mut() {
-                            let mut buf = user_blk.text.borrow_mut();
-                            buf.push_str(&text);
-                            user_blk.label.set_text(&buf);
-                            updated_turn_text = Some(buf.clone());
+                        let existing_user_card = if let Some(user_blk) =
+                            st.active_user_replay.as_mut()
+                        {
+                            match &payload {
+                                UserChunkPayload::Text(text) => {
+                                    if let Some((lbl, shared_text)) = &user_blk.text_row {
+                                        let mut buf = shared_text.borrow_mut();
+                                        if !buf.is_empty()
+                                            && !buf.ends_with('\n')
+                                            && !text.starts_with('\n')
+                                        {
+                                            buf.push('\n');
+                                        }
+                                        buf.push_str(text);
+                                        lbl.set_text(&buf);
+                                        updated_turn_text = Some(buf.clone());
+                                        None
+                                    } else {
+                                        updated_turn_text = Some(text.clone());
+                                        Some(user_blk.card.clone())
+                                    }
+                                }
+                                UserChunkPayload::Image { .. } | UserChunkPayload::Audio { .. } => {
+                                    Some(user_blk.card.clone())
+                                }
+                            }
                         } else {
                             started_new_turn = true;
                             if let Some(prev_swarm) = st.active_swarm_card.take()
@@ -497,8 +550,9 @@ impl ChatView {
                             } else {
                                 st.last_turn_markdown.clear();
                             }
-                        }
-                        (card, swarm_flush)
+                            None
+                        };
+                        (card, swarm_flush, existing_user_card)
                     };
 
                     if let Some(card) = card_to_finish {
@@ -520,52 +574,136 @@ impl ChatView {
                         self.append_turn_meta_row(target_box, prev_md, None);
                     }
 
-                    if updated_turn_text.is_none() {
+                    if let Some(existing_box) = existing_card {
+                        match payload {
+                            UserChunkPayload::Text(text) => {
+                                let (row, label, shared_text) = build_user_text_row(
+                                    &text,
+                                    Rc::clone(&self.shared.md_callbacks.on_toast),
+                                );
+                                existing_box.append(&row);
+                                if let Some(user_blk) =
+                                    self.state.borrow_mut().active_user_replay.as_mut()
+                                {
+                                    user_blk.text_row = Some((label, shared_text));
+                                }
+                            }
+                            UserChunkPayload::Image {
+                                data,
+                                mime_type,
+                                uri,
+                            } => {
+                                let weak_view = self.downgrade();
+                                let on_register: Rc<dyn Fn(PreviewItem)> = Rc::new(move |item| {
+                                    if let Some(view) = weak_view.upgrade() {
+                                        view.register_preview_item(item);
+                                    }
+                                });
+                                let media_widget: gtk::Widget = build_model_image_card(
+                                    &data,
+                                    &mime_type,
+                                    uri.as_deref(),
+                                    self.shared.md_callbacks.on_preview.clone(),
+                                    Some(on_register),
+                                )
+                                .map(gtk::Widget::from)
+                                .unwrap_or_else(|| {
+                                    gtk::Label::builder()
+                                        .label("[Изображение]")
+                                        .halign(gtk::Align::Start)
+                                        .css_classes(["dim-label", "caption"])
+                                        .build()
+                                        .upcast()
+                                });
+                                existing_box.append(&media_widget);
+                            }
+                            UserChunkPayload::Audio { data, mime_type } => {
+                                let media_widget: gtk::Widget = build_model_audio_card(
+                                    &data,
+                                    &mime_type,
+                                    Rc::clone(&self.shared.md_callbacks.on_toast),
+                                )
+                                .map(gtk::Widget::from)
+                                .unwrap_or_else(|| {
+                                    gtk::Label::builder()
+                                        .label("[Аудио]")
+                                        .halign(gtk::Align::Start)
+                                        .css_classes(["dim-label", "caption"])
+                                        .build()
+                                        .upcast()
+                                });
+                                existing_box.append(&media_widget);
+                            }
+                        }
+                    } else if updated_turn_text.is_none() {
                         let card = gtk::Box::builder()
                             .orientation(gtk::Orientation::Vertical)
+                            .spacing(8)
                             .halign(gtk::Align::Fill)
                             .css_classes(["user-prompt-card"])
                             .build();
-                        let row = gtk::Box::builder()
-                            .orientation(gtk::Orientation::Horizontal)
-                            .spacing(8)
-                            .valign(gtk::Align::Start)
-                            .build();
-                        let label = gtk::Label::builder()
-                            .label(&text)
-                            .halign(gtk::Align::Fill)
-                            .xalign(0.0)
-                            .hexpand(true)
-                            .width_chars(0)
-                            .wrap(true)
-                            .wrap_mode(gtk::pango::WrapMode::WordChar)
-                            .selectable(true)
-                            .build();
-                        let shared_text = Rc::new(RefCell::new(text.clone()));
-                        let copy_btn = gtk::Button::builder()
-                            .icon_name("agy-copy-symbolic")
-                            .tooltip_text("Скопировать сообщение")
-                            .valign(gtk::Align::Start)
-                            .focus_on_click(false)
-                            .css_classes(["flat", "circular", "capsule-mini-btn"])
-                            .build();
-                        let txt_ref = Rc::clone(&shared_text);
-                        let toast_cb = Rc::clone(&self.md_callbacks.on_toast);
-                        copy_btn.connect_clicked(move |_| {
-                            if let Some(display) = gdk::Display::default() {
-                                display.clipboard().set_text(&txt_ref.borrow());
+                        let (snippet, text_row) = match payload {
+                            UserChunkPayload::Text(text) => {
+                                let (row, label, shared_text) = build_user_text_row(
+                                    &text,
+                                    Rc::clone(&self.shared.md_callbacks.on_toast),
+                                );
+                                card.append(&row);
+                                (text, Some((label, shared_text)))
                             }
-                            toast_cb("Сообщение скопировано");
-                        });
-                        row.append(&label);
-                        row.append(&copy_btn);
-                        card.append(&row);
+                            UserChunkPayload::Image {
+                                data,
+                                mime_type,
+                                uri,
+                            } => {
+                                let weak_view = self.downgrade();
+                                let on_register: Rc<dyn Fn(PreviewItem)> = Rc::new(move |item| {
+                                    if let Some(view) = weak_view.upgrade() {
+                                        view.register_preview_item(item);
+                                    }
+                                });
+                                let media_widget: gtk::Widget = build_model_image_card(
+                                    &data,
+                                    &mime_type,
+                                    uri.as_deref(),
+                                    self.shared.md_callbacks.on_preview.clone(),
+                                    Some(on_register),
+                                )
+                                .map(gtk::Widget::from)
+                                .unwrap_or_else(|| {
+                                    gtk::Label::builder()
+                                        .label("[Изображение]")
+                                        .halign(gtk::Align::Start)
+                                        .css_classes(["dim-label", "caption"])
+                                        .build()
+                                        .upcast()
+                                });
+                                card.append(&media_widget);
+                                ("[Изображение]".to_string(), None)
+                            }
+                            UserChunkPayload::Audio { data, mime_type } => {
+                                let media_widget: gtk::Widget = build_model_audio_card(
+                                    &data,
+                                    &mime_type,
+                                    Rc::clone(&self.shared.md_callbacks.on_toast),
+                                )
+                                .map(gtk::Widget::from)
+                                .unwrap_or_else(|| {
+                                    gtk::Label::builder()
+                                        .label("[Аудио]")
+                                        .halign(gtk::Align::Start)
+                                        .css_classes(["dim-label", "caption"])
+                                        .build()
+                                        .upcast()
+                                });
+                                card.append(&media_widget);
+                                ("[Аудио]".to_string(), None)
+                            }
+                        };
                         target_box.append(&card);
-                        new_turn_widget = Some((card.upcast(), text));
-                        self.state.borrow_mut().active_user_replay = Some(UserReplayBlock {
-                            label,
-                            text: shared_text,
-                        });
+                        new_turn_widget = Some((card.clone().upcast(), snippet));
+                        self.state.borrow_mut().active_user_replay =
+                            Some(UserReplayBlock { card, text_row });
                     }
 
                     if let Some((w, txt)) = new_turn_widget {
@@ -602,11 +740,14 @@ impl ChatView {
         if let Some(existing) = self.state.borrow().active_task_card.clone() {
             return existing;
         }
-        let view_for_reg = self.clone();
-        let on_register: Rc<dyn Fn(PreviewItem)> =
-            Rc::new(move |item| view_for_reg.register_preview_item(item));
-        let on_open_preview = self.md_callbacks.on_preview.clone();
-        let session_cwd = self.md_callbacks.session_cwd.clone();
+        let weak_view = self.downgrade();
+        let on_register: Rc<dyn Fn(PreviewItem)> = Rc::new(move |item| {
+            if let Some(view) = weak_view.upgrade() {
+                view.register_preview_item(item);
+            }
+        });
+        let on_open_preview = self.shared.md_callbacks.on_preview.clone();
+        let session_cwd = self.shared.md_callbacks.session_cwd.clone();
 
         let (card_box, card) =
             TaskActivityCard::new(replaying, session_cwd, on_register, on_open_preview);
@@ -624,9 +765,9 @@ impl ChatView {
             return existing;
         }
         let card = InlineSwarmCard::new(
-            self.session_id.clone(),
-            Rc::clone(&self.on_open_subagent),
-            self.md_callbacks.on_preview.clone(),
+            self.shared.session_id.clone(),
+            Rc::clone(&self.shared.on_open_subagent),
+            self.shared.md_callbacks.on_preview.clone(),
         );
         target_box.append(card.widget());
         self.state.borrow_mut().active_swarm_card = Some(card.clone());
@@ -654,7 +795,8 @@ impl ChatView {
         }
         let merged = merge_recap_data(&cards);
         if merged.should_display() {
-            let recap_card = build_recap_card(&merged, self.md_callbacks.on_preview.clone());
+            let recap_card =
+                build_recap_card(&merged, self.shared.md_callbacks.on_preview.clone());
             target_box.append(&recap_card);
         }
     }
@@ -664,7 +806,7 @@ impl ChatView {
         F: Fn() + 'static,
     {
         self.flush_now();
-        let toast_cb = Rc::clone(&self.md_callbacks.on_toast);
+        let toast_cb = Rc::clone(&self.shared.md_callbacks.on_toast);
         let card = build_permission_card(req, on_resolved, move |msg| toast_cb(msg));
         self.messages_box.append(&card);
         self.scroll_to_bottom();
@@ -737,7 +879,7 @@ impl ChatView {
                     .focus_on_click(false)
                     .css_classes(["flat", "turn-copy-btn"])
                     .build();
-                let toast_cb = Rc::clone(&self.md_callbacks.on_toast);
+                let toast_cb = Rc::clone(&self.shared.md_callbacks.on_toast);
                 copy_btn.connect_clicked(move |_| {
                     if let Some(display) = gdk::Display::default() {
                         display.clipboard().set_text(&turn_md);
@@ -833,7 +975,7 @@ impl ChatView {
 
     pub(super) fn finalize_active_turn_blocks(&self) {
         self.flush_now();
-        let (active_card, replay_subagents) = {
+        let active_card = {
             let mut st = self.state.borrow_mut();
             st.active_user_replay = None;
             if let Some(mut thought) = st.active_thought.take() {
@@ -843,40 +985,11 @@ impl ChatView {
                 assistant.finish();
                 append_md(&mut st.last_turn_markdown, assistant.raw_markdown());
             }
-            let active_card = st.active_task_card.take();
-            let replaying = st.replaying;
-            let replay_subagents = if replaying {
-                let mut changed = false;
-                for sa in &mut st.subagents {
-                    if sa.status.is_active() {
-                        sa.status = SubagentStatus::Completed;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    Some((
-                        st.subagents.clone(),
-                        st.swarm_title.clone(),
-                        st.active_swarm_card.clone(),
-                    ))
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            (active_card, replay_subagents)
+            st.active_task_card.take()
         };
 
         if let Some(card) = active_card {
             card.borrow_mut().finish();
-        }
-        if let Some((list, title, swarm_card)) = replay_subagents {
-            if let Some(sc) = swarm_card {
-                sc.render(&list, title.as_deref(), true);
-            }
-            self.subagent_dock.render(&list, title.as_deref(), true);
-            (self.on_subagents_changed)(list);
         }
     }
 
@@ -905,8 +1018,47 @@ impl ChatView {
             sc.render(&list, title.as_deref(), false);
         }
         self.subagent_dock.render(&list, title.as_deref(), false);
-        (self.on_subagents_changed)(list);
+        (self.shared.on_subagents_changed)(list);
     }
+}
+
+fn build_user_text_row(
+    text: &str,
+    toast_cb: Rc<dyn Fn(&str)>,
+) -> (gtk::Box, gtk::Label, Rc<RefCell<String>>) {
+    let row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .valign(gtk::Align::Start)
+        .build();
+    let label = gtk::Label::builder()
+        .label(text)
+        .halign(gtk::Align::Fill)
+        .xalign(0.0)
+        .hexpand(true)
+        .width_chars(0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(true)
+        .build();
+    let shared_text = Rc::new(RefCell::new(text.to_string()));
+    let copy_btn = gtk::Button::builder()
+        .icon_name("agy-copy-symbolic")
+        .tooltip_text("Скопировать сообщение")
+        .valign(gtk::Align::Start)
+        .focus_on_click(false)
+        .css_classes(["flat", "circular", "capsule-mini-btn"])
+        .build();
+    let txt_ref = Rc::clone(&shared_text);
+    copy_btn.connect_clicked(move |_| {
+        if let Some(display) = gdk::Display::default() {
+            display.clipboard().set_text(&txt_ref.borrow());
+        }
+        toast_cb("Сообщение скопировано");
+    });
+    row.append(&label);
+    row.append(&copy_btn);
+    (row, label, shared_text)
 }
 
 fn merge_recap_data(cards: &[Rc<RefCell<TaskActivityCard>>]) -> RecapData {

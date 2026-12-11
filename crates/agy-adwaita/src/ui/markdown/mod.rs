@@ -14,8 +14,10 @@ use pulldown_cmark::{HeadingLevel, Options};
 use crate::state::PreviewItem;
 use crate::ui::code_block::CodeBlockWidget;
 
-use blocks::{build_markup_label, render_markdown_blocks};
-use inline::try_extract_simple_text_block;
+use blocks::{build_markup_label, render_markdown_blocks_with_refs};
+use inline::{
+    ReferenceMap, collect_reference_definitions, try_extract_simple_text_block_with_refs,
+};
 
 #[cfg(test)]
 #[allow(unused_imports)]
@@ -78,6 +80,7 @@ pub struct MarkdownView {
     pending_text: String,
     committed_offset: usize,
     tail: TailKind,
+    ref_defs: ReferenceMap,
 }
 
 impl MarkdownView {
@@ -96,6 +99,7 @@ impl MarkdownView {
             pending_text: String::new(),
             committed_offset: 0,
             tail: TailKind::None,
+            ref_defs: ReferenceMap::new(),
         }
     }
 
@@ -150,13 +154,34 @@ impl MarkdownView {
             return;
         }
 
+        // Collect document-wide link reference definitions (`[id]: https://...`); if newly
+        // arrived definitions affect previously committed blocks, rebuild once cleanly.
+        let next_refs = collect_reference_definitions(&self.raw_markdown);
+        if next_refs != self.ref_defs {
+            self.ref_defs = next_refs;
+            if self.committed_offset > 0 {
+                clear_tail_widgets(&self.container, &mut self.tail);
+                while let Some(child) = self.container.first_child() {
+                    self.container.remove(&child);
+                }
+                self.committed_offset = 0;
+            }
+        }
+
         let tail_slice = &self.raw_markdown[self.committed_offset..];
         if tail_slice.is_empty() {
+            if finished {
+                clear_tail_widgets(&self.container, &mut self.tail);
+            }
             return;
         }
 
         let blocks = split_top_level_blocks(tail_slice);
         if blocks.is_empty() {
+            clear_tail_widgets(&self.container, &mut self.tail);
+            if finished {
+                self.committed_offset = self.raw_markdown.len();
+            }
             return;
         }
 
@@ -196,7 +221,8 @@ impl MarkdownView {
                 // Clear any leftover live tail widgets before appending newly committed blocks
                 clear_tail_widgets(&self.container, &mut self.tail);
 
-                let built = render_markdown_blocks(block_src, &self.callbacks, 0);
+                let built =
+                    render_markdown_blocks_with_refs(block_src, &self.callbacks, 0, &self.ref_defs);
                 for w in built {
                     self.container.append(&w);
                 }
@@ -232,6 +258,7 @@ impl MarkdownView {
                 abs_start,
                 is_single_code,
                 last_src,
+                &self.ref_defs,
             );
         }
     }
@@ -244,6 +271,7 @@ fn update_tail_block(
     abs_start: usize,
     is_code_block: bool,
     block_src: &str,
+    ref_defs: &ReferenceMap,
 ) {
     // Fast path A: streaming code block updated in-place
     if is_code_block {
@@ -276,7 +304,7 @@ fn update_tail_block(
     }
 
     // Fast path B: simple trailing paragraph or heading updated in-place on the same gtk::Label
-    if let Some((heading, markup)) = try_extract_simple_text_block(block_src) {
+    if let Some((heading, markup)) = try_extract_simple_text_block_with_refs(block_src, ref_defs) {
         if let TailKind::Label {
             label,
             heading: prev_heading,
@@ -296,7 +324,7 @@ fn update_tail_block(
 
     // General path: list, blockquote, table, rule — rebuild only the trailing block
     clear_tail_widgets(container, tail);
-    let built = render_markdown_blocks(block_src, callbacks, 0);
+    let built = render_markdown_blocks_with_refs(block_src, callbacks, 0, ref_defs);
     for w in &built {
         container.append(w);
     }

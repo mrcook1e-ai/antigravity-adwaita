@@ -2,8 +2,8 @@
 //! Implemented by the `swarm-transcripts` track.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
-use std::rc::Rc;
+use std::collections::{HashMap, HashSet};
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use gtk4 as gtk;
@@ -46,6 +46,73 @@ pub(super) struct InlineSwarmCard {
     live_targets: Rc<RefCell<Vec<LiveActivityTarget>>>,
     poll_source: Rc<RefCell<Option<glib::SourceId>>>,
     has_active: Rc<Cell<bool>>,
+    render_gen: Rc<Cell<u64>>,
+    poll_in_flight: Rc<Cell<bool>>,
+    cached_plan: Rc<RefCell<Option<SwarmPlan>>>,
+    discovered_cids: Rc<RefCell<HashMap<String, String>>>,
+    cached_transcripts: Rc<RefCell<HashMap<String, TranscriptSummary>>>,
+    last_render: Rc<RefCell<Option<(Vec<SubagentItem>, Option<String>, bool)>>>,
+}
+
+#[derive(Clone)]
+struct WeakInlineSwarmCard {
+    container: glib::WeakRef<gtk::Box>,
+    spinner: glib::WeakRef<adw::Spinner>,
+    status_icon: glib::WeakRef<gtk::Image>,
+    title_label: glib::WeakRef<gtk::Label>,
+    goal_label: glib::WeakRef<gtk::Label>,
+    progress_pill: glib::WeakRef<gtk::Label>,
+    progress_bar: glib::WeakRef<gtk::ProgressBar>,
+    chevron: glib::WeakRef<gtk::Image>,
+    revealer: glib::WeakRef<gtk::Revealer>,
+    body_box: glib::WeakRef<gtk::Box>,
+    user_collapsed: Weak<Cell<bool>>,
+    parent_session_id: String,
+    on_open_subagent: Weak<dyn Fn(String, String)>,
+    on_open_preview: Option<Weak<dyn Fn(PreviewItem)>>,
+    live_targets: Weak<RefCell<Vec<LiveActivityTarget>>>,
+    poll_source: Weak<RefCell<Option<glib::SourceId>>>,
+    has_active: Weak<Cell<bool>>,
+    render_gen: Weak<Cell<u64>>,
+    poll_in_flight: Weak<Cell<bool>>,
+    cached_plan: Weak<RefCell<Option<SwarmPlan>>>,
+    discovered_cids: Weak<RefCell<HashMap<String, String>>>,
+    cached_transcripts: Weak<RefCell<HashMap<String, TranscriptSummary>>>,
+    last_render: Weak<RefCell<Option<(Vec<SubagentItem>, Option<String>, bool)>>>,
+}
+
+impl WeakInlineSwarmCard {
+    fn upgrade(&self) -> Option<InlineSwarmCard> {
+        let on_open_preview = match &self.on_open_preview {
+            Some(w) => Some(w.upgrade()?),
+            None => None,
+        };
+        Some(InlineSwarmCard {
+            container: self.container.upgrade()?,
+            spinner: self.spinner.upgrade()?,
+            status_icon: self.status_icon.upgrade()?,
+            title_label: self.title_label.upgrade()?,
+            goal_label: self.goal_label.upgrade()?,
+            progress_pill: self.progress_pill.upgrade()?,
+            progress_bar: self.progress_bar.upgrade()?,
+            chevron: self.chevron.upgrade()?,
+            revealer: self.revealer.upgrade()?,
+            body_box: self.body_box.upgrade()?,
+            user_collapsed: self.user_collapsed.upgrade()?,
+            parent_session_id: self.parent_session_id.clone(),
+            on_open_subagent: self.on_open_subagent.upgrade()?,
+            on_open_preview,
+            live_targets: self.live_targets.upgrade()?,
+            poll_source: self.poll_source.upgrade()?,
+            has_active: self.has_active.upgrade()?,
+            render_gen: self.render_gen.upgrade()?,
+            poll_in_flight: self.poll_in_flight.upgrade()?,
+            cached_plan: self.cached_plan.upgrade()?,
+            discovered_cids: self.discovered_cids.upgrade()?,
+            cached_transcripts: self.cached_transcripts.upgrade()?,
+            last_render: self.last_render.upgrade()?,
+        })
+    }
 }
 
 impl InlineSwarmCard {
@@ -204,10 +271,44 @@ impl InlineSwarmCard {
             live_targets: Rc::new(RefCell::new(Vec::new())),
             poll_source: Rc::new(RefCell::new(None)),
             has_active: Rc::new(Cell::new(false)),
+            render_gen: Rc::new(Cell::new(0)),
+            poll_in_flight: Rc::new(Cell::new(false)),
+            cached_plan: Rc::new(RefCell::new(None)),
+            discovered_cids: Rc::new(RefCell::new(HashMap::new())),
+            cached_transcripts: Rc::new(RefCell::new(HashMap::new())),
+            last_render: Rc::new(RefCell::new(None)),
         };
 
         card.wire_lifecycle();
         card
+    }
+
+    fn downgrade(&self) -> WeakInlineSwarmCard {
+        WeakInlineSwarmCard {
+            container: self.container.downgrade(),
+            spinner: self.spinner.downgrade(),
+            status_icon: self.status_icon.downgrade(),
+            title_label: self.title_label.downgrade(),
+            goal_label: self.goal_label.downgrade(),
+            progress_pill: self.progress_pill.downgrade(),
+            progress_bar: self.progress_bar.downgrade(),
+            chevron: self.chevron.downgrade(),
+            revealer: self.revealer.downgrade(),
+            body_box: self.body_box.downgrade(),
+            user_collapsed: Rc::downgrade(&self.user_collapsed),
+            parent_session_id: self.parent_session_id.clone(),
+            on_open_subagent: Rc::downgrade(&self.on_open_subagent),
+            on_open_preview: self.on_open_preview.as_ref().map(Rc::downgrade),
+            live_targets: Rc::downgrade(&self.live_targets),
+            poll_source: Rc::downgrade(&self.poll_source),
+            has_active: Rc::downgrade(&self.has_active),
+            render_gen: Rc::downgrade(&self.render_gen),
+            poll_in_flight: Rc::downgrade(&self.poll_in_flight),
+            cached_plan: Rc::downgrade(&self.cached_plan),
+            discovered_cids: Rc::downgrade(&self.discovered_cids),
+            cached_transcripts: Rc::downgrade(&self.cached_transcripts),
+            last_render: Rc::downgrade(&self.last_render),
+        }
     }
 
     pub(super) fn widget(&self) -> &gtk::Box {
@@ -215,6 +316,109 @@ impl InlineSwarmCard {
     }
 
     pub(super) fn render(
+        &self,
+        items: &[SubagentItem],
+        swarm_title: Option<&str>,
+        replaying: bool,
+    ) {
+        let render_seq = self.render_gen.get().wrapping_add(1);
+        self.render_gen.set(render_seq);
+
+        if items.is_empty() {
+            *self.last_render.borrow_mut() = None;
+            self.render_from_caches(items, swarm_title, replaying);
+            return;
+        }
+
+        *self.last_render.borrow_mut() = Some((
+            items.to_vec(),
+            swarm_title.map(str::to_string),
+            replaying,
+        ));
+        self.render_from_caches(items, swarm_title, replaying);
+
+        // Offload plan/transcript disk I/O off the GTK main thread.
+        let parent_sid = self.parent_session_id.clone();
+        let queries: Vec<(String, Option<String>)> = {
+            let cids = self.discovered_cids.borrow();
+            items
+                .iter()
+                .map(|sa| {
+                    let key = sa.roster_name.as_deref().unwrap_or(&sa.role).to_string();
+                    let known = sa
+                        .child_session_id
+                        .clone()
+                        .or_else(|| cids.get(&key).cloned());
+                    (key, known)
+                })
+                .collect()
+        };
+
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let plan = load_swarm_plan(&parent_sid);
+            let mut resolved = Vec::with_capacity(queries.len());
+            for (key, known_cid) in queries {
+                let cid = known_cid
+                    .or_else(|| discover_child_conversation_id(&parent_sid, &key));
+                let summary = cid.as_deref().and_then(read_transcript_summary_cached);
+                resolved.push((key, cid, summary));
+            }
+            let _ = tx.send_blocking((plan, resolved));
+        });
+
+        let weak_card = self.downgrade();
+        glib::spawn_future_local(async move {
+            let Ok((plan, resolved)) = rx.recv().await else {
+                return;
+            };
+            let Some(card) = weak_card.upgrade() else {
+                return;
+            };
+            if card.render_gen.get() != render_seq {
+                return;
+            }
+            let mut changed = *card.cached_plan.borrow() != plan;
+            if changed {
+                *card.cached_plan.borrow_mut() = plan;
+            }
+            {
+                let mut cids = card.discovered_cids.borrow_mut();
+                let mut transcripts = card.cached_transcripts.borrow_mut();
+                for (key, cid_opt, sum_opt) in resolved {
+                    if let Some(cid) = cid_opt {
+                        if cids.get(&key).map(String::as_str) != Some(cid.as_str()) {
+                            cids.insert(key, cid.clone());
+                            changed = true;
+                        }
+                        if let Some(sum) = sum_opt {
+                            let tr_changed = transcripts.get(&cid).is_none_or(|prev| {
+                                prev.byte_offset != sum.byte_offset
+                                    || prev.model != sum.model
+                                    || prev.current_activity != sum.current_activity
+                            });
+                            if tr_changed {
+                                transcripts.insert(cid, sum);
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if changed {
+                let snapshot = card.last_render.borrow().clone();
+                if let Some((saved_items, saved_title, saved_replaying)) = snapshot {
+                    card.render_from_caches(
+                        &saved_items,
+                        saved_title.as_deref(),
+                        saved_replaying,
+                    );
+                }
+            }
+        });
+    }
+
+    fn render_from_caches(
         &self,
         items: &[SubagentItem],
         swarm_title: Option<&str>,
@@ -232,7 +436,7 @@ impl InlineSwarmCard {
             return;
         }
 
-        let plan: Option<SwarmPlan> = load_swarm_plan(&self.parent_session_id);
+        let plan = self.cached_plan.borrow().clone();
 
         let active_count = if replaying {
             0
@@ -485,11 +689,11 @@ impl InlineSwarmCard {
         let resolved_cid = sa
             .child_session_id
             .clone()
-            .or_else(|| discover_child_conversation_id(&self.parent_session_id, &lookup_key));
+            .or_else(|| self.discovered_cids.borrow().get(&lookup_key).cloned());
 
         let transcript = resolved_cid
             .as_deref()
-            .and_then(read_transcript_summary_cached);
+            .and_then(|cid| self.cached_transcripts.borrow().get(cid).cloned());
 
         let col = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -678,15 +882,19 @@ impl InlineSwarmCard {
     }
 
     fn wire_lifecycle(&self) {
-        let this_map = self.clone();
+        let this_map = self.downgrade();
         self.container.connect_map(move |_| {
-            if this_map.has_active.get() {
-                this_map.start_polling();
+            if let Some(card) = this_map.upgrade()
+                && card.has_active.get()
+            {
+                card.start_polling();
             }
         });
-        let this_unmap = self.clone();
+        let this_unmap = self.downgrade();
         self.container.connect_unmap(move |_| {
-            this_unmap.stop_polling();
+            if let Some(card) = this_unmap.upgrade() {
+                card.stop_polling();
+            }
         });
     }
 
@@ -694,34 +902,92 @@ impl InlineSwarmCard {
         if self.poll_source.borrow().is_some() {
             return;
         }
-        let weak_box = self.container.downgrade();
-        let targets = Rc::clone(&self.live_targets);
-        let source_slot = Rc::clone(&self.poll_source);
-        let has_active = Rc::clone(&self.has_active);
+        let weak_card = self.downgrade();
 
         let sid = glib::timeout_add_local(Duration::from_millis(LIVE_POLL_INTERVAL_MS), move || {
-            let Some(widget) = weak_box.upgrade() else {
-                *source_slot.borrow_mut() = None;
+            let Some(card) = weak_card.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            if !widget.is_mapped() || !has_active.get() {
-                *source_slot.borrow_mut() = None;
+            if !card.container.is_mapped() || !card.has_active.get() {
+                *card.poll_source.borrow_mut() = None;
                 return glib::ControlFlow::Break;
             }
-            for t in targets.borrow().iter() {
-                let cid = t.known_child_id.clone().or_else(|| {
-                    discover_child_conversation_id(&t.parent_session_id, &t.lookup_key)
-                });
-                if let Some(cid) = cid
-                    && let Some(parsed) = read_transcript_summary_cached(&cid)
+            if card.poll_in_flight.replace(true) {
+                return glib::ControlFlow::Continue;
+            }
+
+            let render_seq = card.render_gen.get();
+            let snapshots: Vec<(String, String, Option<String>, String)> = card
+                .live_targets
+                .borrow()
+                .iter()
+                .map(|t| {
+                    (
+                        t.parent_session_id.clone(),
+                        t.lookup_key.clone(),
+                        t.known_child_id.clone(),
+                        t.fallback_text.clone(),
+                    )
+                })
+                .collect();
+
+            if snapshots.is_empty() {
+                card.poll_in_flight.set(false);
+                return glib::ControlFlow::Continue;
+            }
+
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let mut results = Vec::with_capacity(snapshots.len());
+                for (parent_sid, lookup_key, known_cid, fallback_text) in snapshots {
+                    let cid = known_cid
+                        .or_else(|| discover_child_conversation_id(&parent_sid, &lookup_key));
+                    let parsed = cid.as_deref().and_then(read_transcript_summary_cached);
+                    results.push((lookup_key, cid, parsed, fallback_text));
+                }
+                let _ = tx.send_blocking(results);
+            });
+
+            let weak_card_rx = card.downgrade();
+            let in_flight = Rc::clone(&card.poll_in_flight);
+            glib::spawn_future_local(async move {
+                let recv_res = rx.recv().await;
+                in_flight.set(false);
+                let Ok(results) = recv_res else {
+                    return;
+                };
+                let Some(card) = weak_card_rx.upgrade() else {
+                    return;
+                };
+                if card.render_gen.get() != render_seq {
+                    return;
+                }
+                let mut targets = card.live_targets.borrow_mut();
+                let mut cids = card.discovered_cids.borrow_mut();
+                let mut transcripts = card.cached_transcripts.borrow_mut();
+                for (t, (lookup_key, cid_opt, parsed_opt, fallback_text)) in
+                    targets.iter_mut().zip(results)
                 {
-                    let txt =
-                        format_live_activity(Some(&parsed), SubagentStatus::Running, &t.fallback_text);
-                    if t.label.label() != txt {
-                        t.label.set_label(&txt);
+                    if let Some(cid) = cid_opt {
+                        if t.known_child_id.is_none() {
+                            t.known_child_id = Some(cid.clone());
+                        }
+                        cids.insert(lookup_key, cid.clone());
+                        if let Some(parsed) = parsed_opt {
+                            let txt = format_live_activity(
+                                Some(&parsed),
+                                SubagentStatus::Running,
+                                &fallback_text,
+                            );
+                            if t.label.label() != txt {
+                                t.label.set_label(&txt);
+                            }
+                            transcripts.insert(cid, parsed);
+                        }
                     }
                 }
-            }
+            });
+
             glib::ControlFlow::Continue
         });
         *self.poll_source.borrow_mut() = Some(sid);

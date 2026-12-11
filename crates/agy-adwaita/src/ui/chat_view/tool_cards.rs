@@ -505,6 +505,12 @@ impl StandaloneToolCard {
         register_preview: bool,
     ) {
         if items.is_empty() {
+            if raw_output.is_some() || !extra.is_empty() {
+                let (maybe_out, exit_code) = extract_terminal_output("", raw_output, extra);
+                if let Some(out) = maybe_out {
+                    self.apply_terminal_fallback_output(&out, exit_code, register_preview);
+                }
+            }
             return;
         }
         while let Some(c) = self.body_box.first_child() {
@@ -725,6 +731,15 @@ impl StandaloneToolCard {
                 *self.pending_body.borrow_mut() = Some(chunks);
             }
         } else {
+            if raw_output.is_some() || !extra.is_empty() {
+                let (maybe_out, exit_code) = extract_terminal_output("", raw_output, extra);
+                if let Some(out) = maybe_out
+                    && !out.trim().is_empty()
+                {
+                    self.apply_terminal_fallback_output(&out, exit_code, register_preview);
+                    return;
+                }
+            }
             *self.pending_body.borrow_mut() = None;
         }
 

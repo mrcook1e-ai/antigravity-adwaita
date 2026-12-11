@@ -427,14 +427,19 @@ where
     let resolve_option = {
         let req_ref = Rc::clone(&req_slot);
         let on_res_ref = Rc::clone(&on_resolved);
-        let action_row_ref = action_row.clone();
-        let status_ref = status_lbl.clone();
+        let action_row_ref = action_row.downgrade();
+        let status_ref = status_lbl.downgrade();
         Rc::new(move |opt_id: String, summary: String| -> bool {
-            if let Some(pending) = req_ref.borrow_mut().take() {
+            let pending = req_ref.borrow_mut().take();
+            if let Some(pending) = pending {
                 let _ = pending.select_option(opt_id);
-                action_row_ref.set_visible(false);
-                status_ref.set_label(&summary);
-                status_ref.set_visible(true);
+                if let Some(row) = action_row_ref.upgrade() {
+                    row.set_visible(false);
+                }
+                if let Some(lbl) = status_ref.upgrade() {
+                    lbl.set_label(&summary);
+                    lbl.set_visible(true);
+                }
                 on_res_ref();
                 true
             } else {
@@ -454,15 +459,21 @@ where
         let resolve_cb = Rc::clone(&resolve_option);
         let toast_cb = Rc::clone(&on_toast);
         always_btn.connect_clicked(move |_| {
-            match append_to_cli_allowlist(&pattern) {
-                Ok(true) => toast_cb(&format!("Добавлено в allowlist: {pattern}")),
-                Ok(false) => toast_cb(&format!("Уже в allowlist: {pattern}")),
-                Err(err) => toast_cb(&err),
-            }
-            resolve_cb(
-                allow_opt_id.clone(),
-                format!("Разрешено и добавлено в allowlist: {pattern}"),
-            );
+            let summary = match append_to_cli_allowlist(&pattern) {
+                Ok(true) => {
+                    toast_cb(&format!("Добавлено в allowlist: {pattern}"));
+                    format!("Разрешено и добавлено в allowlist: {pattern}")
+                }
+                Ok(false) => {
+                    toast_cb(&format!("Уже в allowlist: {pattern}"));
+                    format!("Разрешено (уже в allowlist: {pattern})")
+                }
+                Err(err) => {
+                    toast_cb(&err);
+                    format!("Разрешено (не удалось добавить в allowlist: {pattern})")
+                }
+            };
+            resolve_cb(allow_opt_id.clone(), summary);
         });
         action_row.insert(&always_btn, -1);
     }
@@ -559,8 +570,8 @@ where
     let req_for_keys = Rc::clone(&req_slot);
     let resolve_for_keys = Rc::clone(&resolve_option);
     let on_res_for_keys = Rc::clone(&on_resolved);
-    let action_row_for_keys = action_row;
-    let status_for_keys = status_lbl;
+    let action_row_for_keys = action_row.downgrade();
+    let status_for_keys = status_lbl.downgrade();
     key_ctrl.connect_key_pressed(move |_, keyval, _, _| {
         if req_for_keys.borrow().is_none() {
             return glib::Propagation::Proceed;
@@ -580,11 +591,16 @@ where
                 resolve_for_keys(opt.option_id.clone(), format!("Выбрано: {}", opt.name));
                 return glib::Propagation::Stop;
             }
-            if let Some(pending) = req_for_keys.borrow_mut().take() {
+            let pending = req_for_keys.borrow_mut().take();
+            if let Some(pending) = pending {
                 let _ = pending.cancel();
-                action_row_for_keys.set_visible(false);
-                status_for_keys.set_label("Отменено (Esc)");
-                status_for_keys.set_visible(true);
+                if let Some(row) = action_row_for_keys.upgrade() {
+                    row.set_visible(false);
+                }
+                if let Some(lbl) = status_for_keys.upgrade() {
+                    lbl.set_label("Отменено (Esc)");
+                    lbl.set_visible(true);
+                }
                 on_res_for_keys();
                 return glib::Propagation::Stop;
             }

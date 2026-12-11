@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gtk4 as gtk;
 use gtk::glib;
 use gtk::prelude::*;
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 
 use crate::ui::code_block::{CodeBlockWidget, normalize_language_id};
 
@@ -11,8 +11,12 @@ use super::cards::{
     build_alert_card, build_details_card, build_image_preview_card, build_math_block,
     render_table, try_extract_local_image,
 };
-use super::inline::{InlineMarkupBuilder, extract_summary_text, is_details_open};
-use super::{MarkdownCallbacks, md_options};
+use super::inline::{
+    InlineMarkupBuilder, ReferenceMap, collect_events_with_refs, extract_summary_text,
+    is_details_open,
+};
+use super::pacer::count_details_tag;
+use super::MarkdownCallbacks;
 
 pub(super) fn build_markup_label(
     markup: &str,
@@ -55,13 +59,15 @@ pub(super) fn build_markup_label(
     label
 }
 
-/// Renders an arbitrary Markdown snippet into a list of native GTK4 block widgets.
-pub(super) fn render_markdown_blocks(
+/// Renders an arbitrary Markdown snippet into a list of native GTK4 block widgets,
+/// resolving document-wide reference link definitions via `refs`.
+pub(super) fn render_markdown_blocks_with_refs(
     md: &str,
     callbacks: &MarkdownCallbacks,
     list_depth: usize,
+    refs: &ReferenceMap,
 ) -> Vec<gtk::Widget> {
-    let events: Vec<Event<'_>> = Parser::new_ext(md, md_options()).collect();
+    let events = collect_events_with_refs(md, refs);
     let mut idx = 0;
     render_event_slice(&events, &mut idx, callbacks, list_depth)
 }
@@ -274,33 +280,38 @@ fn render_event_slice(
                 }
                 *idx += 1;
             }
-            Event::Html(html) if is_details_open(html) => {
+            Event::Html(html) | Event::InlineHtml(html) if is_details_open(html) => {
                 flush_loose(&mut loose_inline, &mut widgets);
                 let open_html = html.to_string();
                 *idx += 1;
                 let mut summary_title = extract_summary_text(&open_html);
                 let mut inner_events: Vec<Event<'_>> = Vec::new();
-                let mut depth = 1usize;
+                let opens0 = count_details_tag(&open_html, "<details");
+                let closes0 = count_details_tag(&open_html, "</details>");
+                let mut depth = opens0.saturating_sub(closes0);
                 while *idx < events.len() && depth > 0 {
                     if let Event::Html(h) | Event::InlineHtml(h) = &events[*idx] {
-                        let lower = h.to_ascii_lowercase();
-                        if lower.contains("<details") {
-                            depth += 1;
-                        }
-                        if summary_title.is_none() {
-                            if let Some(s) = extract_summary_text(h) {
-                                summary_title = Some(s);
+                        let opens = count_details_tag(h, "<details");
+                        let closes = count_details_tag(h, "</details>");
+                        if summary_title.is_none()
+                            && let Some(s) = extract_summary_text(h)
+                        {
+                            summary_title = Some(s);
+                            if opens == 0 && closes == 0 {
                                 *idx += 1;
                                 continue;
                             }
                         }
-                        if lower.contains("</details>") {
-                            depth -= 1;
-                            *idx += 1;
+                        if opens > 0 || closes > 0 {
+                            depth = (depth + opens).saturating_sub(closes);
                             if depth == 0 {
+                                *idx += 1;
                                 break;
                             }
-                            continue;
+                            if opens == 0 {
+                                *idx += 1;
+                                continue;
+                            }
                         }
                     }
                     inner_events.push(events[*idx].clone());

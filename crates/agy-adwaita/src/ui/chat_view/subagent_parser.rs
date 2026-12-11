@@ -580,7 +580,7 @@ pub(super) fn apply_subagent_update(
                         sa.child_session_id = new_cid.clone();
                     } else if let (Some(roster), Some(text)) = (&sa.roster_name, &new_out) {
                         for line in text.lines() {
-                            if line.contains(roster.as_str())
+                            if line_matches_worker_key(line, roster.as_str())
                                 && let Some(cid) = find_conversation_id_in_text(line)
                             {
                                 sa.child_session_id = Some(cid);
@@ -669,7 +669,7 @@ fn apply_swarm_status_payload(
             let lower = line.to_ascii_lowercase();
             for sa in subagents.iter_mut() {
                 let key = sa.roster_name.as_deref().unwrap_or(sa.role.as_str());
-                if key.is_empty() || !line.contains(key) {
+                if !line_matches_worker_key(line, key) {
                     continue;
                 }
                 if let Some(cid) = find_conversation_id_in_text(line) {
@@ -720,6 +720,35 @@ pub(super) fn extract_subagent_message(
     let msg = json_str_field(obj, &["Message", "message", "body"])
         .unwrap_or_else(|| "сообщение".to_string());
     Some((recipient, truncate_chars(&msg, 48)))
+}
+
+fn is_worker_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '-' || c == '_'
+}
+
+fn line_matches_worker_key(line: &str, key: &str) -> bool {
+    if key.is_empty() {
+        return false;
+    }
+    let check_left = key.chars().next().is_some_and(is_worker_ident_char);
+    let check_right = key.chars().next_back().is_some_and(is_worker_ident_char);
+    for (idx, _) in line.match_indices(key) {
+        let left_ok = !check_left
+            || line[..idx]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !is_worker_ident_char(c));
+        let end = idx + key.len();
+        let right_ok = !check_right
+            || line[end..]
+                .chars()
+                .next()
+                .is_none_or(|c| !is_worker_ident_char(c));
+        if left_ok && right_ok {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn extract_conversation_id(
@@ -818,7 +847,7 @@ mod tests {
     use serde_json::{Map, json};
 
     use super::{
-        ParsedSubagentAction, apply_subagent_action, apply_subagent_update,
+        ParsedSubagentAction, SubagentToolRole, apply_subagent_action, apply_subagent_update,
         extract_conversation_id, extract_todos_from_tool_call, is_subagent_tool_call,
         parse_subagent_tool_call,
     };
@@ -1056,5 +1085,91 @@ mod tests {
         let kill_action = parse_subagent_tool_call(&kill_info, "parent-1", true).unwrap();
         apply_subagent_action(&mut subagents, &mut swarm_title, kill_action, &kill_info, true);
         assert_eq!(subagents[0].status, SubagentStatus::Completed);
+    }
+
+    #[test]
+    fn worker_roster_matching_respects_boundaries_for_numbered_names() {
+        let mut subagents = vec![
+            SubagentItem {
+                tool_call_id: "tc-1".into(),
+                parent_session_id: "parent".into(),
+                child_session_id: None,
+                role: "worker-1".into(),
+                roster_name: Some("worker-1".into()),
+                type_name: None,
+                model: None,
+                prompt_preview: None,
+                output_preview: None,
+                is_swarm: true,
+                status: SubagentStatus::Running,
+            },
+            SubagentItem {
+                tool_call_id: "tc-10".into(),
+                parent_session_id: "parent".into(),
+                child_session_id: None,
+                role: "worker-10".into(),
+                roster_name: Some("worker-10".into()),
+                type_name: None,
+                model: None,
+                prompt_preview: None,
+                output_preview: None,
+                is_swarm: true,
+                status: SubagentStatus::Running,
+            },
+        ];
+        let mut swarm_title = None;
+
+        // Spawn update mentioning only worker-10 must NOT assign worker-10's cid to worker-1
+        let spawn_upd = ToolCallUpdateInfo {
+            tool_call_id: "tc-spawn".into(),
+            title: None,
+            kind: None,
+            status: None,
+            content: None,
+            locations: None,
+            raw_input: None,
+            raw_output: Some(json!({
+                "output": "worker-10: conversationId=11111111-1111-1111-1111-111111111111"
+            })),
+            extra: Map::new(),
+        };
+        let role = SubagentToolRole::Spawn {
+            spawned_ids: vec!["tc-1".into(), "tc-10".into()],
+            is_swarm: true,
+        };
+        apply_subagent_update(&mut subagents, &mut swarm_title, &role, &spawn_upd, false);
+        assert_eq!(subagents[0].child_session_id, None);
+        assert_eq!(
+            subagents[1].child_session_id.as_deref(),
+            Some("11111111-1111-1111-1111-111111111111")
+        );
+
+        // SwarmStatus text mentioning only worker-10 failed must NOT mark worker-1 failed
+        let status_upd = ToolCallUpdateInfo {
+            tool_call_id: "tc-status".into(),
+            title: None,
+            kind: None,
+            status: None,
+            content: None,
+            locations: None,
+            raw_input: None,
+            raw_output: Some(json!({
+                "output": "worker-10: failed\n@worker-1: completed (conversationId=22222222-2222-2222-2222-222222222222)"
+            })),
+            extra: Map::new(),
+        };
+        apply_subagent_update(
+            &mut subagents,
+            &mut swarm_title,
+            &SubagentToolRole::SwarmStatus,
+            &status_upd,
+            false,
+        );
+        assert_eq!(subagents[0].status, SubagentStatus::Completed);
+        assert_eq!(
+            subagents[0].child_session_id.as_deref(),
+            Some("22222222-2222-2222-2222-222222222222")
+        );
+        assert_eq!(subagents[1].status, SubagentStatus::Failed);
     }
 }

@@ -11,18 +11,21 @@ pub struct TopBlockSpan {
     pub is_table: bool,
 }
 
-/// Splits `src` into top-level Markdown block byte ranges via `pulldown-cmark`.
+/// Splits `src` into top-level Markdown block byte ranges via `pulldown-cmark`, keeping
+/// multi-paragraph `<details>...</details>` blocks grouped as a single top-level span.
 pub fn split_top_level_blocks(src: &str) -> Vec<TopBlockSpan> {
     let mut spans = Vec::new();
     let mut depth: usize = 0;
     let mut current_start: usize = 0;
     let mut current_is_code = false;
     let mut current_is_table = false;
+    let mut details_depth: usize = 0;
+    let mut details_start: usize = 0;
 
     for (event, range) in Parser::new_ext(src, md_options()).into_offset_iter() {
         match event {
             Event::Start(tag) => {
-                if depth == 0 {
+                if depth == 0 && details_depth == 0 {
                     current_start = range.start;
                     current_is_code = matches!(tag, Tag::CodeBlock(_));
                     current_is_table = matches!(tag, Tag::Table(_));
@@ -32,7 +35,7 @@ pub fn split_top_level_blocks(src: &str) -> Vec<TopBlockSpan> {
             Event::End(_) => {
                 if depth > 0 {
                     depth -= 1;
-                    if depth == 0 {
+                    if depth == 0 && details_depth == 0 {
                         spans.push(TopBlockSpan {
                             start: current_start,
                             end: range.end,
@@ -42,7 +45,36 @@ pub fn split_top_level_blocks(src: &str) -> Vec<TopBlockSpan> {
                     }
                 }
             }
-            Event::Rule | Event::Html(_) | Event::InlineHtml(_) | Event::Text(_) if depth == 0 => {
+            Event::Html(html) | Event::InlineHtml(html) => {
+                let opens = count_details_tag(html.as_ref(), "<details");
+                let closes = count_details_tag(html.as_ref(), "</details>");
+                if opens > 0 || closes > 0 {
+                    if details_depth == 0 && opens > 0 {
+                        details_start = if depth == 0 {
+                            range.start
+                        } else {
+                            current_start
+                        };
+                    }
+                    details_depth = (details_depth + opens).saturating_sub(closes);
+                    if details_depth == 0 && depth == 0 {
+                        spans.push(TopBlockSpan {
+                            start: details_start,
+                            end: range.end,
+                            is_code_block: false,
+                            is_table: false,
+                        });
+                    }
+                } else if depth == 0 && details_depth == 0 {
+                    spans.push(TopBlockSpan {
+                        start: range.start,
+                        end: range.end,
+                        is_code_block: false,
+                        is_table: false,
+                    });
+                }
+            }
+            Event::Rule | Event::Text(_) if depth == 0 && details_depth == 0 => {
                 spans.push(TopBlockSpan {
                     start: range.start,
                     end: range.end,
@@ -54,7 +86,39 @@ pub fn split_top_level_blocks(src: &str) -> Vec<TopBlockSpan> {
         }
     }
 
+    if details_depth > 0 {
+        spans.push(TopBlockSpan {
+            start: details_start,
+            end: src.len(),
+            is_code_block: false,
+            is_table: false,
+        });
+    }
+
     spans
+}
+
+pub(super) fn count_details_tag(haystack: &str, needle: &str) -> usize {
+    let lower = haystack.to_ascii_lowercase();
+    let mut count = 0usize;
+    let mut pos = 0usize;
+    while let Some(idx) = lower[pos..].find(needle) {
+        let abs = pos + idx;
+        let after = abs + needle.len();
+        let valid = if needle == "</details>" {
+            true
+        } else {
+            lower[after..]
+                .chars()
+                .next()
+                .is_none_or(|c| c == '>' || c.is_ascii_whitespace())
+        };
+        if valid {
+            count += 1;
+        }
+        pos = after;
+    }
+    count
 }
 
 /// Computes how many leading blocks in `blocks` are safe to permanently commit during streaming.
@@ -301,5 +365,26 @@ mod tests {
         let mut huge = "а".repeat(600);
         let burst_step = take_smooth_prefix(&mut huge);
         assert!(burst_step.chars().count() >= 100);
+    }
+
+    #[test]
+    fn details_with_blank_lines_groups_into_single_top_level_span() {
+        let md = "Введение.\n\n<details>\n<summary>Лог сборки</summary>\n\nПервый абзац.\n\n```rust\nfn x() {}\n```\n\n</details>\n\nИтог.";
+        let spans = split_top_level_blocks(md);
+        assert_eq!(spans.len(), 3, "expected Intro + Details + Outro, got {spans:?}");
+        let details_slice = &md[spans[1].start..spans[1].end];
+        assert!(details_slice.contains("<details>"));
+        assert!(details_slice.contains("Первый абзац."));
+        assert!(details_slice.contains("fn x() {}"));
+        assert!(details_slice.contains("</details>"));
+    }
+
+    #[test]
+    fn unclosed_details_during_streaming_is_never_committed_early() {
+        let partial = "Введение.\n\n<details>\n<summary>Секция</summary>\n\nПервый абзац.\n\nВторой абзац.";
+        let spans = split_top_level_blocks(partial);
+        assert_eq!(spans.len(), 2);
+        let commit = streaming_commit_count(partial, &spans, false);
+        assert_eq!(commit, 1, "only intro should commit while <details> is open");
     }
 }

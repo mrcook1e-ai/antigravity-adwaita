@@ -251,4 +251,42 @@ mod tests {
             SessionUpdate::UserMessageChunk { content: ContentBlock::Text { text, .. } } if text == "Q39"
         ));
     }
+
+    #[test]
+    fn splits_image_only_user_turns_cleanly() {
+        let mut buf = Vec::new();
+        coalesce_replay_update(
+            &mut buf,
+            SessionUpdate::UserMessageChunk {
+                content: ContentBlock::text("First"),
+            },
+        );
+        coalesce_replay_update(
+            &mut buf,
+            SessionUpdate::AgentMessageChunk {
+                content: ContentBlock::text("Reply 1"),
+            },
+        );
+        coalesce_replay_update(
+            &mut buf,
+            SessionUpdate::UserMessageChunk {
+                content: ContentBlock::image("iVBORw0KGgo=", "image/png"),
+            },
+        );
+        coalesce_replay_update(
+            &mut buf,
+            SessionUpdate::AgentMessageChunk {
+                content: ContentBlock::text("Reply 2"),
+            },
+        );
+
+        let turns = split_replay_into_turns(buf);
+        assert_eq!(turns.len(), 2);
+        assert!(matches!(
+            &turns[1][0],
+            SessionUpdate::UserMessageChunk {
+                content: ContentBlock::Image { .. }
+            }
+        ));
+    }
 }

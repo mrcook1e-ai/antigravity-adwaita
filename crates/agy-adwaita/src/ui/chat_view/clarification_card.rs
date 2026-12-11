@@ -152,14 +152,45 @@ struct QuestionControls {
     custom_entry: gtk::Entry,
 }
 
+struct WeakQuestionControls {
+    is_multi_select: bool,
+    checks: Vec<(String, gtk::glib::WeakRef<gtk::CheckButton>)>,
+    custom_entry: gtk::glib::WeakRef<gtk::Entry>,
+}
+
 impl QuestionControls {
+    fn downgrade(&self) -> WeakQuestionControls {
+        WeakQuestionControls {
+            is_multi_select: self.is_multi_select,
+            checks: self
+                .checks
+                .iter()
+                .map(|(opt, btn)| (opt.clone(), btn.downgrade()))
+                .collect(),
+            custom_entry: self.custom_entry.downgrade(),
+        }
+    }
+
+    fn set_locked(&self, locked: bool) {
+        for (_, btn) in &self.checks {
+            btn.set_sensitive(!locked);
+        }
+        self.custom_entry.set_sensitive(!locked);
+    }
+}
+
+impl WeakQuestionControls {
     fn selected_answers(&self) -> Vec<String> {
-        let custom = self.custom_entry.text().trim().to_string();
+        let custom = self
+            .custom_entry
+            .upgrade()
+            .map(|e| e.text().trim().to_string())
+            .unwrap_or_default();
         let mut chosen = Vec::new();
 
         if self.is_multi_select {
-            for (opt, btn) in &self.checks {
-                if btn.is_active() {
+            for (opt, btn_weak) in &self.checks {
+                if btn_weak.upgrade().is_some_and(|btn| btn.is_active()) {
                     chosen.push(opt.clone());
                 }
             }
@@ -168,7 +199,11 @@ impl QuestionControls {
             }
         } else if !custom.is_empty() {
             chosen.push(custom);
-        } else if let Some((opt, _)) = self.checks.iter().find(|(_, btn)| btn.is_active()) {
+        } else if let Some((opt, _)) = self
+            .checks
+            .iter()
+            .find(|(_, btn_weak)| btn_weak.upgrade().is_some_and(|btn| btn.is_active()))
+        {
             chosen.push(opt.clone());
         }
 
@@ -176,10 +211,14 @@ impl QuestionControls {
     }
 
     fn set_locked(&self, locked: bool) {
-        for (_, btn) in &self.checks {
-            btn.set_sensitive(!locked);
+        for (_, btn_weak) in &self.checks {
+            if let Some(btn) = btn_weak.upgrade() {
+                btn.set_sensitive(!locked);
+            }
         }
-        self.custom_entry.set_sensitive(!locked);
+        if let Some(entry) = self.custom_entry.upgrade() {
+            entry.set_sensitive(!locked);
+        }
     }
 }
 
@@ -258,34 +297,44 @@ pub(super) fn build_clarification_card(
         return card;
     }
 
+    let weak_controls_list: Rc<Vec<WeakQuestionControls>> =
+        Rc::new(controls_list.iter().map(QuestionControls::downgrade).collect());
+
     let submitted = Rc::new(Cell::new(false));
     let sync_submit_sensitivity = {
-        let ctrls = Rc::clone(&controls_list);
-        let btn = submit_btn.clone();
+        let ctrls = Rc::clone(&weak_controls_list);
+        let btn = submit_btn.downgrade();
         let done = Rc::clone(&submitted);
         Rc::new(move || {
+            let Some(btn_w) = btn.upgrade() else {
+                return;
+            };
             if done.get() {
-                btn.set_sensitive(false);
+                btn_w.set_sensitive(false);
                 return;
             }
-            let any_answer = ctrls.iter().any(|c| !c.selected_answers().is_empty());
-            btn.set_sensitive(any_answer);
+            let any_answer = ctrls
+                .iter()
+                .any(|c| !c.selected_answers().is_empty());
+            btn_w.set_sensitive(any_answer);
         })
     };
 
     let trigger_submit: Rc<dyn Fn()> = {
-        let ctrls = Rc::clone(&controls_list);
+        let ctrls = Rc::clone(&weak_controls_list);
         let questions_owned = questions.to_vec();
         let done = Rc::clone(&submitted);
-        let btn = submit_btn.clone();
-        let status = status_lbl.clone();
+        let btn = submit_btn.downgrade();
+        let status = status_lbl.downgrade();
         let submit_cb = Rc::clone(&on_submit);
         Rc::new(move || {
             if done.get() {
                 return;
             }
-            let collected: Vec<Vec<String>> =
-                ctrls.iter().map(QuestionControls::selected_answers).collect();
+            let collected: Vec<Vec<String>> = ctrls
+                .iter()
+                .map(WeakQuestionControls::selected_answers)
+                .collect();
             let formatted = format_clarification_answers(&questions_owned, &collected);
             if formatted.trim().is_empty() {
                 return;
@@ -294,8 +343,12 @@ pub(super) fn build_clarification_card(
             for q_ctrl in ctrls.iter() {
                 q_ctrl.set_locked(true);
             }
-            btn.set_visible(false);
-            status.set_visible(true);
+            if let Some(btn_w) = btn.upgrade() {
+                btn_w.set_visible(false);
+            }
+            if let Some(status_w) = status.upgrade() {
+                status_w.set_visible(true);
+            }
             submit_cb(formatted);
         })
     };
@@ -385,11 +438,15 @@ fn build_question_block(
             chk.set_focus_on_click(false);
             if let Some(anchor) = &single_select_anchor {
                 chk.set_group(Some(anchor));
-                let entry_clone = custom_entry.clone();
+                let entry_weak = custom_entry.downgrade();
                 let suppress_ref = Rc::clone(&suppress_entry_clear);
                 chk.connect_toggled(move |btn| {
-                    if btn.is_active() && !suppress_ref.get() && !entry_clone.text().is_empty() {
-                        entry_clone.set_text("");
+                    if btn.is_active()
+                        && !suppress_ref.get()
+                        && let Some(entry) = entry_weak.upgrade()
+                        && !entry.text().is_empty()
+                    {
+                        entry.set_text("");
                     }
                 });
             }

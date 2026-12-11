@@ -583,7 +583,7 @@ pub(super) struct TaskActivityCard {
     title_label: gtk::Label,
     elapsed_label: gtk::Label,
     error_badge: gtk::Label,
-    details_btn: gtk::Button,
+    details_btn: gtk::glib::WeakRef<gtk::Button>,
     details_label: gtk::Label,
     details_chevron: gtk::Image,
     steps_section: gtk::Box,
@@ -769,7 +769,7 @@ impl TaskActivityCard {
             title_label,
             elapsed_label,
             error_badge,
-            details_btn: details_btn.clone(),
+            details_btn: details_btn.downgrade(),
             details_label,
             details_chevron,
             steps_section,
@@ -795,11 +795,12 @@ impl TaskActivityCard {
         }));
 
         {
-            let card_weak = Rc::downgrade(&card);
+            // Keep `TaskActivityCard` alive for the lifetime of its own `details_btn`
+            // (so Plan/Todo-only cards without `tool_handles` entries stay expandable);
+            // `TaskActivityCard` holds only a `WeakRef` back to `details_btn` (zero cycle).
+            let card_ref = Rc::clone(&card);
             details_btn.connect_clicked(move |_| {
-                if let Some(c) = card_weak.upgrade() {
-                    c.borrow_mut().toggle_details();
-                }
+                card_ref.borrow_mut().toggle_details();
             });
         }
 
@@ -914,6 +915,9 @@ impl TaskActivityCard {
         if self.details_materialized {
             if let Some(card) = self.tool_cards.get(&update.tool_call_id) {
                 card.update(update, replaying);
+                if self.model.finished {
+                    card.finalize_spinner();
+                }
             }
         } else {
             for item in self.deferred_details.iter_mut().rev() {
@@ -928,7 +932,7 @@ impl TaskActivityCard {
                 }
             }
         }
-        if !replaying {
+        if !replaying || self.model.finished {
             self.refresh_files_strip();
             self.refresh_steps_ui();
             self.refresh_header();
@@ -1119,7 +1123,9 @@ impl TaskActivityCard {
         }
 
         let logged = self.model.stats.total_logged();
-        self.details_btn.set_visible(logged > 0);
+        if let Some(btn) = self.details_btn.upgrade() {
+            btn.set_visible(logged > 0);
+        }
         if logged > 0 {
             let next_details = format!("Подробности ({logged})");
             if self.details_label.label().as_str() != next_details.as_str() {

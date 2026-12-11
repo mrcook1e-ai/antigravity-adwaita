@@ -1,8 +1,10 @@
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gtk4 as gtk;
 use gtk::gdk;
+use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 use serde_json::{Map, Value};
@@ -15,6 +17,8 @@ const INLINE_IMAGE_MAX_HEIGHT: i32 = 360;
 const TERMINAL_SCROLL_MAX_HEIGHT: i32 = 260;
 const MAX_INLINE_TERMINAL_CHARS: usize = 16 * 1024;
 const MAX_COPY_TERMINAL_BYTES: usize = 256 * 1024;
+const MEDIA_CACHE_MAX_FILES: usize = 64;
+const MEDIA_CACHE_MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Decodes an ACP `ContentBlock::Image` payload from raw base64, a `data:image/...;base64,...`
 /// data URI, or a local `file://` URI, returning `(bytes, mime_type, display_name)`.
@@ -100,14 +104,63 @@ fn decode_base64_or_data_uri(input: &str) -> Option<(Vec<u8>, Option<String>)> {
     Some((decoded, data_uri_mime))
 }
 
-fn resolve_local_uri_path(uri: &str) -> Option<PathBuf> {
+fn resolve_local_uri_path_raw(uri: &str) -> PathBuf {
     if let Some(rest) = uri.strip_prefix("file://") {
         let unescaped = rest.replace("%20", " ");
-        let p = PathBuf::from(unescaped);
-        return p.is_file().then_some(p);
+        return PathBuf::from(unescaped);
     }
-    let p = PathBuf::from(uri);
+    PathBuf::from(uri)
+}
+
+fn resolve_local_uri_path(uri: &str) -> Option<PathBuf> {
+    let p = resolve_local_uri_path_raw(uri);
     p.is_file().then_some(p)
+}
+
+pub(super) fn media_cache_dir() -> PathBuf {
+    glib::user_cache_dir().join("agy-adwaita").join("media")
+}
+
+fn prune_media_cache(dir: &Path, keep_file: Option<&Path>, max_files: usize, max_bytes: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let size = meta.len();
+        total_bytes = total_bytes.saturating_add(size);
+        let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        files.push((path, size, modified));
+    }
+
+    if files.len() <= max_files && total_bytes <= max_bytes {
+        return;
+    }
+
+    // Oldest-first eviction
+    files.sort_by_key(|(_, _, mtime)| *mtime);
+    let mut remaining = files.len();
+    for (path, size, _) in files {
+        if remaining <= max_files && total_bytes <= max_bytes {
+            break;
+        }
+        if keep_file.is_some_and(|keep| keep == path.as_path()) {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            remaining = remaining.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(size);
+        }
+    }
 }
 
 fn infer_mime_from_path(path: &Path) -> Option<String> {
@@ -168,9 +221,128 @@ pub(super) fn build_model_image_card(
     on_open_preview: Option<Rc<dyn Fn(PreviewItem)>>,
     on_register_object: Option<Rc<dyn Fn(PreviewItem)>>,
 ) -> Option<gtk::Box> {
+    let trimmed_data = data.trim();
+    let trimmed_uri = uri.map(str::trim).filter(|u| !u.is_empty());
+
+    // Local file URIs without inline base64 payload are loaded off the GTK main thread.
+    if trimmed_data.is_empty()
+        && let Some(u) = trimmed_uri
+        && !u.starts_with("data:")
+    {
+        let card = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .overflow(gtk::Overflow::Hidden)
+            .css_classes(["media-card", "media-image-card"])
+            .build();
+        let placeholder = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        placeholder.append(&libadwaita::Spinner::new());
+        placeholder.append(
+            &gtk::Label::builder()
+                .label("Загрузка изображения…")
+                .css_classes(["dim-label", "caption"])
+                .build(),
+        );
+        card.append(&placeholder);
+
+        let local_path = resolve_local_uri_path_raw(u);
+        let mime_owned = mime_type.to_string();
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let res = if local_path.is_file() {
+                std::fs::read(&local_path)
+                    .ok()
+                    .filter(|b| !b.is_empty())
+                    .map(|bytes| {
+                        let resolved_mime = infer_mime_from_path(&local_path)
+                            .or_else(|| {
+                                let m = mime_owned.trim();
+                                (!m.is_empty()).then(|| m.to_string())
+                            })
+                            .or_else(|| infer_image_mime_from_bytes(&bytes))
+                            .unwrap_or_else(|| "image/png".to_string());
+                        let name = {
+                            let n = folder_display_name(&local_path);
+                            if n.is_empty() {
+                                format!("image.{}", mime_extension(&resolved_mime, "png"))
+                            } else {
+                                n
+                            }
+                        };
+                        (bytes, resolved_mime, name)
+                    })
+            } else {
+                None
+            };
+            let _ = tx.send_blocking(res);
+        });
+
+        let card_weak = card.downgrade();
+        glib::spawn_future_local(async move {
+            let Ok(Some((bytes, resolved_mime, name))) = rx.recv().await else {
+                if let Some(c) = card_weak.upgrade() {
+                    c.set_visible(false);
+                }
+                return;
+            };
+            let Some(c) = card_weak.upgrade() else {
+                return;
+            };
+            while let Some(child) = c.first_child() {
+                c.remove(&child);
+            }
+            populate_image_card_from_bytes(
+                &c,
+                bytes,
+                resolved_mime,
+                name,
+                on_open_preview,
+                on_register_object,
+            );
+        });
+
+        return Some(card);
+    }
+
     let (bytes, resolved_mime, name) = decode_image_content(data, mime_type, uri)?;
+    let card = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(0)
+        .overflow(gtk::Overflow::Hidden)
+        .css_classes(["media-card", "media-image-card"])
+        .build();
+    if !populate_image_card_from_bytes(
+        &card,
+        bytes,
+        resolved_mime,
+        name,
+        on_open_preview,
+        on_register_object,
+    ) {
+        return None;
+    }
+    Some(card)
+}
+
+fn populate_image_card_from_bytes(
+    card: &gtk::Box,
+    bytes: Vec<u8>,
+    resolved_mime: String,
+    name: String,
+    on_open_preview: Option<Rc<dyn Fn(PreviewItem)>>,
+    on_register_object: Option<Rc<dyn Fn(PreviewItem)>>,
+) -> bool {
     let gbytes = glib::Bytes::from(&bytes);
-    let texture = gdk::Texture::from_bytes(&gbytes).ok()?;
+    let Ok(texture) = gdk::Texture::from_bytes(&gbytes) else {
+        return false;
+    };
 
     let width = texture.width();
     let height = texture.height();
@@ -193,13 +365,6 @@ pub(super) fn build_model_image_card(
     if let Some(reg_cb) = on_register_object {
         reg_cb(preview_item.clone());
     }
-
-    let card = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(0)
-        .overflow(gtk::Overflow::Hidden)
-        .css_classes(["media-card", "media-image-card"])
-        .build();
 
     let pic = gtk::Picture::for_paintable(&texture);
     pic.set_can_shrink(true);
@@ -253,7 +418,7 @@ pub(super) fn build_model_image_card(
 
     card.append(&pic_btn);
     card.append(&caption_row);
-    Some(card)
+    true
 }
 
 /// Decodes an ACP `ContentBlock::Audio` payload from raw base64 or a `data:audio/...;base64,...`
@@ -270,29 +435,57 @@ pub(super) fn decode_audio_content(data: &str, mime_type: &str) -> Option<(Vec<u
     Some((bytes, resolved_mime, ext))
 }
 
-/// Builds a native `gtk::MediaControls` audio player card backed by a session temp file.
+/// Builds a native `gtk::MediaControls` audio player card backed by a per-user XDG cache file
+/// written off the GTK main thread.
 pub(super) fn build_model_audio_card(
     data: &str,
     mime_type: &str,
     on_toast: Rc<dyn Fn(&str)>,
 ) -> Option<gtk::Box> {
     let (bytes, _resolved_mime, ext) = decode_audio_content(data, mime_type)?;
-    let media_dir = std::env::temp_dir().join("agy-adwaita-media");
-    if let Err(err) = std::fs::create_dir_all(&media_dir) {
-        on_toast(&format!("Не удалось подготовить аудиофайл: {err}"));
-        return None;
-    }
-
+    let size_label = format_byte_size(bytes.len() as u64);
+    let media_dir = media_cache_dir();
     let file_path = media_dir.join(format!("audio-{:016x}.{ext}", fnv1a_64(&bytes)));
-    if !file_path.exists()
-        && let Err(err) = std::fs::write(&file_path, &bytes)
-    {
-        on_toast(&format!("Не удалось записать аудиофайл: {err}"));
-        return None;
-    }
 
-    let media_file = gtk::MediaFile::for_filename(&file_path);
+    let media_file = gtk::MediaFile::new();
     let controls = gtk::MediaControls::new(Some(&media_file));
+
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let res = (|| -> Result<PathBuf, String> {
+            std::fs::create_dir_all(&media_dir)
+                .map_err(|err| format!("Не удалось подготовить аудиофайл: {err}"))?;
+            if !file_path.exists() {
+                std::fs::write(&file_path, &bytes)
+                    .map_err(|err| format!("Не удалось записать аудиофайл: {err}"))?;
+            }
+            prune_media_cache(
+                &media_dir,
+                Some(&file_path),
+                MEDIA_CACHE_MAX_FILES,
+                MEDIA_CACHE_MAX_BYTES,
+            );
+            Ok(file_path)
+        })();
+        let _ = tx.send_blocking(res);
+    });
+
+    let mf_weak = media_file.downgrade();
+    glib::spawn_future_local(async move {
+        let Ok(res) = rx.recv().await else {
+            return;
+        };
+        match res {
+            Ok(path) => {
+                if let Some(mf) = mf_weak.upgrade() {
+                    mf.set_file(Some(&gio::File::for_path(&path)));
+                }
+            }
+            Err(err) => {
+                on_toast(&err);
+            }
+        }
+    });
 
     let card = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -317,11 +510,7 @@ pub(super) fn build_model_audio_card(
         .build();
 
     let pill = gtk::Label::builder()
-        .label(format!(
-            "{} · {}",
-            ext.to_ascii_uppercase(),
-            format_byte_size(bytes.len() as u64)
-        ))
+        .label(format!("{} · {}", ext.to_ascii_uppercase(), size_label))
         .css_classes(["media-pill", "caption", "monospace"])
         .build();
 
@@ -550,18 +739,69 @@ pub(super) fn build_scrollable_terminal_output(
         .child(&text_view)
         .build();
 
-    // For long multi-page outputs, keep the tail visible; short outputs stay anchored at line 1
-    // so the opening line is never clipped off the top.
+    // For long multi-page outputs, keep the tail visible only while already near bottom
+    // (never yank the scroll position on window resize if the user scrolled up to read).
     if est_visual_lines > 13 {
         let vadj = scroller.vadjustment();
-        vadj.connect_upper_notify(|adj| {
-            let target = (adj.upper() - adj.page_size()).max(0.0);
-            adj.set_value(target);
-        });
-        let vadj_init = scroller.vadjustment();
+        let near_bottom = Rc::new(Cell::new(true));
+        let programmatic = Rc::new(Cell::new(false));
+        let last_val = Rc::new(Cell::new(0.0f64));
+
+        {
+            let nb = Rc::clone(&near_bottom);
+            let prog = Rc::clone(&programmatic);
+            let lv = Rc::clone(&last_val);
+            vadj.connect_value_changed(move |adj| {
+                if prog.get() {
+                    return;
+                }
+                let val = adj.value();
+                let prev_val = lv.replace(val);
+                let overflow = (adj.upper() - adj.page_size()).max(0.0);
+                if overflow <= 1.0 {
+                    nb.set(true);
+                    return;
+                }
+                let dist = (overflow - val).max(0.0);
+                if dist > 24.0 && val < prev_val - 1.0 {
+                    nb.set(false);
+                } else if dist <= 16.0 {
+                    nb.set(true);
+                }
+            });
+        }
+
+        {
+            let nb = Rc::clone(&near_bottom);
+            let prog = Rc::clone(&programmatic);
+            let lv = Rc::clone(&last_val);
+            vadj.connect_upper_notify(move |adj| {
+                if !nb.get() {
+                    return;
+                }
+                let target = (adj.upper() - adj.page_size()).max(0.0);
+                prog.set(true);
+                adj.set_value(target);
+                lv.set(target);
+                prog.set(false);
+            });
+        }
+
+        let vadj_init = scroller.vadjustment().downgrade();
+        let nb_init = Rc::clone(&near_bottom);
+        let prog_init = Rc::clone(&programmatic);
+        let lv_init = Rc::clone(&last_val);
         glib::idle_add_local_once(move || {
-            let target = (vadj_init.upper() - vadj_init.page_size()).max(0.0);
-            vadj_init.set_value(target);
+            if !nb_init.get() {
+                return;
+            }
+            if let Some(adj) = vadj_init.upgrade() {
+                let target = (adj.upper() - adj.page_size()).max(0.0);
+                prog_init.set(true);
+                adj.set_value(target);
+                lv_init.set(target);
+                prog_init.set(false);
+            }
         });
     }
 
@@ -611,7 +851,10 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 mod tests {
     use serde_json::{Map, json};
 
-    use super::{decode_audio_content, decode_image_content, extract_terminal_output};
+    use super::{
+        decode_audio_content, decode_image_content, extract_terminal_output, media_cache_dir,
+        prune_media_cache,
+    };
 
     #[test]
     fn decodes_raw_base64_data_uri_and_local_file_image_payloads() {
@@ -689,5 +932,32 @@ mod tests {
             extract_terminal_output("term-3", None, &extra_only),
             (Some("fallback output".to_string()), Some(1))
         );
+    }
+
+    #[test]
+    fn media_cache_uses_user_cache_dir_and_prunes_oldest_files() {
+        let cache = media_cache_dir();
+        assert!(cache.ends_with("agy-adwaita/media"));
+        assert!(!cache.starts_with("/tmp/agy-adwaita-media"));
+
+        let test_dir = std::env::temp_dir().join("agy-adwaita-media-prune-test");
+        let _ = std::fs::remove_dir_all(&test_dir);
+        std::fs::create_dir_all(&test_dir).expect("create test dir");
+
+        let f1 = test_dir.join("a.bin");
+        let f2 = test_dir.join("b.bin");
+        let f3 = test_dir.join("c.bin");
+        std::fs::write(&f1, vec![1u8; 10]).expect("write f1");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        std::fs::write(&f2, vec![2u8; 10]).expect("write f2");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        std::fs::write(&f3, vec![3u8; 10]).expect("write f3");
+
+        prune_media_cache(&test_dir, Some(&f3), 2, 1024);
+        assert!(!f1.exists(), "oldest file should be pruned");
+        assert!(f2.exists());
+        assert!(f3.exists());
+
+        let _ = std::fs::remove_dir_all(&test_dir);
     }
 }

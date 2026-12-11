@@ -1,7 +1,8 @@
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gtk4 as gtk;
+use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
@@ -15,6 +16,23 @@ pub(super) struct TimelineRail {
     pub(super) area: gtk::DrawingArea,
     anchors: Rc<RefCell<Vec<(gtk::Widget, String)>>>,
     active_idx: Rc<Cell<usize>>,
+}
+
+#[derive(Clone)]
+pub(super) struct WeakTimelineRail {
+    area: glib::WeakRef<gtk::DrawingArea>,
+    anchors: Weak<RefCell<Vec<(gtk::Widget, String)>>>,
+    active_idx: Weak<Cell<usize>>,
+}
+
+impl WeakTimelineRail {
+    pub(super) fn upgrade(&self) -> Option<TimelineRail> {
+        Some(TimelineRail {
+            area: self.area.upgrade()?,
+            anchors: self.anchors.upgrade()?,
+            active_idx: self.active_idx.upgrade()?,
+        })
+    }
 }
 
 impl TimelineRail {
@@ -104,29 +122,34 @@ impl TimelineRail {
         let motion = gtk::EventControllerMotion::new();
         let anc_m = Rc::clone(&anchors);
         let hov_m = Rc::clone(&hover_idx);
-        let area_m = area.clone();
+        let area_m = area.downgrade();
         motion.connect_motion(move |_ctrl, _x, y| {
+            let Some(area_w) = area_m.upgrade() else {
+                return;
+            };
             let list = anc_m.borrow();
-            let idx = y_to_tick_index(y, area_m.height() as f64, list.len());
+            let idx = y_to_tick_index(y, area_w.height() as f64, list.len());
             if hov_m.get() != idx {
                 hov_m.set(idx);
                 if let Some(i) = idx {
                     if let Some((_, snippet)) = list.get(i) {
-                        area_m.set_tooltip_text(Some(snippet));
+                        area_w.set_tooltip_text(Some(snippet));
                     }
                 } else {
-                    area_m.set_tooltip_text(None);
+                    area_w.set_tooltip_text(None);
                 }
-                area_m.queue_draw();
+                area_w.queue_draw();
             }
         });
         let hov_leave = Rc::clone(&hover_idx);
-        let area_leave = area.clone();
+        let area_leave = area.downgrade();
         motion.connect_leave(move |_| {
             if hov_leave.get().is_some() {
                 hov_leave.set(None);
-                area_leave.set_tooltip_text(None);
-                area_leave.queue_draw();
+                if let Some(area_w) = area_leave.upgrade() {
+                    area_w.set_tooltip_text(None);
+                    area_w.queue_draw();
+                }
             }
         });
         area.add_controller(motion);
@@ -135,22 +158,27 @@ impl TimelineRail {
         let click = gtk::GestureClick::new();
         let anc_c = Rc::clone(&anchors);
         let act_c = Rc::clone(&active_idx);
-        let area_c = area.clone();
-        let sc_c = scrolled.clone();
-        let msg_c = messages_box.clone();
+        let area_c = area.downgrade();
+        let sc_c = scrolled.downgrade();
+        let msg_c = messages_box.downgrade();
         let sticky_c = Rc::clone(&sticky_to_bottom);
         let prog_c = Rc::clone(&programmatic_scroll);
         click.connect_released(move |_g, _n, _x, y| {
+            let (Some(area_w), Some(sc_w), Some(msg_w)) =
+                (area_c.upgrade(), sc_c.upgrade(), msg_c.upgrade())
+            else {
+                return;
+            };
             let list = anc_c.borrow();
-            let Some(idx) = y_to_tick_index(y, area_c.height() as f64, list.len()) else {
+            let Some(idx) = y_to_tick_index(y, area_w.height() as f64, list.len()) else {
                 return;
             };
             let Some((widget, _)) = list.get(idx) else {
                 return;
             };
-            if let Some(bounds) = widget.compute_bounds(&msg_c) {
+            if let Some(bounds) = widget.compute_bounds(&msg_w) {
                 let target_y = (bounds.y() as f64 - 16.0).max(0.0);
-                let vadj = sc_c.vadjustment();
+                let vadj = sc_w.vadjustment();
                 let max_val = (vadj.upper() - vadj.page_size()).max(0.0);
                 let clamped = target_y.min(max_val);
                 sticky_c.set(clamped >= max_val - 20.0);
@@ -158,7 +186,7 @@ impl TimelineRail {
                 vadj.set_value(clamped);
                 prog_c.set(false);
                 act_c.set(idx);
-                area_c.queue_draw();
+                area_w.queue_draw();
             }
         });
         area.add_controller(click);
@@ -167,6 +195,14 @@ impl TimelineRail {
             area,
             anchors,
             active_idx,
+        }
+    }
+
+    pub(super) fn downgrade(&self) -> WeakTimelineRail {
+        WeakTimelineRail {
+            area: self.area.downgrade(),
+            anchors: Rc::downgrade(&self.anchors),
+            active_idx: Rc::downgrade(&self.active_idx),
         }
     }
 
