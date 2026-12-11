@@ -674,7 +674,7 @@ impl MainWindow {
     }
 
     pub(super) fn sync_stats_and_tray(&self) {
-        let (dashboard, cache_line, account_line) = {
+        let (sidebar_account, dashboard, cache_line, account_line) = {
             let st = self.state.borrow();
             let active_context = st
                 .active_session_id
@@ -712,11 +712,15 @@ impl MainWindow {
                 }
             };
 
-            let data = StatsDashboardData {
+            let sidebar_account = SidebarAccountData {
                 account: st.account.clone(),
                 auth_required: st.auth_required,
                 auth_methods: st.auth_methods.clone(),
                 connection_summary: st.connection_summary.clone(),
+                quota: st.quota.clone(),
+            };
+            let data = StatsDashboardData {
+                account: st.account.clone(),
                 quota: st.quota.clone(),
                 quota_loading: st.quota_loading,
                 quota_error: st.quota_error.clone(),
@@ -725,16 +729,10 @@ impl MainWindow {
                 active_context,
                 sessions,
             };
-            (data, cache_line, account_line)
+            (sidebar_account, data, cache_line, account_line)
         };
 
-        self.sidebar.set_account_data(SidebarAccountData {
-            account: dashboard.account.clone(),
-            auth_required: dashboard.auth_required,
-            auth_methods: dashboard.auth_methods.clone(),
-            connection_summary: dashboard.connection_summary.clone(),
-            quota: dashboard.quota.clone(),
-        });
+        self.sidebar.set_account_data(sidebar_account);
         self.stats_window.update(dashboard.clone());
 
         if let Some(tray) = self.tray.borrow().as_ref() {

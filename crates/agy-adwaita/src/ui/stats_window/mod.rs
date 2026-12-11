@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use agy_acp::{AccountInfo, AuthMethod, QuotaSnapshot};
+use agy_acp::{AccountInfo, QuotaSnapshot};
 use gtk4 as gtk;
 use gtk::prelude::*;
 use libadwaita as adw;
@@ -21,9 +21,6 @@ pub use helpers::quota_rgb;
 #[derive(Clone, Default)]
 pub struct StatsDashboardData {
     pub account: AccountInfo,
-    pub auth_required: bool,
-    pub auth_methods: Vec<AuthMethod>,
-    pub connection_summary: String,
     pub quota: Option<QuotaSnapshot>,
     pub quota_loading: bool,
     pub quota_error: Option<String>,
@@ -442,13 +439,11 @@ mod tests {
             },
             active_context: Some((500, 100_000)),
             sessions: vec![session],
-            connection_summary: "Connected · Direct".into(),
             ..Default::default()
         };
 
         let mut b = a.clone();
-        b.connection_summary = "Disconnected".into();
-        b.auth_required = true;
+        b.account.email = Some("other@example.com".into());
 
         // Non-rendered metadata changes must leave all 3 body fingerprints identical.
         assert_eq!(QuotasFingerprint::from_data(&a), QuotasFingerprint::from_data(&b));
