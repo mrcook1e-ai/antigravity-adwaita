@@ -11,6 +11,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+use crate::i18n;
 use crate::state::PreviewItem;
 
 use super::super::{PreviewEvent, PreviewEventHandler, emit_preview_event};
@@ -281,7 +282,8 @@ pub(in crate::ui::preview_pane) fn parse_delimited_table(
         .len()
         .max(rows.iter().map(Vec::len).max().unwrap_or(0));
     while headers.len() < max_cols {
-        headers.push(format!("Колонка {}", headers.len() + 1));
+        let col_num = (headers.len() + 1).to_string();
+        headers.push(i18n::tf("preview.structured.col_default", &[("n", &col_num)]));
     }
     for row in &mut rows {
         while row.len() < max_cols {
@@ -530,10 +532,18 @@ fn serde_value_to_node(key: String, json_path: String, val: &serde_json::Value) 
 pub(in crate::ui::preview_pane) fn parse_json_tree(input: &str) -> Result<StructuredNode, String> {
     let trimmed = input.strip_prefix('\u{FEFF}').unwrap_or(input).trim();
     if trimmed.is_empty() {
-        return Err("JSON-документ пуст".to_string());
+        return Err(i18n::t("preview.structured.json_empty").to_string());
     }
-    let val: serde_json::Value = serde_json::from_str(trimmed)
-        .map_err(|e| format!("Синтаксическая ошибка JSON (стр. {}, кол. {}): {e}", e.line(), e.column()))?;
+    let val: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| {
+        i18n::tf(
+            "preview.structured.json_syntax_err",
+            &[
+                ("line", &e.line().to_string()),
+                ("col", &e.column().to_string()),
+                ("err", &e.to_string()),
+            ],
+        )
+    })?;
     Ok(serde_value_to_node("$".to_string(), "$".to_string(), &val))
 }
 
@@ -736,7 +746,7 @@ fn split_yaml_mapping_entry(s: &str) -> Result<Option<(&str, &str)>, String> {
                     let key_part = s[..i].trim();
                     let val_part = s[i + 1..].trim();
                     if key_part.is_empty() {
-                        return Err("Пустой ключ в отображении YAML".to_string());
+                        return Err(i18n::t("preview.structured.yaml_empty_key").to_string());
                     }
                     return Ok(Some((key_part, val_part)));
                 }
@@ -747,7 +757,7 @@ fn split_yaml_mapping_entry(s: &str) -> Result<Option<(&str, &str)>, String> {
     }
 
     if in_double || in_single {
-        return Err("Незакрытая кавычка в строке YAML".to_string());
+        return Err(i18n::t("preview.structured.yaml_unclosed_quote").to_string());
     }
     Ok(None)
 }
@@ -757,7 +767,7 @@ fn unquote_yaml_string(raw: &str) -> Result<String, String> {
     if let Some(inner) = t.strip_prefix('"') {
         let inner = inner
             .strip_suffix('"')
-            .ok_or_else(|| "Незакрытая двойная кавычка".to_string())?;
+            .ok_or_else(|| i18n::t("preview.structured.yaml_unclosed_dquote").to_string())?;
         let mut out = String::with_capacity(inner.len());
         let mut chars = inner.chars();
         while let Some(ch) = chars.next() {
@@ -778,11 +788,15 @@ fn unquote_yaml_string(raw: &str) -> Result<String, String> {
                     let code = u32::from_str_radix(&hex, 16)
                         .ok()
                         .and_then(char::from_u32)
-                        .ok_or_else(|| format!("Некорректная escape-последовательность \\u{hex}"))?;
+                        .ok_or_else(|| {
+                            i18n::tf("preview.structured.yaml_bad_escape_u", &[("hex", &hex)])
+                        })?;
                     out.push(code);
                 }
                 Some(other) => out.push(other),
-                None => return Err("Обрыв escape-последовательности в строке".to_string()),
+                None => {
+                    return Err(i18n::t("preview.structured.yaml_truncated_escape").to_string());
+                }
             }
         }
         return Ok(out);
@@ -790,7 +804,7 @@ fn unquote_yaml_string(raw: &str) -> Result<String, String> {
     if let Some(inner) = t.strip_prefix('\'') {
         let inner = inner
             .strip_suffix('\'')
-            .ok_or_else(|| "Незакрытая одинарная кавычка".to_string())?;
+            .ok_or_else(|| i18n::t("preview.structured.yaml_unclosed_squote").to_string())?;
         return Ok(inner.replace("''", "'"));
     }
     Ok(t.to_string())
@@ -805,7 +819,7 @@ fn parse_yaml_scalar(raw: &str) -> Result<YamlVal, String> {
         return Ok(YamlVal::String(unquote_yaml_string(t)?));
     }
     if t.starts_with('"') || t.starts_with('\'') {
-        return Err("Незакрытая кавычка в скалярном значении".to_string());
+        return Err(i18n::t("preview.structured.yaml_scalar_quote").to_string());
     }
     if matches!(t, "true" | "True" | "TRUE") {
         return Ok(YamlVal::Bool(true));
@@ -888,7 +902,7 @@ impl<'a> FlowParser<'a> {
             .rest()
             .chars()
             .next()
-            .ok_or_else(|| "Ожидалась кавычка".to_string())?;
+            .ok_or_else(|| i18n::t("preview.structured.yaml_expected_quote").to_string())?;
         let start = self.pos;
         self.pos += quote.len_utf8();
         while let Some(c) = self.rest().chars().next() {
@@ -912,7 +926,7 @@ impl<'a> FlowParser<'a> {
                 return unquote_yaml_string(&self.src[start..self.pos]);
             }
         }
-        Err("Незакрытая строка в flow-коллекции YAML".to_string())
+        Err(i18n::t("preview.structured.yaml_flow_unclosed_str").to_string())
     }
 
     fn parse_seq(&mut self) -> Result<YamlVal, String> {
@@ -925,14 +939,14 @@ impl<'a> FlowParser<'a> {
                 return Ok(YamlVal::Seq(items));
             }
             if self.rest().is_empty() {
-                return Err("Незакрытый список '[' в YAML".to_string());
+                return Err(i18n::t("preview.structured.yaml_unclosed_bracket").to_string());
             }
             items.push(self.parse_value()?);
             self.skip_ws();
             if self.rest().starts_with(',') {
                 self.pos += 1;
             } else if !self.rest().starts_with(']') {
-                return Err("Ожидалась ',' или ']' в flow-списке YAML".to_string());
+                return Err(i18n::t("preview.structured.yaml_expected_comma_bracket").to_string());
             }
         }
     }
@@ -947,7 +961,7 @@ impl<'a> FlowParser<'a> {
                 return Ok(YamlVal::Map(entries));
             }
             if self.rest().is_empty() {
-                return Err("Незакрытый объект '{' в YAML".to_string());
+                return Err(i18n::t("preview.structured.yaml_unclosed_brace").to_string());
             }
             let key = if self.rest().starts_with('"') || self.rest().starts_with('\'') {
                 self.parse_quoted()?
@@ -962,11 +976,14 @@ impl<'a> FlowParser<'a> {
                 self.src[start..self.pos].trim().to_string()
             };
             if key.is_empty() {
-                return Err("Пустой ключ в flow-объекте YAML".to_string());
+                return Err(i18n::t("preview.structured.yaml_flow_empty_key").to_string());
             }
             self.skip_ws();
             if !self.rest().starts_with(':') {
-                return Err(format!("Ожидалось ':' после ключа '{key}' в YAML"));
+                return Err(i18n::tf(
+                    "preview.structured.yaml_expected_colon",
+                    &[("key", &key)],
+                ));
             }
             self.pos += 1;
             let val = self.parse_value()?;
@@ -975,7 +992,7 @@ impl<'a> FlowParser<'a> {
             if self.rest().starts_with(',') {
                 self.pos += 1;
             } else if !self.rest().starts_with('}') {
-                return Err("Ожидалась ',' или '}' в flow-объекте YAML".to_string());
+                return Err(i18n::t("preview.structured.yaml_expected_comma_brace").to_string());
             }
         }
     }
@@ -986,7 +1003,10 @@ fn parse_yaml_flow(raw: &str) -> Result<YamlVal, String> {
     let val = parser.parse_value()?;
     parser.skip_ws();
     if !parser.rest().is_empty() {
-        return Err(format!("Лишние символы после flow-выражения: {}", parser.rest()));
+        return Err(i18n::tf(
+            "preview.structured.yaml_trailing_flow",
+            &[("rest", parser.rest())],
+        ));
     }
     Ok(val)
 }
@@ -1006,18 +1026,22 @@ impl<'a> YamlBlockParser<'a> {
         let t = text.trim();
         if let Some(alias_name) = t.strip_prefix('*') {
             let name = alias_name.trim();
-            return self
-                .anchors
-                .get(name)
-                .cloned()
-                .ok_or_else(|| format!("Строка {line_no}: неизвестный алиас '*{name}'"));
+            return self.anchors.get(name).cloned().ok_or_else(|| {
+                i18n::tf(
+                    "preview.structured.yaml_line_unknown_alias",
+                    &[("line", &line_no.to_string()), ("name", name)],
+                )
+            });
         }
         if let Some(rest) = t.strip_prefix('&') {
             let mut split = rest.splitn(2, char::is_whitespace);
             let anchor = split.next().unwrap_or("").trim();
             let tail = split.next().unwrap_or("").trim();
             if anchor.is_empty() {
-                return Err(format!("Строка {line_no}: пустое имя якоря '&'"));
+                return Err(i18n::tf(
+                    "preview.structured.yaml_line_empty_anchor",
+                    &[("line", &line_no.to_string())],
+                ));
             }
             let val = if tail.is_empty() {
                 YamlVal::Null
@@ -1031,10 +1055,13 @@ impl<'a> YamlBlockParser<'a> {
     }
 
     fn parse_inline_value(&self, t: &str, line_no: usize) -> Result<YamlVal, String> {
+        let line_s = line_no.to_string();
         if t.starts_with('[') || t.starts_with('{') {
-            parse_yaml_flow(t).map_err(|e| format!("Строка {line_no}: {e}"))
+            parse_yaml_flow(t)
+                .map_err(|e| i18n::tf("preview.structured.yaml_line_err", &[("line", &line_s), ("err", &e)]))
         } else {
-            parse_yaml_scalar(t).map_err(|e| format!("Строка {line_no}: {e}"))
+            parse_yaml_scalar(t)
+                .map_err(|e| i18n::tf("preview.structured.yaml_line_err", &[("line", &line_s), ("err", &e)]))
         }
     }
 
@@ -1122,7 +1149,12 @@ impl<'a> YamlBlockParser<'a> {
         if is_yaml_sequence_line(first.trimmed) {
             self.parse_sequence(first.indent, raw_all_lines)
         } else if split_yaml_mapping_entry(first.trimmed)
-            .map_err(|e| format!("Строка {}: {e}", first.line_no))?
+            .map_err(|e| {
+                i18n::tf(
+                    "preview.structured.yaml_line_err",
+                    &[("line", &first.line_no.to_string()), ("err", &e)],
+                )
+            })?
             .is_some()
         {
             self.parse_mapping(first.indent, raw_all_lines)
@@ -1147,9 +1179,9 @@ impl<'a> YamlBlockParser<'a> {
                 break;
             }
             if line.indent > seq_indent {
-                return Err(format!(
-                    "Строка {}: некорректный отступ элемента списка",
-                    line.line_no
+                return Err(i18n::tf(
+                    "preview.structured.yaml_line_seq_indent",
+                    &[("line", &line.line_no.to_string())],
                 ));
             }
             if !is_yaml_sequence_line(line.trimmed) {
@@ -1178,12 +1210,19 @@ impl<'a> YamlBlockParser<'a> {
             }
 
             // Inline mapping inside sequence item (`- key: val`)
-            if let Some((raw_k, raw_v)) = split_yaml_mapping_entry(rest)
-                .map_err(|e| format!("Строка {}: {e}", line.line_no))?
-            {
+            if let Some((raw_k, raw_v)) = split_yaml_mapping_entry(rest).map_err(|e| {
+                i18n::tf(
+                    "preview.structured.yaml_line_err",
+                    &[("line", &line.line_no.to_string()), ("err", &e)],
+                )
+            })? {
                 let item_col = line.indent + 2;
-                let first_key = unquote_yaml_string(raw_k)
-                    .map_err(|e| format!("Строка {}: {e}", line.line_no))?;
+                let first_key = unquote_yaml_string(raw_k).map_err(|e| {
+                    i18n::tf(
+                        "preview.structured.yaml_line_err",
+                        &[("line", &line.line_no.to_string()), ("err", &e)],
+                    )
+                })?;
                 let first_val = self.parse_mapping_value(
                     raw_v,
                     item_col,
@@ -1227,26 +1266,38 @@ impl<'a> YamlBlockParser<'a> {
                 break;
             }
             if line.indent > map_indent {
-                return Err(format!(
-                    "Строка {}: неожиданный отступ (ожидался {map_indent}, получен {})",
-                    line.line_no, line.indent
+                return Err(i18n::tf(
+                    "preview.structured.yaml_line_map_indent",
+                    &[
+                        ("line", &line.line_no.to_string()),
+                        ("expected", &map_indent.to_string()),
+                        ("got", &line.indent.to_string()),
+                    ],
                 ));
             }
             if is_yaml_sequence_line(line.trimmed) {
                 break;
             }
-            let Some((raw_k, raw_v)) = split_yaml_mapping_entry(line.trimmed)
-                .map_err(|e| format!("Строка {}: {e}", line.line_no))?
+            let Some((raw_k, raw_v)) = split_yaml_mapping_entry(line.trimmed).map_err(|e| {
+                i18n::tf(
+                    "preview.structured.yaml_line_err",
+                    &[("line", &line.line_no.to_string()), ("err", &e)],
+                )
+            })?
             else {
-                return Err(format!(
-                    "Строка {}: ожидалась пара «ключ: значение»",
-                    line.line_no
+                return Err(i18n::tf(
+                    "preview.structured.yaml_line_expected_kv",
+                    &[("line", &line.line_no.to_string())],
                 ));
             };
 
             self.idx += 1;
-            let key = unquote_yaml_string(raw_k)
-                .map_err(|e| format!("Строка {}: {e}", line.line_no))?;
+            let key = unquote_yaml_string(raw_k).map_err(|e| {
+                i18n::tf(
+                    "preview.structured.yaml_line_err",
+                    &[("line", &line.line_no.to_string()), ("err", &e)],
+                )
+            })?;
             let val = self.parse_mapping_value(raw_v, map_indent, line.line_no, raw_all_lines)?;
 
             if key == "<<"
@@ -1284,7 +1335,10 @@ impl<'a> YamlBlockParser<'a> {
             let anchor = split.next().unwrap_or("").trim();
             let tail = split.next().unwrap_or("").trim();
             if anchor.is_empty() {
-                return Err(format!("Строка {line_no}: пустое имя якоря '&'"));
+                return Err(i18n::tf(
+                    "preview.structured.yaml_line_empty_anchor",
+                    &[("line", &line_no.to_string())],
+                ));
             }
             let val = if tail.is_empty() {
                 if let Some(next) = self.peek()
@@ -1323,8 +1377,9 @@ impl<'a> YamlBlockParser<'a> {
         let mut buf = first.to_string();
         while !flow_delimiters_balanced(&buf) {
             let Some(next) = self.peek().cloned() else {
-                return Err(format!(
-                    "Строка {line_no}: незакрытая скобка в многострочной flow-коллекции"
+                return Err(i18n::tf(
+                    "preview.structured.yaml_multiline_flow",
+                    &[("line", &line_no.to_string())],
                 ));
             };
             self.idx += 1;
@@ -1397,8 +1452,9 @@ pub(in crate::ui::preview_pane) fn parse_yaml_tree(input: &str) -> Result<Struct
         let line_no_cr = raw.trim_end_matches('\r');
         let leading_ws: String = line_no_cr.chars().take_while(|c| c.is_whitespace()).collect();
         if leading_ws.contains('\t') {
-            return Err(format!(
-                "Строка {line_no}: табуляция в отступах YAML не допускается"
+            return Err(i18n::tf(
+                "preview.structured.yaml_tab_indent",
+                &[("line", &line_no.to_string())],
             ));
         }
         let no_comment = strip_yaml_comment(line_no_cr);
@@ -1457,9 +1513,12 @@ pub(in crate::ui::preview_pane) fn parse_yaml_tree(input: &str) -> Result<Struct
         };
         let val = parser.parse_node(0, &raw_all_lines)?;
         if let Some(leftover) = parser.peek() {
-            return Err(format!(
-                "Строка {}: неожиданный токен «{}»",
-                leftover.line_no, leftover.trimmed
+            return Err(i18n::tf(
+                "preview.structured.yaml_unexpected_token",
+                &[
+                    ("line", &leftover.line_no.to_string()),
+                    ("token", leftover.trimmed),
+                ],
             ));
         }
         parsed_docs.push(val);
@@ -1494,15 +1553,15 @@ pub(in crate::ui::preview_pane) fn build_csv_viewer(
         .css_classes(["linked", "preview-mode-switch"])
         .build();
     let table_toggle = gtk::ToggleButton::builder()
-        .label("Таблица")
+        .label(i18n::t("preview.structured.table_btn"))
         .active(true)
-        .tooltip_text("Табличное представление")
+        .tooltip_text(i18n::t("preview.structured.table_tip"))
         .focus_on_click(false)
         .css_classes(["caption", "preview-mode-btn"])
         .build();
     let code_toggle = gtk::ToggleButton::builder()
-        .label("Код")
-        .tooltip_text("Исходный текст и редактирование")
+        .label(i18n::t("preview.common.code"))
+        .tooltip_text(i18n::t("preview.structured.code_edit_tip"))
         .focus_on_click(false)
         .css_classes(["caption", "preview-mode-btn"])
         .build();
@@ -1525,7 +1584,7 @@ pub(in crate::ui::preview_pane) fn build_csv_viewer(
         .css_classes(["workspace-sub-bar", "structured-toolbar"])
         .build();
     let search_entry = gtk::SearchEntry::builder()
-        .placeholder_text("Фильтр по таблице…")
+        .placeholder_text(i18n::t("preview.structured.table_filter_placeholder"))
         .hexpand(true)
         .css_classes(["files-filter-entry"])
         .build();
@@ -1600,10 +1659,10 @@ pub(in crate::ui::preview_pane) fn build_csv_viewer(
 
                 let tbl = table_state.borrow();
                 if tbl.headers.is_empty() && tbl.rows.is_empty() {
-                    stats_pill.set_label("0 строк");
+                    stats_pill.set_label(&i18n::tn("preview.structured.csv_rows", 0));
                     trunc_banner.set_visible(false);
                     let empty = gtk::Label::builder()
-                        .label("Таблица пуста")
+                        .label(i18n::t("preview.structured.table_empty"))
                         .margin_top(24)
                         .css_classes(["dim-label", "caption"])
                         .build();
@@ -1644,23 +1703,43 @@ pub(in crate::ui::preview_pane) fn build_csv_viewer(
 
                 if query.is_empty() {
                     if tbl.total_rows > shown_count {
-                        stats_pill.set_label(&format!(
-                            "Показано {shown_count} из {} · {col_count} кол.",
-                            tbl.total_rows
+                        stats_pill.set_label(&i18n::tf(
+                            "preview.structured.csv_showing_of",
+                            &[
+                                ("shown", &shown_count.to_string()),
+                                ("total", &tbl.total_rows.to_string()),
+                                ("cols", &col_count.to_string()),
+                            ],
                         ));
                     } else {
-                        stats_pill.set_label(&format!("{} стр. · {col_count} кол.", tbl.total_rows));
+                        stats_pill.set_label(&i18n::tf(
+                            "preview.structured.csv_total",
+                            &[
+                                ("rows", &tbl.total_rows.to_string()),
+                                ("cols", &col_count.to_string()),
+                            ],
+                        ));
                     }
                 } else {
-                    stats_pill.set_label(&format!(
-                        "Найдено {matched_count} (показано {shown_count}) · {col_count} кол."
+                    stats_pill.set_label(&i18n::tf(
+                        "preview.structured.csv_found",
+                        &[
+                            ("matched", &matched_count.to_string()),
+                            ("shown", &shown_count.to_string()),
+                            ("cols", &col_count.to_string()),
+                        ],
                     ));
                 }
 
                 if tbl.truncated || matched_count > shown_count {
-                    trunc_banner.set_label(&format!(
-                        "Показано {shown_count} из {} строк (ограничение отображения {MAX_CSV_DISPLAY_ROWS} строк — используйте фильтр или режим «Код»).",
-                        if query.is_empty() { tbl.total_rows } else { matched_count }
+                    let total_for_banner = if query.is_empty() { tbl.total_rows } else { matched_count };
+                    trunc_banner.set_label(&i18n::tf(
+                        "preview.structured.csv_limit_notice",
+                        &[
+                            ("shown", &shown_count.to_string()),
+                            ("total", &total_for_banner.to_string()),
+                            ("limit", &MAX_CSV_DISPLAY_ROWS.to_string()),
+                        ],
                     ));
                     trunc_banner.set_visible(true);
                 } else {
@@ -1685,14 +1764,15 @@ pub(in crate::ui::preview_pane) fn build_csv_viewer(
                         _ => "",
                     };
                     let title = if hdr.is_empty() {
-                        format!("Колонка {}", col_idx + 1)
+                        let col_num = (col_idx + 1).to_string();
+                        i18n::tf("preview.structured.col_default", &[("n", &col_num)])
                     } else {
                         hdr.clone()
                     };
                     let hdr_btn = gtk::Button::builder()
                         .label(format!("{title}{indicator}"))
                         .focus_on_click(false)
-                        .tooltip_text(format!("Сортировать по «{title}»"))
+                        .tooltip_text(i18n::tf("preview.structured.sort_by_tip", &[("col", &title)]))
                         .css_classes(["flat", "caption", "structured-table-header-btn"])
                         .build();
                     let ss = Rc::clone(&sort_state);
@@ -1791,15 +1871,15 @@ pub(in crate::ui::preview_pane) fn build_json_yaml_viewer(
         .css_classes(["linked", "preview-mode-switch"])
         .build();
     let tree_toggle = gtk::ToggleButton::builder()
-        .label("Дерево")
+        .label(i18n::t("preview.structured.tree_btn"))
         .active(true)
-        .tooltip_text("Структурированное дерево")
+        .tooltip_text(i18n::t("preview.structured.tree_tip"))
         .focus_on_click(false)
         .css_classes(["caption", "preview-mode-btn"])
         .build();
     let code_toggle = gtk::ToggleButton::builder()
-        .label("Код")
-        .tooltip_text("Исходный текст и редактирование")
+        .label(i18n::t("preview.common.code"))
+        .tooltip_text(i18n::t("preview.structured.code_edit_tip"))
         .focus_on_click(false)
         .css_classes(["caption", "preview-mode-btn"])
         .build();
@@ -1822,17 +1902,17 @@ pub(in crate::ui::preview_pane) fn build_json_yaml_viewer(
         .css_classes(["workspace-sub-bar", "structured-toolbar"])
         .build();
     let search_entry = gtk::SearchEntry::builder()
-        .placeholder_text("Фильтр по ключу, пути или значению…")
+        .placeholder_text(i18n::t("preview.structured.tree_filter_placeholder"))
         .hexpand(true)
         .css_classes(["files-filter-entry"])
         .build();
     let expand_all_btn = gtk::Button::builder()
-        .label("Развернуть всё")
+        .label(i18n::t("preview.structured.expand_all"))
         .focus_on_click(false)
         .css_classes(["flat", "caption", "preview-mode-btn"])
         .build();
     let collapse_all_btn = gtk::Button::builder()
-        .label("Свернуть всё")
+        .label(i18n::t("preview.structured.collapse_all"))
         .focus_on_click(false)
         .css_classes(["flat", "caption", "preview-mode-btn"])
         .build();
@@ -1867,7 +1947,7 @@ pub(in crate::ui::preview_pane) fn build_json_yaml_viewer(
         .css_classes(["caption"])
         .build();
     let err_to_code_btn = gtk::Button::builder()
-        .label("Открыть код")
+        .label(i18n::t("preview.common.open_code"))
         .focus_on_click(false)
         .css_classes(["flat", "caption"])
         .build();
@@ -1940,7 +2020,7 @@ pub(in crate::ui::preview_pane) fn build_json_yaml_viewer(
                 Err(err_msg) => {
                     err_label.set_label(err_msg);
                     error_banner.set_visible(true);
-                    count_pill.set_label("ошибка");
+                    count_pill.set_label(i18n::t("preview.structured.error_pill"));
                 }
                 Ok(root) => {
                     error_banner.set_visible(false);
@@ -1954,10 +2034,10 @@ pub(in crate::ui::preview_pane) fn build_json_yaml_viewer(
                         filter_structured_node(root, &query).map(Cow::Owned)
                     };
                     let Some(display_root) = display_root else {
-                        count_pill.set_label("0 узлов");
+                        count_pill.set_label(&i18n::tn("preview.structured.nodes", 0));
                         tree_host.append(
                             &gtk::Label::builder()
-                                .label("Совпадений не найдено")
+                                .label(i18n::t("preview.structured.no_matches"))
                                 .margin_top(20)
                                 .css_classes(["dim-label", "caption"])
                                 .build(),
@@ -1985,8 +2065,12 @@ pub(in crate::ui::preview_pane) fn build_json_yaml_viewer(
                         count_pill.set_label(&format!("{rendered_count} / {total_nodes}"));
                         tree_host.append(
                             &gtk::Label::builder()
-                                .label(format!(
-                                    "Показаны первые {rendered_count} из {total_nodes} узлов — уточните фильтр или используйте режим «Код»."
+                                .label(i18n::tf(
+                                    "preview.structured.nodes_limit_notice",
+                                    &[
+                                        ("shown", &rendered_count.to_string()),
+                                        ("total", &total_nodes.to_string()),
+                                    ],
                                 ))
                                 .halign(gtk::Align::Start)
                                 .wrap(true)
@@ -1995,7 +2079,7 @@ pub(in crate::ui::preview_pane) fn build_json_yaml_viewer(
                                 .build(),
                         );
                     } else {
-                        count_pill.set_label(&format!("{total_nodes} узлов"));
+                        count_pill.set_label(&i18n::tn("preview.structured.nodes", total_nodes));
                     }
                 }
             }
@@ -2071,7 +2155,7 @@ fn build_code_host_with_toolbar(
         .css_classes(["workspace-sub-bar", "structured-code-toolbar"])
         .build();
     let code_hint = gtk::Label::builder()
-        .label("Редактор исходного кода (Ctrl+S — сохранить)")
+        .label(i18n::t("preview.structured.source_editor_hint"))
         .halign(gtk::Align::Start)
         .hexpand(true)
         .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -2232,7 +2316,7 @@ fn build_tree_node_widget(
 
     let copy_val_btn = gtk::Button::builder()
         .icon_name("agy-copy-symbolic")
-        .tooltip_text("Копировать значение")
+        .tooltip_text(i18n::t("preview.structured.copy_value_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn", "structured-row-action"])
         .build();
@@ -2255,7 +2339,10 @@ fn build_tree_node_widget(
             if let Some(display) = gdk::Display::default() {
                 display.clipboard().set_text(&copied);
             }
-            emit_preview_event(&eh, PreviewEvent::Toast("Значение скопировано".to_string()));
+            emit_preview_event(
+                &eh,
+                PreviewEvent::Toast(i18n::t("preview.structured.value_copied_toast").to_string()),
+            );
         });
     } else {
         let raw_val = node.raw_value.clone();
@@ -2264,13 +2351,19 @@ fn build_tree_node_widget(
             if let Some(display) = gdk::Display::default() {
                 display.clipboard().set_text(&raw_val);
             }
-            emit_preview_event(&eh, PreviewEvent::Toast("Значение скопировано".to_string()));
+            emit_preview_event(
+                &eh,
+                PreviewEvent::Toast(i18n::t("preview.structured.value_copied_toast").to_string()),
+            );
         });
     }
 
     let copy_path_btn = gtk::Button::builder()
         .label("$")
-        .tooltip_text(format!("Копировать путь: {}", node.json_path))
+        .tooltip_text(i18n::tf(
+            "preview.structured.copy_path_tip",
+            &[("path", &node.json_path)],
+        ))
         .focus_on_click(false)
         .css_classes(["flat", "caption", "monospace", "capsule-mini-btn", "structured-row-action"])
         .build();
@@ -2281,7 +2374,13 @@ fn build_tree_node_widget(
             if let Some(display) = gdk::Display::default() {
                 display.clipboard().set_text(&jp);
             }
-            emit_preview_event(&eh, PreviewEvent::Toast(format!("Путь скопирован: {jp}")));
+            emit_preview_event(
+                &eh,
+                PreviewEvent::Toast(i18n::tf(
+                    "preview.structured.path_copied_toast",
+                    &[("path", &jp)],
+                )),
+            );
         });
     }
 

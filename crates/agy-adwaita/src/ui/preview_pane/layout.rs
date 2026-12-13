@@ -6,6 +6,7 @@ use gtk4 as gtk;
 use gtk::glib;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::{RightModuleId, RightPaneLayout, RightPaneMode};
 
 use super::{PreviewEvent, PreviewPane};
@@ -170,7 +171,7 @@ impl PreviewPane {
                         .count();
                     if visible_primary <= 1 {
                         self.emit(PreviewEvent::Toast(
-                            "Должен остаться хотя бы один основной модуль".to_string(),
+                            i18n::t("preview.layout.min_one_module_toast").to_string(),
                         ));
                         self.rebuild_modules_menu();
                         return;
@@ -225,11 +226,11 @@ impl PreviewPane {
         if lay.is_stacked() {
             self.mode_btn.set_icon_name("agy-layout-columns-symbolic");
             self.mode_btn
-                .set_tooltip_text(Some("Режим рабочей области (сейчас: Многопанельный стек)"));
+                .set_tooltip_text(Some(i18n::t("preview.layout.mode_workspace_tip")));
         } else {
             self.mode_btn.set_icon_name("agy-layout-rows-symbolic");
             self.mode_btn
-                .set_tooltip_text(Some("Многопанельный стек (сейчас: Рабочая область)"));
+                .set_tooltip_text(Some(i18n::t("preview.layout.mode_stack_tip")));
         }
 
         // Terminal drawer header chrome appears only in Workspace drawer mode

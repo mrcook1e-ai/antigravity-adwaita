@@ -4,6 +4,7 @@ use std::rc::Rc;
 use gtk4 as gtk;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::{GitCommitEntry, GitRepoInfo};
 
 use super::super::{
@@ -80,7 +81,7 @@ pub(super) fn build_history_tab(event_handler: &PreviewEventHandler) -> HistoryT
         .build();
     base_row.append(
         &gtk::Label::builder()
-            .label("База:")
+            .label(i18n::t("preview.git.base_label"))
             .css_classes(["caption", "dim-label"])
             .build(),
     );
@@ -101,8 +102,8 @@ pub(super) fn build_history_tab(event_handler: &PreviewEventHandler) -> HistoryT
         .build();
 
     let branch_diff_btn = gtk::Button::builder()
-        .label("Diff ветки")
-        .tooltip_text("Показать diff между выбранной базовой веткой и HEAD")
+        .label(i18n::t("preview.git.branch_diff"))
+        .tooltip_text(i18n::t("preview.git.branch_diff_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["caption"])
@@ -115,21 +116,21 @@ pub(super) fn build_history_tab(event_handler: &PreviewEventHandler) -> HistoryT
     review_inner.append(&gtk::Image::from_icon_name("agy-sparkles-symbolic"));
     review_inner.append(
         &gtk::Label::builder()
-            .label("Ревью агентом")
+            .label(i18n::t("preview.git.agent_review"))
             .css_classes(["caption"])
             .build(),
     );
     let branch_review_btn = gtk::Button::builder()
         .child(&review_inner)
-        .tooltip_text("Прикрепить diff ветки к чату для ревью агентом")
+        .tooltip_text(i18n::t("preview.git.agent_review_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["caption"])
         .build();
 
     let create_pr_btn = gtk::Button::builder()
-        .label("Создать PR")
-        .tooltip_text("Создать Pull / Merge Request через gh или glab")
+        .label(i18n::t("preview.git.create_pr"))
+        .tooltip_text(i18n::t("preview.git.create_pr_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["suggested-action", "caption"])
@@ -158,8 +159,8 @@ pub(super) fn build_history_tab(event_handler: &PreviewEventHandler) -> HistoryT
 
     let (empty, empty_title, empty_desc) = build_empty_placeholder_parts(
         "agy-git-commit-symbolic",
-        "История коммитов пуста",
-        "В этой ветке пока нет коммитов или история ещё не загружена.",
+        i18n::t("preview.git.history_empty_title"),
+        i18n::t("preview.git.history_empty_desc"),
     );
 
     root.append(&empty);
@@ -259,9 +260,9 @@ impl HistoryTabWidgets {
             self.branch_review_btn.set_sensitive(false);
             self.create_pr_btn.set_sensitive(false);
             self.set_git_log(&[]);
-            self.empty_title.set_label("Папка вне Git");
+            self.empty_title.set_label(i18n::t("preview.git.not_repo"));
             self.empty_desc
-                .set_label("Откройте Git-репозиторий для просмотра истории коммитов.");
+                .set_label(i18n::t("preview.git.history_not_repo_desc"));
             return;
         };
 
@@ -298,9 +299,10 @@ impl HistoryTabWidgets {
         *self.commits.borrow_mut() = commits.to_vec();
 
         if commits.is_empty() {
-            self.empty_title.set_label("История коммитов пуста");
+            self.empty_title
+                .set_label(i18n::t("preview.git.history_empty_title"));
             self.empty_desc
-                .set_label("В этой ветке пока нет коммитов или история ещё не загружена.");
+                .set_label(i18n::t("preview.git.history_empty_desc"));
             self.empty.set_visible(true);
             self.log_scroll.set_visible(false);
             return;

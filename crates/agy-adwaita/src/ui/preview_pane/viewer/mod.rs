@@ -17,6 +17,7 @@ use gtk::gio;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+use crate::i18n;
 use crate::state::{PreviewItem, PreviewObjectKind, RightModuleId, compact_path};
 
 use self::diagrams::{
@@ -613,7 +614,7 @@ impl PreviewPane {
         {
             let open_btn = gtk::Button::builder()
                 .icon_name("agy-external-link-symbolic")
-                .tooltip_text("Открыть в системном приложении")
+                .tooltip_text(i18n::t("preview.viewer.open_system_tip"))
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "capsule-mini-btn"])
                 .build();
@@ -639,8 +640,8 @@ impl PreviewPane {
         if !path.is_file() {
             let empty = build_empty_placeholder(
                 "agy-alert-triangle-symbolic",
-                "Файл недоступен",
-                &format!("Не найден на диске: {}", compact_path(path)),
+                i18n::t("preview.common.file_unavailable"),
+                &i18n::tf("preview.common.not_found_on_disk", &[("path", &compact_path(path))]),
             );
             container.append(&empty);
             return (None, None);
@@ -699,8 +700,8 @@ impl PreviewPane {
             Err(FileLoadError::Missing) => {
                 container.append(&build_empty_placeholder(
                     "agy-alert-triangle-symbolic",
-                    "Файл недоступен",
-                    &format!("Не найден на диске: {}", compact_path(path)),
+                    i18n::t("preview.common.file_unavailable"),
+                    &i18n::tf("preview.common.not_found_on_disk", &[("path", &compact_path(path))]),
                 ));
                 (None, None)
             }
@@ -708,10 +709,13 @@ impl PreviewPane {
                 let limit_kb = MAX_PREVIEW_FILE_BYTES / 1024;
                 container.append(&build_empty_placeholder(
                     "agy-file-text-symbolic",
-                    "Слишком большой файл для предпросмотра",
-                    &format!(
-                        "Размер {:.1} КБ (лимит {limit_kb} КБ). Используйте кнопку «Открыть» выше.",
-                        meta_size as f64 / 1024.0
+                    i18n::t("preview.viewer.file_too_large_title"),
+                    &i18n::tf(
+                        "preview.viewer.file_too_large_desc",
+                        &[
+                            ("size", &format!("{:.1}", meta_size as f64 / 1024.0)),
+                            ("limit", &limit_kb.to_string()),
+                        ],
                     ),
                 ));
                 (None, None)
@@ -719,7 +723,7 @@ impl PreviewPane {
             Err(FileLoadError::ReadFailed) => {
                 container.append(&build_empty_placeholder(
                     "agy-alert-circle-symbolic",
-                    "Ошибка чтения файла",
+                    i18n::t("preview.common.file_read_error"),
                     &compact_path(path),
                 ));
                 (None, None)
@@ -727,8 +731,8 @@ impl PreviewPane {
             Err(FileLoadError::Binary) => {
                 container.append(&build_empty_placeholder(
                     "agy-file-text-symbolic",
-                    "Бинарный файл",
-                    "Используйте кнопку «Открыть» в шапке панели для запуска в системном приложении.",
+                    i18n::t("preview.viewer.binary_title"),
+                    i18n::t("preview.viewer.binary_desc"),
                 ));
                 (None, None)
             }

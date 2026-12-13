@@ -13,6 +13,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+use crate::i18n;
 use crate::state::{GitWorktreeEntry, compact_path, folder_display_name, normalize_dir_path};
 
 use self::dev_servers::DevServersPanel;
@@ -344,7 +345,7 @@ impl TerminalPanel {
         }
 
         let hdr = gtk::Label::builder()
-            .label("Открыть терминал в Worktree")
+            .label(i18n::t("preview.terminal.open_worktree_heading"))
             .halign(gtk::Align::Start)
             .margin_start(6)
             .margin_top(2)
@@ -369,7 +370,7 @@ impl TerminalPanel {
                 .build();
             let branch_str = wt.branch.as_deref().unwrap_or("HEAD");
             let title = if wt.is_current {
-                format!("{branch_str} (текущий)")
+                i18n::tf("preview.terminal.current_branch", &[("branch", branch_str)])
             } else {
                 branch_str.to_string()
             };
@@ -673,7 +674,7 @@ fn build_header_widgets() -> HeaderWidgets {
     let drawer_icon = gtk::Image::from_icon_name("agy-terminal-symbolic");
     drawer_icon.add_css_class("sidebar-nav-icon");
     let drawer_lbl = gtk::Label::builder()
-        .label("Терминал")
+        .label(i18n::t("preview.terminal.heading"))
         .css_classes(["caption", "heading"])
         .build();
     let drawer_sep = gtk::Label::builder()
@@ -694,7 +695,7 @@ fn build_header_widgets() -> HeaderWidgets {
 
     let send_sel_btn = gtk::Button::builder()
         .icon_name("agy-file-import-symbolic")
-        .tooltip_text("Отправить выделение в чат")
+        .tooltip_text(i18n::t("preview.terminal.send_selection_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -702,7 +703,7 @@ fn build_header_widgets() -> HeaderWidgets {
 
     let send_tail_btn = gtk::Button::builder()
         .icon_name("agy-send-symbolic")
-        .tooltip_text("Отправить последние 40 строк в чат")
+        .tooltip_text(i18n::t("preview.terminal.send_tail_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -710,7 +711,7 @@ fn build_header_widgets() -> HeaderWidgets {
 
     let search_toggle_btn = gtk::ToggleButton::builder()
         .icon_name("agy-search-symbolic")
-        .tooltip_text("Найти в буфере (Ctrl+Shift+F)")
+        .tooltip_text(i18n::t("preview.terminal.find_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -718,7 +719,7 @@ fn build_header_widgets() -> HeaderWidgets {
 
     let clear_btn = gtk::Button::builder()
         .icon_name("agy-clear-all-symbolic")
-        .tooltip_text("Очистить буфер терминала")
+        .tooltip_text(i18n::t("preview.terminal.clear_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -726,7 +727,7 @@ fn build_header_widgets() -> HeaderWidgets {
 
     let drawer_close_btn = gtk::Button::builder()
         .icon_name("agy-x-symbolic")
-        .tooltip_text("Скрыть терминал (Ctrl+`)")
+        .tooltip_text(i18n::t("preview.terminal.hide_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
@@ -738,10 +739,10 @@ fn build_header_widgets() -> HeaderWidgets {
         .css_classes(["linked", "preview-mode-switch"])
         .build();
     let pty_mode_btn = gtk::ToggleButton::builder()
-        .label("Консоль")
+        .label(i18n::t("preview.terminal.tab_console"))
         .active(true)
         .focus_on_click(false)
-        .tooltip_text("Интерактивный PTY-терминал")
+        .tooltip_text(i18n::t("preview.terminal.tab_console_tip"))
         .css_classes(["caption", "preview-mode-btn"])
         .build();
     let servers_inner = gtk::Box::builder()
@@ -751,7 +752,7 @@ fn build_header_widgets() -> HeaderWidgets {
         .build();
     servers_inner.append(
         &gtk::Label::builder()
-            .label("Серверы")
+            .label(i18n::t("preview.terminal.tab_servers"))
             .css_classes(["caption"])
             .build(),
     );
@@ -765,7 +766,7 @@ fn build_header_widgets() -> HeaderWidgets {
         .child(&servers_inner)
         .group(&pty_mode_btn)
         .focus_on_click(false)
-        .tooltip_text("Фоновые локальные dev-серверы и порты")
+        .tooltip_text(i18n::t("preview.terminal.tab_servers_tip"))
         .css_classes(["caption", "preview-mode-btn"])
         .build();
     mode_switch.append(&pty_mode_btn);
@@ -813,31 +814,31 @@ fn build_search_widgets() -> SearchWidgets {
         .build();
 
     let entry = gtk::SearchEntry::builder()
-        .placeholder_text("Поиск в буфере…")
+        .placeholder_text(i18n::t("preview.terminal.search_placeholder"))
         .hexpand(true)
         .css_classes(["files-filter-entry"])
         .build();
     let case_btn = gtk::ToggleButton::builder()
         .label("Aa")
-        .tooltip_text("Учитывать регистр")
+        .tooltip_text(i18n::t("preview.search.match_case_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "caption", "capsule-mini-btn"])
         .build();
     let prev_btn = gtk::Button::builder()
         .icon_name("agy-arrow-up-symbolic")
-        .tooltip_text("Предыдущее совпадение (Shift+Enter)")
+        .tooltip_text(i18n::t("preview.search.prev_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let next_btn = gtk::Button::builder()
         .icon_name("agy-arrow-down-symbolic")
-        .tooltip_text("Следующее совпадение (Enter)")
+        .tooltip_text(i18n::t("preview.search.next_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let close_btn = gtk::Button::builder()
         .icon_name("agy-x-symbolic")
-        .tooltip_text("Закрыть поиск (Esc)")
+        .tooltip_text(i18n::t("preview.search.close_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
@@ -880,7 +881,7 @@ fn build_tab_bar_widgets() -> TabBarWidgets {
 
     let new_tab_btn = gtk::Button::builder()
         .icon_name("agy-plus-symbolic")
-        .tooltip_text("Новый терминал")
+        .tooltip_text(i18n::t("preview.terminal.new_tab_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
@@ -942,11 +943,11 @@ fn build_empty_state_widgets() -> EmptyStateWidgets {
         .css_classes(["dim-label"])
         .build();
     let title = gtk::Label::builder()
-        .label("Нет открытых терминалов")
+        .label(i18n::t("preview.terminal.empty_title"))
         .css_classes(["heading"])
         .build();
     let desc = gtk::Label::builder()
-        .label("Откройте интерактивную shell-сессию в папке проекта или Git worktree.")
+        .label(i18n::t("preview.terminal.empty_desc"))
         .wrap(true)
         .justify(gtk::Justification::Center)
         .css_classes(["dim-label", "caption"])
@@ -960,7 +961,7 @@ fn build_empty_state_widgets() -> EmptyStateWidgets {
         .build();
 
     let new_btn = gtk::Button::builder()
-        .label("+ Новый терминал")
+        .label(i18n::t("preview.terminal.new_btn"))
         .focus_on_click(false)
         .css_classes(["suggested-action", "pill", "caption"])
         .build();
@@ -1008,14 +1009,14 @@ fn build_worktree_menu_button(with_label: bool) -> (gtk::MenuButton, gtk::Box, g
         inner.append(&gtk::Image::from_icon_name("agy-git-worktree-symbolic"));
         inner.append(
             &gtk::Label::builder()
-                .label("Worktree")
+                .label(i18n::t("preview.terminal.worktree_pill"))
                 .css_classes(["caption"])
                 .build(),
         );
         gtk::MenuButton::builder()
             .child(&inner)
             .popover(&popover)
-            .tooltip_text("Открыть терминал в Git Worktree")
+            .tooltip_text(i18n::t("preview.terminal.worktree_tip"))
             .focus_on_click(false)
             .visible(false)
             .css_classes(["pill"])
@@ -1024,7 +1025,7 @@ fn build_worktree_menu_button(with_label: bool) -> (gtk::MenuButton, gtk::Box, g
         gtk::MenuButton::builder()
             .icon_name("agy-git-worktree-symbolic")
             .popover(&popover)
-            .tooltip_text("Открыть терминал в Git Worktree")
+            .tooltip_text(i18n::t("preview.terminal.worktree_tip"))
             .focus_on_click(false)
             .visible(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])

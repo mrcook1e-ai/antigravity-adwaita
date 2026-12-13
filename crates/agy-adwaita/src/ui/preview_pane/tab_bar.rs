@@ -8,6 +8,8 @@ use gtk::{gio, glib};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use crate::i18n;
+
 use super::viewer::{EditableTabHandle, SearchBarHandle};
 use super::{PreviewPane, build_empty_placeholder};
 
@@ -34,8 +36,8 @@ pub(super) struct PreviewTabsWidgets {
 pub(super) fn build_preview_tabs_panel() -> PreviewTabsWidgets {
     let empty = build_empty_placeholder(
         "agy-preview-symbolic",
-        "Предпросмотр объекта",
-        "Нажмите на капсулу diff, блок кода, изображение или ссылку на файл в чате, чтобы открыть во вкладке.",
+        i18n::t("preview.tabs.empty_title"),
+        i18n::t("preview.tabs.empty_desc"),
     );
 
     let tab_view = adw::TabView::new();
@@ -44,9 +46,9 @@ pub(super) fn build_preview_tabs_panel() -> PreviewTabsWidgets {
 
     // Right-click context menu on tabs
     let ctx_menu = gio::Menu::new();
-    ctx_menu.append(Some("Закрыть вкладку"), Some("preview-tab.ctx-close"));
-    ctx_menu.append(Some("Закрыть другие"), Some("preview-tab.ctx-close-others"));
-    ctx_menu.append(Some("Закрыть все"), Some("preview-tab.ctx-close-all"));
+    ctx_menu.append(Some(i18n::t("preview.tabs.close_tab")), Some("preview-tab.ctx-close"));
+    ctx_menu.append(Some(i18n::t("preview.tabs.close_others")), Some("preview-tab.ctx-close-others"));
+    ctx_menu.append(Some(i18n::t("preview.tabs.close_all")), Some("preview-tab.ctx-close-all"));
     tab_view.set_menu_model(Some(&ctx_menu));
 
     let ctx_group = gio::SimpleActionGroup::new();
@@ -92,9 +94,9 @@ pub(super) fn build_preview_tabs_panel() -> PreviewTabsWidgets {
     };
 
     let menu_close_active_btn =
-        make_menu_btn("agy-x-symbolic", "Закрыть вкладку (Ctrl+W)");
-    let menu_close_others_btn = make_menu_btn("agy-circle-x-symbolic", "Закрыть другие");
-    let menu_close_all_btn = make_menu_btn("agy-clear-all-symbolic", "Закрыть все");
+        make_menu_btn("agy-x-symbolic", i18n::t("preview.tabs.close_tab_shortcut"));
+    let menu_close_others_btn = make_menu_btn("agy-circle-x-symbolic", i18n::t("preview.tabs.close_others"));
+    let menu_close_all_btn = make_menu_btn("agy-clear-all-symbolic", i18n::t("preview.tabs.close_all"));
     menu_close_others_btn.set_sensitive(false);
 
     menu_box.append(&menu_close_active_btn);
@@ -111,7 +113,7 @@ pub(super) fn build_preview_tabs_panel() -> PreviewTabsWidgets {
     let menu_btn = gtk::MenuButton::builder()
         .icon_name("agy-dots-symbolic")
         .popover(&menu_popover)
-        .tooltip_text("Действия со вкладками")
+        .tooltip_text(i18n::t("preview.tabs.actions_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "preview-tab-menu-btn"])
         .build();
@@ -230,7 +232,7 @@ impl PreviewPane {
                     .borrow()
                     .get(&id)
                     .map(|e| e.item.title.clone())
-                    .unwrap_or_else(|| "файл".to_string());
+                    .unwrap_or_else(|| i18n::t("preview.tabs.fallback_filename").to_string());
 
                 present_dirty_close_dialog(&p, tv, page, id, &title, &q, &dlg);
                 glib::Propagation::Stop
@@ -320,12 +322,12 @@ fn present_dirty_close_dialog(
     dialog_open: &Rc<Cell<bool>>,
 ) {
     let dialog = adw::AlertDialog::builder()
-        .heading("Сохранить изменения перед закрытием?")
-        .body(format!("В файле «{title}» есть несохранённые правки."))
+        .heading(i18n::t("preview.tabs.unsaved_heading"))
+        .body(i18n::tf("preview.tabs.unsaved_body", &[("title", title)]))
         .build();
-    dialog.add_response("cancel", "Отмена");
-    dialog.add_response("discard", "Не сохранять");
-    dialog.add_response("save", "Сохранить");
+    dialog.add_response("cancel", i18n::t("preview.common.cancel"));
+    dialog.add_response("discard", i18n::t("preview.tabs.unsaved_discard"));
+    dialog.add_response("save", i18n::t("preview.common.save"));
     dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
     dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
     dialog.set_default_response(Some("save"));

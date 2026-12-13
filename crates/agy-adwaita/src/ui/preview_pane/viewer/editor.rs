@@ -8,6 +8,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use sourceview5 as sv;
 
+use crate::i18n;
 use crate::state::{PreviewItem, folder_display_name};
 use crate::ui::code_block::build_editable_source_view;
 
@@ -228,7 +229,13 @@ impl EditableTabHandle {
                 *self.baseline_text.borrow_mut() = text;
                 self.sync_dirty_ui(tab_state);
                 let filename = folder_display_name(&self.path);
-                emit_preview_event(event_handler, PreviewEvent::Toast(format!("Сохранено: {filename}")));
+                emit_preview_event(
+                    event_handler,
+                    PreviewEvent::Toast(i18n::tf(
+                        "preview.editor.saved_toast",
+                        &[("name", &filename)],
+                    )),
+                );
                 emit_preview_event(
                     event_handler,
                     PreviewEvent::WorkspaceFsChanged { structural: false },
@@ -243,7 +250,10 @@ impl EditableTabHandle {
                 );
                 emit_preview_event(
                     event_handler,
-                    PreviewEvent::Toast(format!("Ошибка сохранения: {err}")),
+                    PreviewEvent::Toast(i18n::tf(
+                        "preview.editor.save_error_toast",
+                        &[("err", &err.to_string())],
+                    )),
                 );
                 false
             }
@@ -333,27 +343,27 @@ pub(super) fn build_editable_file_view(
 
     let undo_btn = gtk::Button::builder()
         .icon_name("agy-undo-symbolic")
-        .tooltip_text("Отменить (Ctrl+Z)")
+        .tooltip_text(i18n::t("preview.editor.undo_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let redo_btn = gtk::Button::builder()
         .icon_name("agy-redo-symbolic")
-        .tooltip_text("Повторить (Ctrl+Shift+Z)")
+        .tooltip_text(i18n::t("preview.editor.redo_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let search_btn = gtk::Button::builder()
         .icon_name("agy-search-symbolic")
-        .tooltip_text("Поиск в файле (Ctrl+F)")
+        .tooltip_text(i18n::t("preview.editor.search_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let save_btn = gtk::Button::builder()
         .icon_name("agy-save-symbolic")
-        .tooltip_text("Сохранить (Ctrl+S)")
+        .tooltip_text(i18n::t("preview.editor.save_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn", "preview-save-btn"])
@@ -379,16 +389,16 @@ pub(super) fn build_editable_file_view(
             .css_classes(["linked", "preview-mode-switch"])
             .build();
         let view_toggle = gtk::ToggleButton::builder()
-            .label("Просмотр")
+            .label(i18n::t("preview.common.preview"))
             .active(true)
             .focus_on_click(false)
-            .tooltip_text("Отрендеренный Markdown")
+            .tooltip_text(i18n::t("preview.editor.md_preview_tip"))
             .css_classes(["caption", "preview-mode-btn"])
             .build();
         let code_toggle = gtk::ToggleButton::builder()
-            .label("Код")
+            .label(i18n::t("preview.common.code"))
             .focus_on_click(false)
-            .tooltip_text("Исходный код и редактирование Markdown")
+            .tooltip_text(i18n::t("preview.editor.md_code_tip"))
             .css_classes(["caption", "preview-mode-btn"])
             .build();
         code_toggle.set_group(Some(&view_toggle));

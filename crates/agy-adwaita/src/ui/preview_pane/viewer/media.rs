@@ -13,6 +13,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+use crate::i18n;
 use crate::state::{PreviewItem, compact_path, folder_display_name};
 
 use super::super::{
@@ -128,7 +129,7 @@ pub(in crate::ui::preview_pane) fn step_zoom(current: f64, zoom_in: bool) -> f64
 
 pub(in crate::ui::preview_pane) fn format_zoom_label(fit_mode: bool, scale: f64) -> String {
     if fit_mode {
-        "Вписать".to_string()
+        i18n::t("preview.media.zoom_fit").to_string()
     } else {
         format!("{}%", (clamp_zoom(scale) * 100.0).round() as i32)
     }
@@ -263,13 +264,13 @@ impl MediaCanvas {
 
         let zoom_out_btn = gtk::Button::builder()
             .label("−")
-            .tooltip_text("Уменьшить (Ctrl+Колесо)")
+            .tooltip_text(i18n::t("preview.media.zoom_out_tip"))
             .focus_on_click(false)
             .css_classes(["flat", "caption", "capsule-mini-btn"])
             .build();
 
         let zoom_label = gtk::Label::builder()
-            .label("Вписать")
+            .label(i18n::t("preview.media.zoom_fit"))
             .width_chars(7)
             .xalign(0.5)
             .css_classes(["caption", "monospace", "dim-label", "media-zoom-label"])
@@ -277,22 +278,22 @@ impl MediaCanvas {
 
         let zoom_in_btn = gtk::Button::builder()
             .label("+")
-            .tooltip_text("Увеличить (Ctrl+Колесо)")
+            .tooltip_text(i18n::t("preview.media.zoom_in_tip"))
             .focus_on_click(false)
             .css_classes(["flat", "caption", "capsule-mini-btn"])
             .build();
 
         let one_to_one_btn = gtk::Button::builder()
             .label("1:1")
-            .tooltip_text("Оригинальный размер (100%)")
+            .tooltip_text(i18n::t("preview.media.zoom_100_tip"))
             .focus_on_click(false)
             .css_classes(["flat", "caption", "preview-mode-btn"])
             .build();
 
         let fit_btn = gtk::ToggleButton::builder()
-            .label("Вписать")
+            .label(i18n::t("preview.media.zoom_fit"))
             .active(true)
-            .tooltip_text("Вписать в область просмотра")
+            .tooltip_text(i18n::t("preview.media.zoom_fit_tip"))
             .focus_on_click(false)
             .css_classes(["caption", "preview-mode-btn"])
             .build();
@@ -531,24 +532,24 @@ fn append_bg_switcher(toolbar: &gtk::Box, target: &gtk::Box) {
         .build();
 
     let checker_btn = gtk::ToggleButton::builder()
-        .label("Шахматка")
+        .label(i18n::t("preview.media.bg_checker"))
         .active(true)
-        .tooltip_text("Прозрачный фон (шахматка)")
+        .tooltip_text(i18n::t("preview.media.bg_checker_tip"))
         .focus_on_click(false)
         .css_classes(["caption", "preview-mode-btn"])
         .build();
 
     let light_btn = gtk::ToggleButton::builder()
-        .label("Светлый")
-        .tooltip_text("Светлый фон")
+        .label(i18n::t("preview.media.bg_light"))
+        .tooltip_text(i18n::t("preview.media.bg_light_tip"))
         .focus_on_click(false)
         .css_classes(["caption", "preview-mode-btn"])
         .build();
     light_btn.set_group(Some(&checker_btn));
 
     let dark_btn = gtk::ToggleButton::builder()
-        .label("Тёмный")
-        .tooltip_text("Тёмный фон")
+        .label(i18n::t("preview.media.bg_dark"))
+        .tooltip_text(i18n::t("preview.media.bg_dark_tip"))
         .focus_on_click(false)
         .css_classes(["caption", "preview-mode-btn"])
         .build();
@@ -619,7 +620,10 @@ fn format_image_footer_text(
     let mut parts = Vec::with_capacity(4);
     if width > 0 && height > 0 {
         parts.push(format!("{width} × {height} px"));
-        parts.push(format!("Соотношение {}", format_aspect_ratio(width, height)));
+        parts.push(i18n::tf(
+            "preview.media.aspect_ratio",
+            &[("ratio", &format_aspect_ratio(width, height))],
+        ));
     }
     if let Some(size) = bytes {
         parts.push(format_file_size(size));
@@ -639,7 +643,7 @@ pub(in crate::ui::preview_pane) fn build_image_viewer(
     if !path.is_file() {
         container.append(&build_empty_placeholder(
             "agy-photo-off-symbolic",
-            "Файл не найден",
+            i18n::t("preview.common.file_not_found"),
             &compact_path(path),
         ));
         return;
@@ -651,11 +655,14 @@ pub(in crate::ui::preview_pane) fn build_image_viewer(
         Err(err) => {
             emit_preview_event(
                 event_handler,
-                PreviewEvent::Toast(format!("Не удалось открыть изображение: {err}")),
+                PreviewEvent::Toast(i18n::tf(
+                    "preview.media.open_image_err_toast",
+                    &[("err", &err.to_string())],
+                )),
             );
             container.append(&build_empty_placeholder(
                 "agy-photo-off-symbolic",
-                "Ошибка декодирования изображения",
+                i18n::t("preview.media.decode_image_err_title"),
                 &format!("{err}"),
             ));
             return;
@@ -676,7 +683,7 @@ pub(in crate::ui::preview_pane) fn build_image_viewer(
 
     let copy_img_btn = gtk::Button::builder()
         .icon_name("agy-copy-symbolic")
-        .tooltip_text("Копировать изображение в буфер")
+        .tooltip_text(i18n::t("preview.media.copy_image_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
@@ -687,7 +694,10 @@ pub(in crate::ui::preview_pane) fn build_image_viewer(
             if let Some(display) = gdk::Display::default() {
                 display.clipboard().set_texture(&tex_copy);
             }
-            emit_preview_event(&eh, PreviewEvent::Toast("Изображение скопировано".to_string()));
+            emit_preview_event(
+                &eh,
+                PreviewEvent::Toast(i18n::t("preview.media.image_copied_toast").to_string()),
+            );
         });
     }
     meta_bar.append(&copy_img_btn);
@@ -716,11 +726,14 @@ pub(in crate::ui::preview_pane) fn build_inline_image_viewer(
         Err(err) => {
             emit_preview_event(
                 event_handler,
-                PreviewEvent::Toast(format!("Не удалось декодировать изображение: {err}")),
+                PreviewEvent::Toast(i18n::tf(
+                    "preview.media.decode_image_err_toast",
+                    &[("err", &err.to_string())],
+                )),
             );
             container.append(&build_empty_placeholder(
                 "agy-photo-off-symbolic",
-                "Ошибка декодирования изображения",
+                i18n::t("preview.media.decode_image_err_title"),
                 &format!("{err}"),
             ));
             return;
@@ -744,7 +757,7 @@ pub(in crate::ui::preview_pane) fn build_inline_image_viewer(
 
     let copy_img_btn = gtk::Button::builder()
         .icon_name("agy-copy-symbolic")
-        .tooltip_text("Копировать изображение в буфер")
+        .tooltip_text(i18n::t("preview.media.copy_image_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
@@ -757,7 +770,7 @@ pub(in crate::ui::preview_pane) fn build_inline_image_viewer(
             }
             emit_preview_event(
                 &eh,
-                PreviewEvent::Toast("Изображение скопировано".to_string()),
+                PreviewEvent::Toast(i18n::t("preview.media.image_copied_toast").to_string()),
             );
         });
     }
@@ -782,10 +795,10 @@ pub(in crate::ui::preview_pane) fn build_inline_image_viewer(
 pub(in crate::ui::preview_pane) fn validate_svg_xml(xml: &str) -> Result<(), String> {
     let trimmed = xml.trim();
     if trimmed.is_empty() {
-        return Err("SVG-документ пуст".to_string());
+        return Err(i18n::t("preview.media.svg_empty_err").to_string());
     }
     if !trimmed.contains("<svg") {
-        return Err("Корневой тег <svg> не найден".to_string());
+        return Err(i18n::t("preview.media.svg_no_root_err").to_string());
     }
     Ok(())
 }
@@ -804,7 +817,7 @@ fn load_svg_texture_from_str(xml: &str) -> Result<gdk::Texture, String> {
     loader.close().map_err(|e| e.to_string())?;
     let pixbuf = loader
         .pixbuf()
-        .ok_or_else(|| "Не удалось растеризовать SVG".to_string())?;
+        .ok_or_else(|| i18n::t("preview.media.svg_rasterize_err").to_string())?;
     #[allow(deprecated)]
     Ok(gdk::Texture::for_pixbuf(&pixbuf))
 }
@@ -822,8 +835,8 @@ pub(in crate::ui::preview_pane) fn build_svg_viewer(
         Err(FileLoadError::Missing) => {
             container.append(&build_empty_placeholder(
                 "agy-alert-triangle-symbolic",
-                "Файл недоступен",
-                &format!("Не найден на диске: {}", compact_path(path)),
+                i18n::t("preview.common.file_unavailable"),
+                &i18n::tf("preview.common.not_found_on_disk", &[("path", &compact_path(path))]),
             ));
             return (None, None);
         }
@@ -831,10 +844,13 @@ pub(in crate::ui::preview_pane) fn build_svg_viewer(
             let limit_kb = MAX_PREVIEW_FILE_BYTES / 1024;
             container.append(&build_empty_placeholder(
                 "agy-photo-symbolic",
-                "Слишком большой SVG-файл",
-                &format!(
-                    "Размер {:.1} KB (лимит {limit_kb} KB).",
-                    meta_size as f64 / 1024.0
+                i18n::t("preview.media.svg_too_large_title"),
+                &i18n::tf(
+                    "preview.media.svg_too_large_desc",
+                    &[
+                        ("size", &format!("{:.1}", meta_size as f64 / 1024.0)),
+                        ("limit", &limit_kb.to_string()),
+                    ],
                 ),
             ));
             return (None, None);
@@ -842,7 +858,7 @@ pub(in crate::ui::preview_pane) fn build_svg_viewer(
         Err(FileLoadError::ReadFailed) => {
             container.append(&build_empty_placeholder(
                 "agy-alert-circle-symbolic",
-                "Ошибка чтения файла",
+                i18n::t("preview.common.file_read_error"),
                 &compact_path(path),
             ));
             return (None, None);
@@ -850,14 +866,14 @@ pub(in crate::ui::preview_pane) fn build_svg_viewer(
         Err(FileLoadError::Binary) => {
             container.append(&build_empty_placeholder(
                 "agy-photo-symbolic",
-                "Некорректный SVG-файл",
-                "Обнаружены бинарные данные.",
+                i18n::t("preview.media.svg_invalid_title"),
+                i18n::t("preview.media.svg_binary_desc"),
             ));
             return (None, None);
         }
     };
 
-    // Segmented mode toggle in meta_bar: Визуально ↔ XML
+    // Segmented mode toggle in meta_bar: Visual <-> XML
     let mode_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(0)
@@ -865,15 +881,15 @@ pub(in crate::ui::preview_pane) fn build_svg_viewer(
         .css_classes(["linked", "preview-mode-switch"])
         .build();
     let visual_toggle = gtk::ToggleButton::builder()
-        .label("Визуально")
+        .label(i18n::t("preview.media.svg_visual"))
         .active(true)
-        .tooltip_text("Предпросмотр SVG с масштабированием и фоном")
+        .tooltip_text(i18n::t("preview.media.svg_visual_tip"))
         .focus_on_click(false)
         .css_classes(["caption", "preview-mode-btn"])
         .build();
     let xml_toggle = gtk::ToggleButton::builder()
         .label("XML")
-        .tooltip_text("Исходный XML-код SVG")
+        .tooltip_text(i18n::t("preview.media.svg_xml_tip"))
         .focus_on_click(false)
         .css_classes(["caption", "preview-mode-btn"])
         .build();
@@ -934,7 +950,7 @@ pub(in crate::ui::preview_pane) fn build_svg_viewer(
         .css_classes(["workspace-sub-bar", "media-xml-toolbar"])
         .build();
     let xml_hint = gtk::Label::builder()
-        .label("XML-код SVG (Ctrl+S — сохранить)")
+        .label(i18n::t("preview.media.svg_xml_hint"))
         .halign(gtk::Align::Start)
         .hexpand(true)
         .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -975,11 +991,14 @@ pub(in crate::ui::preview_pane) fn build_svg_viewer(
                 ));
             }
             Err(err_msg) => {
-                err_label.set_label(&format!("Ошибка разбора SVG: {err_msg}"));
+                err_label.set_label(&i18n::tf(
+                    "preview.media.svg_parse_err",
+                    &[("err", &err_msg)],
+                ));
                 error_banner.set_visible(true);
-                footer_label.set_label(&format!(
-                    "Ошибка XML  ·  {}",
-                    format_file_size(xml.len() as u64)
+                footer_label.set_label(&i18n::tf(
+                    "preview.media.svg_xml_err_footer",
+                    &[("err", &format_file_size(xml.len() as u64))],
                 ));
             }
         }
@@ -1024,7 +1043,7 @@ pub(in crate::ui::preview_pane) fn build_video_viewer(container: &gtk::Box, path
     if !path.is_file() {
         container.append(&build_empty_placeholder(
             "agy-video-symbolic",
-            "Файл не найден",
+            i18n::t("preview.common.file_not_found"),
             &compact_path(path),
         ));
         return;
@@ -1074,7 +1093,7 @@ pub(in crate::ui::preview_pane) fn build_pdf_viewer(
     if !path.is_file() {
         container.append(&build_empty_placeholder(
             "agy-file-pdf-symbolic",
-            "Файл не найден",
+            i18n::t("preview.common.file_not_found"),
             &compact_path(path),
         ));
         return;
@@ -1091,7 +1110,7 @@ pub(in crate::ui::preview_pane) fn build_pdf_viewer(
         .build();
     let prev_btn = gtk::Button::builder()
         .icon_name("agy-arrow-left-symbolic")
-        .tooltip_text("Предыдущая страница")
+        .tooltip_text(i18n::t("preview.media.pdf_prev_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -1104,7 +1123,7 @@ pub(in crate::ui::preview_pane) fn build_pdf_viewer(
         .build();
     let next_btn = gtk::Button::builder()
         .icon_name("agy-arrow-right-symbolic")
-        .tooltip_text("Следующая страница")
+        .tooltip_text(i18n::t("preview.media.pdf_next_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -1120,7 +1139,7 @@ pub(in crate::ui::preview_pane) fn build_pdf_viewer(
     canvas.toolbar.prepend(&nav_box);
 
     let (footer, footer_label) = build_meta_footer();
-    footer_label.set_label("Загрузка PDF…");
+    footer_label.set_label(i18n::t("preview.media.pdf_loading"));
 
     let stack = gtk::Stack::builder()
         .transition_type(gtk::StackTransitionType::None)
@@ -1148,11 +1167,11 @@ pub(in crate::ui::preview_pane) fn build_pdf_viewer(
         .build();
     let (ph_box, _, ph_desc) = build_empty_placeholder_parts(
         "agy-file-pdf-symbolic",
-        "Предпросмотр PDF недоступен",
-        "Установите poppler-utils (pdfinfo и pdftoppm) или откройте документ во внешнем приложении.",
+        i18n::t("preview.media.pdf_unavailable_title"),
+        i18n::t("preview.media.pdf_unavailable_desc"),
     );
     let open_ext_btn = gtk::Button::builder()
-        .label("Открыть во внешнем приложении")
+        .label(i18n::t("preview.media.open_external_app"))
         .halign(gtk::Align::Center)
         .focus_on_click(false)
         .css_classes(["suggested-action", "pill"])
@@ -1212,9 +1231,13 @@ pub(in crate::ui::preview_pane) fn build_pdf_viewer(
                 canvas.set_texture(Some(cached));
                 spinner.set_spinning(false);
                 spinner.set_visible(false);
-                footer_label.set_label(&format!(
-                    "Стр. {clamped} из {total}  ·  {}",
-                    format_image_footer_text(w, h, file_size, "PDF")
+                footer_label.set_label(&i18n::tf(
+                    "preview.media.pdf_page_info",
+                    &[
+                        ("page", &clamped.to_string()),
+                        ("total", &total.to_string()),
+                        ("size", &format_image_footer_text(w, h, file_size, "PDF")),
+                    ],
                 ));
                 return;
             }
@@ -1318,16 +1341,21 @@ pub(in crate::ui::preview_pane) fn build_pdf_viewer(
                                     }
                                     canvas.set_texture(Some(tex));
                                     let total = total_pages.get();
-                                    footer_label.set_label(&format!(
-                                        "Стр. {page} из {total}  ·  {}",
-                                        format_image_footer_text(w, h, file_size, "PDF")
+                                    footer_label.set_label(&i18n::tf(
+                                        "preview.media.pdf_page_info",
+                                        &[
+                                            ("page", &page.to_string()),
+                                            ("total", &total.to_string()),
+                                            ("size", &format_image_footer_text(w, h, file_size, "PDF")),
+                                        ],
                                     ));
                                 }
                                 Err(err) => {
                                     emit_preview_event(
                                         &eh,
-                                        PreviewEvent::Toast(format!(
-                                            "Ошибка декодирования страницы PDF: {err}"
+                                        PreviewEvent::Toast(i18n::tf(
+                                            "preview.media.pdf_decode_err",
+                                            &[("err", &err.to_string())],
                                         )),
                                     );
                                 }
@@ -1350,22 +1378,25 @@ fn query_pdf_page_count(path: &Path) -> Result<usize, String> {
         .output()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
-                "Утилита pdfinfo не найдена. Установите poppler-utils или откройте PDF во внешнем приложении.".to_string()
+                i18n::t("preview.media.pdfinfo_missing").to_string()
             } else {
-                format!("Ошибка запуска pdfinfo: {e}")
+                i18n::tf(
+                    "preview.media.pdfinfo_spawn_err",
+                    &[("err", &e.to_string())],
+                )
             }
         })?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
-            "pdfinfo вернул ошибку чтения документа".to_string()
+            i18n::t("preview.media.pdfinfo_read_err").to_string()
         } else {
             stderr
         });
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     parse_pdfinfo_page_count(&stdout)
-        .ok_or_else(|| "Не удалось определить количество страниц PDF".to_string())
+        .ok_or_else(|| i18n::t("preview.media.pdf_page_count_err").to_string())
 }
 
 fn render_pdf_page_png(path: &Path, page: usize) -> Result<Vec<u8>, String> {
@@ -1377,21 +1408,30 @@ fn render_pdf_page_png(path: &Path, page: usize) -> Result<Vec<u8>, String> {
         .output()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
-                "Утилита pdftoppm не найдена. Установите poppler-utils или откройте PDF во внешнем приложении.".to_string()
+                i18n::t("preview.media.pdftoppm_missing").to_string()
             } else {
-                format!("Ошибка запуска pdftoppm: {e}")
+                i18n::tf(
+                    "preview.media.pdftoppm_spawn_err",
+                    &[("err", &e.to_string())],
+                )
             }
         })?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if stderr.is_empty() {
-            format!("pdftoppm не смог отрендерить страницу {page}")
+            i18n::tf(
+                "preview.media.pdftoppm_render_err",
+                &[("page", &page.to_string())],
+            )
         } else {
             stderr
         });
     }
     if out.stdout.is_empty() {
-        return Err(format!("pdftoppm вернул пустые данные для страницы {page}"));
+        return Err(i18n::tf(
+            "preview.media.pdftoppm_empty_err",
+            &[("page", &page.to_string())],
+        ));
     }
     Ok(out.stdout)
 }
@@ -1399,6 +1439,8 @@ fn render_pdf_page_png(path: &Path, page: usize) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    use crate::i18n;
 
     use super::{
         clamp_zoom, format_aspect_ratio, format_file_size, format_zoom_label,
@@ -1452,7 +1494,7 @@ mod tests {
         assert_eq!(clamp_zoom(f64::NAN), 1.0);
         assert!((step_zoom(1.0, true) - 1.25).abs() < 1e-6);
         assert!((step_zoom(1.0, false) - 0.8).abs() < 1e-6);
-        assert_eq!(format_zoom_label(true, 1.0), "Вписать");
+        assert_eq!(format_zoom_label(true, 1.0), i18n::t("preview.media.zoom_fit"));
         assert_eq!(format_zoom_label(false, 1.5), "150%");
     }
 

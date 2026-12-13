@@ -9,6 +9,7 @@ use gtk4 as gtk;
 use gtk::glib;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::{
     PreviewItem, PreviewObjectKind, SubagentItem, SubagentStatus, TodoItem, TodoStatus,
 };
@@ -290,8 +291,8 @@ pub(super) fn build_agent_panel() -> AgentPanelWidgets {
 
     let agent_empty = build_empty_placeholder(
         "agy-subagent-symbolic",
-        "Нет задач и субагентов",
-        "План шагов (Todo) и запущенные субагенты активной сессии появятся здесь.",
+        i18n::t("preview.agent.empty_title"),
+        i18n::t("preview.agent.empty_desc"),
     );
 
     let agent_todo_section = gtk::Box::builder()
@@ -308,7 +309,7 @@ pub(super) fn build_agent_panel() -> AgentPanelWidgets {
     todo_hdr_icon.set_pixel_size(14);
     todo_hdr_icon.add_css_class("dim-label");
     let agent_todo_hdr = gtk::Label::builder()
-        .label("План агента")
+        .label(i18n::t("preview.agent.plan_title"))
         .halign(gtk::Align::Start)
         .xalign(0.0)
         .css_classes(["caption", "heading", "dim-label"])
@@ -337,7 +338,7 @@ pub(super) fn build_agent_panel() -> AgentPanelWidgets {
     subagents_hdr_icon.set_pixel_size(14);
     subagents_hdr_icon.add_css_class("swarm-bee-tint");
     let agent_subagents_hdr = gtk::Label::builder()
-        .label("Субагенты")
+        .label(i18n::t("preview.agent.subagents_title"))
         .halign(gtk::Align::Start)
         .xalign(0.0)
         .css_classes(["caption", "heading", "dim-label"])
@@ -443,9 +444,9 @@ fn build_transcript_preview_item(
         id: format!("subagent-transcript:{}", sa.tool_call_id),
         title: sa.role.clone(),
         subtitle: Some(if sa.is_swarm {
-            "Swarm-воркер".into()
+            i18n::t("preview.agent.worker_role").into()
         } else {
-            "Субагент".into()
+            i18n::t("preview.agent.subagent_role").into()
         }),
         icon_name: "agy-subagent-symbolic",
         badge: model.clone().or_else(|| sa.type_name.clone()),
@@ -806,8 +807,13 @@ fn render_todos_section(ui: &AgentUiRefs, todos: &[TodoItem]) {
         .iter()
         .filter(|t| matches!(t.status, TodoStatus::Done))
         .count();
-    ui.todo_hdr
-        .set_label(&format!("План агента ({done_cnt}/{})", todos.len()));
+    ui.todo_hdr.set_label(&i18n::tf(
+        "preview.agent.plan_progress",
+        &[
+            ("done", &done_cnt.to_string()),
+            ("total", &todos.len().to_string()),
+        ],
+    ));
     for item in todos {
         let row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -908,14 +914,35 @@ fn render_subagents_section(ui: &AgentUiRefs, snap: SubagentsRenderSnapshot) {
 
     ui.subagents_hdr.set_label(&if any_swarm {
         if active_cnt > 0 {
-            format!("Swarm-доска ({active_cnt} активн. / {})", subagents.len())
+            i18n::tf(
+                "preview.agent.swarm_active_count",
+                &[
+                    ("active", &active_cnt.to_string()),
+                    ("total", &subagents.len().to_string()),
+                ],
+            )
         } else {
-            format!("Swarm-доска ({done_cnt}/{})", subagents.len())
+            i18n::tf(
+                "preview.agent.swarm_done_count",
+                &[
+                    ("done", &done_cnt.to_string()),
+                    ("total", &subagents.len().to_string()),
+                ],
+            )
         }
     } else if active_cnt > 0 {
-        format!("Субагенты ({active_cnt} активн. / {})", subagents.len())
+        i18n::tf(
+            "preview.agent.subagents_active_count",
+            &[
+                ("active", &active_cnt.to_string()),
+                ("total", &subagents.len().to_string()),
+            ],
+        )
     } else {
-        format!("Субагенты ({})", subagents.len())
+        i18n::tf(
+            "preview.agent.subagents_total_count",
+            &[("total", &subagents.len().to_string())],
+        )
     });
 
     // Update or rebuild the Swarm summary card
@@ -1031,7 +1058,7 @@ fn render_subagents_section(ui: &AgentUiRefs, snap: SubagentsRenderSnapshot) {
     if !remaining.is_empty() {
         if !rendered_indices.is_empty() {
             let sep_lbl = gtk::Label::builder()
-                .label("Прочие воркеры")
+                .label(i18n::t("preview.agent.other_workers"))
                 .halign(gtk::Align::Start)
                 .margin_top(6)
                 .margin_start(6)
@@ -1058,7 +1085,14 @@ fn render_subagents_section(ui: &AgentUiRefs, snap: SubagentsRenderSnapshot) {
 
 fn format_swarm_summary_badge(done_cnt: usize, active_cnt: usize, total: usize) -> String {
     if active_cnt > 0 {
-        format!("{done_cnt}/{total} · {active_cnt} в работе")
+        i18n::tf(
+            "preview.agent.group_active_summary",
+            &[
+                ("done", &done_cnt.to_string()),
+                ("total", &total.to_string()),
+                ("active", &active_cnt.to_string()),
+            ],
+        )
     } else {
         format!("{done_cnt}/{total}")
     }
@@ -1111,7 +1145,7 @@ fn build_swarm_summary_card(
                 .map(|g| g.title.trim().to_string())
                 .filter(|t| !t.is_empty())
         })
-        .unwrap_or_else(|| "Координация воркеров".to_string());
+        .unwrap_or_else(|| i18n::t("preview.agent.default_swarm_title").to_string());
 
     let hdr_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -1319,38 +1353,38 @@ fn populate_worker_live_actions(
     let write_text = if sa.is_swarm {
         format!("@{target} ")
     } else {
-        format!("Передай субагенту «{target}»: ")
+        i18n::tf("preview.agent.prompt_message_subagent", &[("target", target)])
     };
     let status_text = if sa.is_swarm {
-        format!("Проверь статус воркера @{target} и кратко доложи прогресс.")
+        i18n::tf("preview.agent.prompt_status_worker", &[("target", target)])
     } else {
-        format!("Проверь статус субагента «{target}» и его текущий прогресс.")
+        i18n::tf("preview.agent.prompt_status_subagent", &[("target", target)])
     };
     let stop_text = if sa.is_swarm {
-        format!("Останови воркера @{target} (swarm kill {target}).")
+        i18n::tf("preview.agent.prompt_stop_worker", &[("target", target)])
     } else {
-        format!("Останови субагента «{target}».")
+        i18n::tf("preview.agent.prompt_stop_subagent", &[("target", target)])
     };
 
     for (icon, label, tip, text, extra_css) in [
         (
             "agy-edit-symbolic",
-            "Написать",
-            "Вставить обращение к воркеру в поле ввода",
+            i18n::t("preview.agent.action_message"),
+            i18n::t("preview.agent.action_message_tip"),
             write_text,
             None,
         ),
         (
             "agy-radar-symbolic",
-            "Статус",
-            "Вставить запрос статуса воркера в поле ввода",
+            i18n::t("preview.agent.action_status"),
+            i18n::t("preview.agent.action_status_tip"),
             status_text,
             None,
         ),
         (
             "agy-player-stop-symbolic",
-            "Стоп",
-            "Вставить команду остановки воркера в поле ввода",
+            i18n::t("preview.agent.action_stop"),
+            i18n::t("preview.agent.action_stop_tip"),
             stop_text,
             Some("tool-status-fail"),
         ),
@@ -1432,8 +1466,10 @@ fn update_worker_row_in_place(
     let has_cid = resolved_cid.is_some();
     if *slot.chat_cid.borrow() != resolved_cid {
         if let Some(ref cid) = resolved_cid {
-            slot.chat_btn
-                .set_tooltip_text(Some(&format!("Открыть дочернюю сессию ACP ({cid})")));
+            slot.chat_btn.set_tooltip_text(Some(&i18n::tf(
+                "preview.agent.open_acp_session_tip",
+                &[("cid", cid)],
+            )));
         }
         *slot.chat_cid.borrow_mut() = resolved_cid;
     }
@@ -1595,7 +1631,7 @@ fn build_worker_row_slot(
     {
         let log_btn = build_compact_icon_btn(
             "agy-eye-symbolic",
-            "Открыть транскрипт воркера в «Просмотр»",
+            i18n::t("preview.agent.open_transcript_tip"),
             &[],
         );
         let dispatch_w = Weak::clone(&ui.dispatch_weak);
@@ -1614,7 +1650,7 @@ fn build_worker_row_slot(
     let chat_cid = Rc::new(RefCell::new(resolved_cid.clone()));
     let chat_tip = resolved_cid
         .as_deref()
-        .map(|cid| format!("Открыть дочернюю сессию ACP ({cid})"))
+        .map(|cid| i18n::tf("preview.agent.open_acp_session_tip", &[("cid", cid)]))
         .unwrap_or_default();
     let chat_btn = build_compact_icon_btn("agy-message-circle-symbolic", &chat_tip, &[]);
     chat_btn.set_visible(has_resolved_cid);
@@ -1678,7 +1714,7 @@ fn build_worker_row_slot(
     let row = gtk::ListBoxRow::builder()
         .child(&outer)
         .activatable(true)
-        .tooltip_text("Нажмите, чтобы открыть транскрипт в «Просмотр»")
+        .tooltip_text(i18n::t("preview.agent.row_open_transcript_tip"))
         .css_classes(["swarm-board-list-row"])
         .build();
     row.set_widget_name(&format!("sa:{idx}"));

@@ -7,6 +7,7 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::{
     DiffCommentSide, GitFileChange, GitPanelScope, GitRepoInfo, GitReviewComment,
     folder_display_name,
@@ -129,13 +130,13 @@ pub(super) fn build_changes_tab(
         .css_classes(["workspace-switcher"])
         .build();
     let scope_all_btn = gtk::ToggleButton::builder()
-        .label("Весь git status")
+        .label(i18n::t("preview.git.scope_all"))
         .active(true)
         .focus_on_click(false)
         .css_classes(["flat", "preview-icon-tab", "preview-mode-btn", "caption"])
         .build();
     let scope_session_btn = gtk::ToggleButton::builder()
-        .label("Правки сессии (0)")
+        .label(i18n::tf("preview.git.scope_session", &[("n", "0")]))
         .focus_on_click(false)
         .css_classes(["flat", "preview-icon-tab", "preview-mode-btn", "caption"])
         .build();
@@ -161,7 +162,7 @@ pub(super) fn build_changes_tab(
         .valign(gtk::Align::Center)
         .build();
     let review_count_lbl = gtk::Label::builder()
-        .label("Замечаний: 0")
+        .label(i18n::tf("preview.git.comments_count", &[("n", "0")]))
         .halign(gtk::Align::Start)
         .hexpand(true)
         .css_classes(["caption", "heading"])
@@ -189,7 +190,7 @@ pub(super) fn build_changes_tab(
         .build();
     review_pop_wrap.append(
         &gtk::Label::builder()
-            .label("Замечания ревью")
+            .label(i18n::t("preview.git.review_comments_heading"))
             .halign(gtk::Align::Start)
             .css_classes(["caption", "heading", "dim-label"])
             .build(),
@@ -204,12 +205,12 @@ pub(super) fn build_changes_tab(
     let review_inspect_btn = gtk::MenuButton::builder()
         .icon_name("agy-layout-rows-symbolic")
         .popover(&review_popover)
-        .tooltip_text("Просмотреть или удалить замечания")
+        .tooltip_text(i18n::t("preview.git.review_comments_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let review_clear_btn = gtk::Button::builder()
-        .label("Очистить")
+        .label(i18n::t("preview.git.clear_comments"))
         .focus_on_click(false)
         .css_classes(["flat", "caption"])
         .build();
@@ -218,7 +219,7 @@ pub(super) fn build_changes_tab(
     review_top.append(&review_clear_btn);
 
     let review_send_btn = gtk::Button::builder()
-        .label("Отправить 0 замечаний агенту")
+        .label(i18n::tn("preview.review.send", 0))
         .focus_on_click(false)
         .css_classes(["suggested-action", "caption"])
         .build();
@@ -241,7 +242,7 @@ pub(super) fn build_changes_tab(
         .visible(false)
         .build();
     let staged_hdr = gtk::Label::builder()
-        .label("Индекс (Staged)")
+        .label(i18n::t("preview.git.staged_heading"))
         .halign(gtk::Align::Start)
         .css_classes(["caption", "heading", "dim-label", "git-panel-section-hdr"])
         .build();
@@ -258,7 +259,7 @@ pub(super) fn build_changes_tab(
         .visible(false)
         .build();
     let unstaged_hdr = gtk::Label::builder()
-        .label("Изменения (Unstaged)")
+        .label(i18n::t("preview.git.unstaged_heading"))
         .halign(gtk::Align::Start)
         .css_classes(["caption", "heading", "dim-label", "git-panel-section-hdr"])
         .build();
@@ -282,8 +283,8 @@ pub(super) fn build_changes_tab(
 
     let (empty, empty_title, empty_desc) = build_empty_placeholder_parts(
         "agy-git-branch-symbolic",
-        "Нет изменений Git",
-        "В текущем рабочем дереве нет изменённых или неотслеживаемых файлов.",
+        i18n::t("preview.git.no_changes_title"),
+        i18n::t("preview.git.no_changes_desc"),
     );
 
     root.append(&empty);
@@ -307,7 +308,7 @@ pub(super) fn build_changes_tab(
     let commit_buffer = commit_tv.buffer();
 
     let commit_placeholder = gtk::Label::builder()
-        .label("Сообщение коммита…")
+        .label(i18n::t("preview.git.commit_placeholder"))
         .halign(gtk::Align::Start)
         .valign(gtk::Align::Start)
         .margin_top(6)
@@ -341,18 +342,23 @@ pub(super) fn build_changes_tab(
         .valign(gtk::Align::Center)
         .build();
     gen_inner.append(&gtk::Image::from_icon_name("agy-sparkles-symbolic"));
-    gen_inner.append(&gtk::Label::builder().label("Агентом").css_classes(["caption"]).build());
+    gen_inner.append(
+        &gtk::Label::builder()
+            .label(i18n::t("preview.git.by_agent"))
+            .css_classes(["caption"])
+            .build(),
+    );
     let gen_msg_btn = gtk::Button::builder()
         .child(&gen_inner)
-        .tooltip_text("Прикрепить git diff для генерации сообщения коммита агентом")
+        .tooltip_text(i18n::t("preview.git.by_agent_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "caption"])
         .build();
 
     let amend_check = gtk::CheckButton::builder()
-        .label("Amend")
-        .tooltip_text("Дополнить последний коммит (git commit --amend)")
+        .label(i18n::t("preview.git.amend"))
+        .tooltip_text(i18n::t("preview.git.amend_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["caption"])
@@ -361,8 +367,8 @@ pub(super) fn build_changes_tab(
     let spacer = gtk::Box::builder().hexpand(true).build();
 
     let commit_btn = gtk::Button::builder()
-        .label("Коммит")
-        .tooltip_text("Создать коммит (Ctrl+Enter)")
+        .label(i18n::t("preview.git.commit_btn"))
+        .tooltip_text(i18n::t("preview.git.commit_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["suggested-action", "caption"])
@@ -594,9 +600,9 @@ impl ChangesTabWidgets {
         let count = comments.len();
         self.review_banner.set_visible(count > 0);
         self.review_count_lbl
-            .set_label(&format!("Замечаний: {count}"));
+            .set_label(&i18n::tf("preview.git.comments_count", &[("n", &count.to_string())]));
         self.review_send_btn
-            .set_label(&format!("Отправить {count} замечаний агенту"));
+            .set_label(&i18n::tn("preview.review.send", count));
 
         while let Some(c) = self.review_list_box.first_child() {
             self.review_list_box.remove(&c);
@@ -640,7 +646,7 @@ impl ChangesTabWidgets {
 
             let del_btn = gtk::Button::builder()
                 .icon_name("agy-x-symbolic")
-                .tooltip_text("Удалить замечание")
+                .tooltip_text(i18n::t("preview.git.delete_comment_tip"))
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "capsule-mini-btn"])
                 .build();
@@ -674,11 +680,11 @@ impl ChangesTabWidgets {
 
         let repo_guard = self.repo_info.borrow();
         let Some(repo) = repo_guard.as_ref() else {
-            self.scope_session_btn.set_label("Правки сессии (0)");
-            self.empty_title.set_label("Папка вне Git");
-            self.empty_desc.set_label(
-                "Откройте проект с Git-репозиторием, чтобы видеть ветку и изменённые файлы.",
-            );
+            self.scope_session_btn
+                .set_label(&i18n::tf("preview.git.scope_session", &[("n", "0")]));
+            self.empty_title.set_label(i18n::t("preview.git.not_repo"));
+            self.empty_desc
+                .set_label(i18n::t("preview.git.changes_not_repo_desc"));
             self.empty.set_visible(true);
             self.scroll.set_visible(false);
             self.staged_section.set_visible(false);
@@ -693,8 +699,10 @@ impl ChangesTabWidgets {
             &sess_paths,
             Some(&repo.repo_root),
         );
-        self.scope_session_btn
-            .set_label(&format!("Правки сессии ({})", session_matches.len()));
+        self.scope_session_btn.set_label(&i18n::tf(
+            "preview.git.scope_session",
+            &[("n", &session_matches.len().to_string())],
+        ));
 
         let active_changes = match self.scope.get() {
             GitPanelScope::All => repo.changes.clone(),
@@ -703,15 +711,15 @@ impl ChangesTabWidgets {
 
         if active_changes.is_empty() {
             if self.scope.get() == GitPanelScope::Session && !repo.changes.is_empty() {
-                self.empty_title.set_label("Нет правок этой сессии");
-                self.empty_desc.set_label(
-                    "В текущей сессии пока нет файлов из текущего git status.",
-                );
+                self.empty_title
+                    .set_label(i18n::t("preview.git.no_session_edits_title"));
+                self.empty_desc
+                    .set_label(i18n::t("preview.git.no_session_edits_desc"));
             } else {
-                self.empty_title.set_label("Нет изменений Git");
-                self.empty_desc.set_label(
-                    "В текущем рабочем дереве нет изменённых или неотслеживаемых файлов.",
-                );
+                self.empty_title
+                    .set_label(i18n::t("preview.git.no_changes_title"));
+                self.empty_desc
+                    .set_label(i18n::t("preview.git.no_changes_desc"));
             }
             self.empty.set_visible(true);
             self.scroll.set_visible(false);
@@ -731,15 +739,19 @@ impl ChangesTabWidgets {
         }
 
         self.staged_section.set_visible(!staged.is_empty());
-        self.staged_hdr
-            .set_label(&format!("Индекс (Staged) · {}", staged.len()));
+        self.staged_hdr.set_label(&i18n::tf(
+            "preview.git.staged_count",
+            &[("n", &staged.len().to_string())],
+        ));
         for ch in &staged {
             self.staged_list.append(&self.build_change_row(ch));
         }
 
         self.unstaged_section.set_visible(!unstaged.is_empty());
-        self.unstaged_hdr
-            .set_label(&format!("Рабочее дерево · {}", unstaged.len()));
+        self.unstaged_hdr.set_label(&i18n::tf(
+            "preview.git.working_tree_count",
+            &[("n", &unstaged.len().to_string())],
+        ));
         for ch in &unstaged {
             self.unstaged_list.append(&self.build_change_row(ch));
         }
@@ -819,9 +831,9 @@ impl ChangesTabWidgets {
                 "agy-plus-symbolic"
             })
             .tooltip_text(if ch.staged {
-                "Убрать из индекса (git reset)"
+                i18n::t("preview.git.unstage_file_tip")
             } else {
-                "Добавить в индекс (git add)"
+                i18n::t("preview.git.stage_file_tip")
             })
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -844,9 +856,9 @@ impl ChangesTabWidgets {
         let revert_btn = gtk::Button::builder()
             .icon_name("agy-undo-symbolic")
             .tooltip_text(if ch.untracked {
-                "Удалить неотслеживаемый файл"
+                i18n::t("preview.git.delete_untracked_tip")
             } else {
-                "Отменить изменения (git checkout --)"
+                i18n::t("preview.git.revert_file_tip")
             })
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])

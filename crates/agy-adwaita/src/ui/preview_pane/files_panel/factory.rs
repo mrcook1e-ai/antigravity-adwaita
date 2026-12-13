@@ -6,6 +6,8 @@ use gtk4 as gtk;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
+use crate::i18n;
+
 use super::super::file_tree::{FileGitBadge, icon_name_for_path};
 use super::FilesPanel;
 use super::node::FileTreeNode;
@@ -76,7 +78,7 @@ impl FilesPanel {
 
                 let mention_btn = gtk::Button::builder()
                     .label("@")
-                    .tooltip_text("Добавить в контекст чата (@)")
+                    .tooltip_text(i18n::t("preview.files.add_mention_tip"))
                     .focus_on_click(false)
                     .css_classes(["flat", "circular", "file-tree-mention-btn"])
                     .build();

@@ -7,6 +7,7 @@ use gtk::gdk;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+use crate::i18n;
 use crate::state::{RightModuleId, RightPaneMode};
 
 use super::{PreviewEvent, PreviewEventHandler, PreviewPane, emit_preview_event};
@@ -109,7 +110,7 @@ pub(super) fn build_shell_chrome(event_handler: &PreviewEventHandler) -> ShellWi
     header.pack_start(&tabs_scroll);
 
     let (tab_term_btn, title_term, badge_term) =
-        make_icon_tab(RightModuleId::Terminal, "Терминал (Ctrl+`)");
+        make_icon_tab(RightModuleId::Terminal, i18n::t("preview.shell.terminal_tab"));
     tab_term_btn.add_css_class("workspace-terminal-toggle");
 
     let header_sep = gtk::Separator::builder()
@@ -122,7 +123,7 @@ pub(super) fn build_shell_chrome(event_handler: &PreviewEventHandler) -> ShellWi
 
     let mode_btn = gtk::Button::builder()
         .icon_name("agy-layout-rows-symbolic")
-        .tooltip_text("Многопанельный стек (сейчас: Рабочая область)")
+        .tooltip_text(i18n::t("preview.layout.mode_stack_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular"])
         .build();
@@ -141,14 +142,14 @@ pub(super) fn build_shell_chrome(event_handler: &PreviewEventHandler) -> ShellWi
     let modules_menu_btn = gtk::MenuButton::builder()
         .icon_name("agy-menu-symbolic")
         .popover(&modules_popover)
-        .tooltip_text("Настроить модули правой панели")
+        .tooltip_text(i18n::t("preview.shell.modules_menu_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular"])
         .build();
 
     let close_btn = gtk::Button::builder()
         .icon_name("agy-x-symbolic")
-        .tooltip_text("Скрыть правую панель (Ctrl+Shift+I)")
+        .tooltip_text(i18n::t("preview.shell.hide_panel_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular"])
         .build();
@@ -179,7 +180,7 @@ pub(super) fn build_shell_chrome(event_handler: &PreviewEventHandler) -> ShellWi
     let resize_handle = gtk::Box::builder()
         .width_request(5)
         .vexpand(true)
-        .tooltip_text("Потяните, чтобы изменить ширину панели")
+        .tooltip_text(i18n::t("preview.shell.resize_tip"))
         .css_classes(["pane-resize-handle"])
         .build();
     if let Some(cursor) = gdk::Cursor::from_name("ew-resize", None) {
@@ -268,7 +269,7 @@ pub(super) fn build_module_panel(
 
     let focus_btn = gtk::Button::builder()
         .icon_name("agy-maximize-symbolic")
-        .tooltip_text("Открыть в режиме рабочей области")
+        .tooltip_text(i18n::t("preview.shell.open_workspace_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
@@ -306,9 +307,9 @@ pub(super) fn build_module_panel(
             .build()
     };
 
-    let up_btn = make_action_row("agy-arrow-up-symbolic", "Переместить выше");
-    let down_btn = make_action_row("agy-arrow-down-symbolic", "Переместить ниже");
-    let hide_btn = make_action_row("agy-x-symbolic", "Скрыть модуль");
+    let up_btn = make_action_row("agy-arrow-up-symbolic", i18n::t("preview.shell.move_up"));
+    let down_btn = make_action_row("agy-arrow-down-symbolic", i18n::t("preview.shell.move_down"));
+    let hide_btn = make_action_row("agy-x-symbolic", i18n::t("preview.shell.hide_module"));
     menu_box.append(&up_btn);
     menu_box.append(&down_btn);
     menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -323,7 +324,7 @@ pub(super) fn build_module_panel(
     let menu_btn = gtk::MenuButton::builder()
         .icon_name("agy-dots-symbolic")
         .popover(&menu_popover)
-        .tooltip_text("Действия с модулем")
+        .tooltip_text(i18n::t("preview.shell.module_actions_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();

@@ -4,6 +4,7 @@ use std::rc::Rc;
 use gtk4 as gtk;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::{GitRepoInfo, GitStashAction, GitStashEntry, GitSyncAction};
 
 use super::super::{PreviewEvent, PreviewEventHandler, emit_preview_event};
@@ -42,7 +43,7 @@ pub(super) fn build_git_header(event_handler: &PreviewEventHandler) -> GitHeader
     git_icon.add_css_class("sidebar-nav-icon");
 
     let branch_label = gtk::Label::builder()
-        .label("Нет Git-репозитория")
+        .label(i18n::t("preview.git.no_repo_label"))
         .halign(gtk::Align::Start)
         .hexpand(true)
         .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -51,7 +52,7 @@ pub(super) fn build_git_header(event_handler: &PreviewEventHandler) -> GitHeader
 
     let fetch_btn = gtk::Button::builder()
         .icon_name("agy-cloud-download-symbolic")
-        .tooltip_text("Fetch (git fetch --prune)")
+        .tooltip_text(i18n::t("preview.git.fetch_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -59,7 +60,7 @@ pub(super) fn build_git_header(event_handler: &PreviewEventHandler) -> GitHeader
 
     let pull_btn = gtk::Button::builder()
         .icon_name("agy-arrow-down-symbolic")
-        .tooltip_text("Pull (git pull --ff-only)")
+        .tooltip_text(i18n::t("preview.git.pull_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -67,7 +68,7 @@ pub(super) fn build_git_header(event_handler: &PreviewEventHandler) -> GitHeader
 
     let push_btn = gtk::Button::builder()
         .icon_name("agy-arrow-up-symbolic")
-        .tooltip_text("Push (git push)")
+        .tooltip_text(i18n::t("preview.git.push_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -86,14 +87,14 @@ pub(super) fn build_git_header(event_handler: &PreviewEventHandler) -> GitHeader
 
     stash_pop_box.append(
         &gtk::Label::builder()
-            .label("Отложенные изменения (Stash)")
+            .label(i18n::t("preview.git.stash_heading"))
             .halign(gtk::Align::Start)
             .css_classes(["caption", "heading", "dim-label"])
             .build(),
     );
 
     let stash_msg_entry = gtk::Entry::builder()
-        .placeholder_text("Сообщение stash (необязательно)…")
+        .placeholder_text(i18n::t("preview.git.stash_msg_placeholder"))
         .build();
     stash_pop_box.append(&stash_msg_entry);
 
@@ -102,14 +103,14 @@ pub(super) fn build_git_header(event_handler: &PreviewEventHandler) -> GitHeader
         .spacing(6)
         .build();
     let stash_save_btn = gtk::Button::builder()
-        .label("Сохранить stash")
+        .label(i18n::t("preview.git.stash_save"))
         .hexpand(true)
         .focus_on_click(false)
         .css_classes(["suggested-action", "caption"])
         .build();
     let stash_pop_btn = gtk::Button::builder()
-        .label("Pop")
-        .tooltip_text("Применить и удалить последний stash (git stash pop)")
+        .label(i18n::t("preview.git.stash_pop"))
+        .tooltip_text(i18n::t("preview.git.stash_pop_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["caption"])
@@ -143,7 +144,7 @@ pub(super) fn build_git_header(event_handler: &PreviewEventHandler) -> GitHeader
     let stash_btn = gtk::MenuButton::builder()
         .icon_name("agy-save-symbolic")
         .popover(&stash_popover)
-        .tooltip_text("Stash: сохранить или применить отложенные изменения")
+        .tooltip_text(i18n::t("preview.git.stash_btn_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -151,7 +152,7 @@ pub(super) fn build_git_header(event_handler: &PreviewEventHandler) -> GitHeader
 
     let attach_btn = gtk::Button::builder()
         .icon_name("agy-paperclip-symbolic")
-        .tooltip_text("Прикрепить git diff к следующему сообщению")
+        .tooltip_text(i18n::t("preview.git.attach_diff_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -159,7 +160,7 @@ pub(super) fn build_git_header(event_handler: &PreviewEventHandler) -> GitHeader
 
     let refresh_btn = gtk::Button::builder()
         .icon_name("agy-refresh-symbolic")
-        .tooltip_text("Обновить git status")
+        .tooltip_text(i18n::t("preview.git.refresh_status_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
@@ -186,13 +187,13 @@ pub(super) fn build_git_header(event_handler: &PreviewEventHandler) -> GitHeader
         .build();
 
     let tab_changes_btn = gtk::ToggleButton::builder()
-        .label("Изменения")
+        .label(i18n::t("preview.git.tab_changes"))
         .active(true)
         .focus_on_click(false)
         .css_classes(["flat", "preview-icon-tab", "preview-mode-btn", "caption"])
         .build();
     let tab_history_btn = gtk::ToggleButton::builder()
-        .label("История")
+        .label(i18n::t("preview.git.tab_history"))
         .focus_on_click(false)
         .css_classes(["flat", "preview-icon-tab", "preview-mode-btn", "caption"])
         .build();
@@ -306,7 +307,7 @@ impl GitHeaderWidgets {
 
     pub(super) fn set_repo(&self, info: Option<&GitRepoInfo>) {
         let Some(repo) = info else {
-            self.branch_label.set_label("Папка вне Git");
+            self.branch_label.set_label(i18n::t("preview.git.not_repo"));
             self.branch_label.set_tooltip_text(None);
             self.fetch_btn.set_sensitive(false);
             self.pull_btn.set_sensitive(false);
@@ -319,7 +320,7 @@ impl GitHeaderWidgets {
 
         let mut hdr = repo.current_branch.clone();
         if repo.is_unborn {
-            hdr.push_str(" (без коммитов)");
+            hdr.push_str(i18n::t("preview.git.unborn_suffix"));
         }
         if repo.ahead > 0 {
             hdr.push_str(&format!(" ↑{}", repo.ahead));
@@ -350,7 +351,7 @@ impl GitHeaderWidgets {
         if stashes.is_empty() {
             self.stash_list.append(
                 &gtk::Label::builder()
-                    .label("Нет сохранённых stash")
+                    .label(i18n::t("preview.git.stash_empty"))
                     .halign(gtk::Align::Start)
                     .margin_start(4)
                     .css_classes(["caption", "dim-label"])
@@ -398,7 +399,7 @@ impl GitHeaderWidgets {
 
             let apply_btn = gtk::Button::builder()
                 .icon_name("agy-circle-check-symbolic")
-                .tooltip_text("Применить stash (apply)")
+                .tooltip_text(i18n::t("preview.git.stash_apply_tip"))
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "capsule-mini-btn"])
                 .build();
@@ -414,7 +415,7 @@ impl GitHeaderWidgets {
 
             let drop_btn = gtk::Button::builder()
                 .icon_name("agy-trash-symbolic")
-                .tooltip_text("Удалить stash (drop)")
+                .tooltip_text(i18n::t("preview.git.stash_drop_tip"))
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "capsule-mini-btn", "destructive-action"])
                 .build();

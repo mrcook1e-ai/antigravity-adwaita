@@ -7,6 +7,7 @@ use gtk::{gio, glib};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use crate::i18n;
 use crate::state::folder_display_name;
 
 use super::super::file_tree::{
@@ -26,26 +27,26 @@ impl FilesPanel {
         let rel_parent =
             relative_display_path(&parent_dir, &self.cwd.borrow(), &self.roots.borrow());
         let heading = if is_dir {
-            "Новая папка"
+            i18n::t("preview.files.new_folder_title")
         } else {
-            "Новый файл"
+            i18n::t("preview.files.new_file_title")
         };
-        let body = format!("Расположение: {rel_parent}");
+        let body = i18n::tf("preview.files.location_body", &[("path", &rel_parent)]);
         let dialog = adw::AlertDialog::builder()
             .heading(heading)
             .body(&body)
             .build();
-        dialog.add_response("cancel", "Отмена");
-        dialog.add_response("create", "Создать");
+        dialog.add_response("cancel", i18n::t("preview.common.cancel"));
+        dialog.add_response("create", i18n::t("preview.files.create_btn"));
         dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("create"));
         dialog.set_close_response("cancel");
 
         let entry = gtk::Entry::builder()
             .placeholder_text(if is_dir {
-                "например: components/modals"
+                i18n::t("preview.files.folder_placeholder")
             } else {
-                "например: utils.rs"
+                i18n::t("preview.files.file_placeholder")
             })
             .activates_default(true)
             .margin_top(6)
@@ -73,7 +74,10 @@ impl FilesPanel {
                 if let Some(par) = target.parent()
                     && let Err(e) = std::fs::create_dir_all(par)
                 {
-                    p.emit_toast(&format!("Ошибка создания папки: {e}"));
+                    p.emit_toast(&i18n::tf(
+                        "preview.files.err_create_dir",
+                        &[("err", &e.to_string())],
+                    ));
                     return;
                 }
                 std::fs::File::create_new(&target).map(|_| ())
@@ -96,11 +100,14 @@ impl FilesPanel {
                     if !is_dir {
                         p.emit_open_file(target);
                     } else {
-                        p.emit_toast("Папка создана");
+                        p.emit_toast(i18n::t("preview.files.folder_created"));
                     }
                 }
                 Err(err) => {
-                    p.emit_toast(&format!("Не удалось создать: {err}"));
+                    p.emit_toast(&i18n::tf(
+                        "preview.files.err_create",
+                        &[("err", &err.to_string())],
+                    ));
                 }
             }
         });
@@ -118,14 +125,17 @@ impl FilesPanel {
         let current_name = folder_display_name(&old_path);
         let dialog = adw::AlertDialog::builder()
             .heading(if is_dir {
-                "Переименовать папку"
+                i18n::t("preview.files.rename_folder_title")
             } else {
-                "Переименовать файл"
+                i18n::t("preview.files.rename_file_title")
             })
-            .body(&format!("Текущее имя: {current_name}"))
+            .body(&i18n::tf(
+                "preview.files.current_name_body",
+                &[("name", &current_name)],
+            ))
             .build();
-        dialog.add_response("cancel", "Отмена");
-        dialog.add_response("rename", "Переименовать");
+        dialog.add_response("cancel", i18n::t("preview.common.cancel"));
+        dialog.add_response("rename", i18n::t("preview.files.rename_btn"));
         dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("rename"));
         dialog.set_close_response("cancel");
@@ -170,10 +180,13 @@ impl FilesPanel {
                     }
                     p.rebuild_tree();
                     p.emit_fs_changed(true);
-                    p.emit_toast("Переименовано");
+                    p.emit_toast(i18n::t("preview.files.renamed_toast"));
                 }
                 Err(err) => {
-                    p.emit_toast(&format!("Ошибка переименования: {err}"));
+                    p.emit_toast(&i18n::tf(
+                        "preview.files.err_rename",
+                        &[("err", &err.to_string())],
+                    ));
                 }
             }
         });
@@ -200,22 +213,22 @@ impl FilesPanel {
         };
         let rel = relative_display_path(&target, &self.cwd.borrow(), &self.roots.borrow());
         let heading = if is_dir {
-            "Удалить папку?"
+            i18n::t("preview.files.delete_folder_title")
         } else {
-            "Удалить файл?"
+            i18n::t("preview.files.delete_file_title")
         };
         let body = if is_dir {
-            format!("Папка «{rel}» и всё её содержимое будут перемещены в корзину (или удалены).")
+            i18n::tf("preview.files.delete_folder_body", &[("name", &rel)])
         } else {
-            format!("Файл «{rel}» будет перемещён в корзину (или удалён).")
+            i18n::tf("preview.files.delete_file_body", &[("name", &rel)])
         };
 
         let dialog = adw::AlertDialog::builder()
             .heading(heading)
             .body(&body)
             .build();
-        dialog.add_response("cancel", "Отмена");
-        dialog.add_response("delete", "Удалить");
+        dialog.add_response("cancel", i18n::t("preview.common.cancel"));
+        dialog.add_response("delete", i18n::t("preview.files.delete_btn"));
         dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
@@ -227,14 +240,16 @@ impl FilesPanel {
             }
             let gfile = gio::File::for_path(&target);
             let res = match gfile.trash(gio::Cancellable::NONE) {
-                Ok(()) => Ok("Перемещено в корзину"),
+                Ok(()) => Ok(i18n::t("preview.files.moved_to_trash")),
                 Err(_) => {
                     let fs_res = if is_dir {
                         std::fs::remove_dir_all(&target)
                     } else {
                         std::fs::remove_file(&target)
                     };
-                    fs_res.map(|()| "Удалено с диска").map_err(|e| e.to_string())
+                    fs_res
+                        .map(|()| i18n::t("preview.files.deleted_from_disk"))
+                        .map_err(|e| e.to_string())
                 }
             };
             match res {
@@ -250,7 +265,7 @@ impl FilesPanel {
                     p.emit_toast(msg);
                 }
                 Err(err) => {
-                    p.emit_toast(&format!("Не удалось удалить: {err}"));
+                    p.emit_toast(&i18n::tf("preview.files.err_delete", &[("err", &err)]));
                 }
             }
         });

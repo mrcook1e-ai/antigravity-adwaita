@@ -14,6 +14,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+use crate::i18n;
 use crate::state::{TodoItem, TodoStatus, truncate_chars};
 use crate::transcript::{
     ParsedTranscript, TranscriptDelta, TranscriptEntry, TranscriptEntryKind,
@@ -165,7 +166,11 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
     status_row.append(&status_spinner);
 
     let status_pill = gtk::Label::builder()
-        .label(if is_active { "● Работает" } else { "✓ Лог" })
+        .label(if is_active {
+            i18n::t("preview.transcript.status_running")
+        } else {
+            i18n::t("preview.transcript.status_log")
+        })
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .max_width_chars(14)
         .css_classes(["caption", "subagent-type-pill"])
@@ -218,9 +223,9 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
     controls_row.append(&activity_lbl);
 
     let auto_toggle = gtk::ToggleButton::builder()
-        .label("Авто")
+        .label(i18n::t("preview.transcript.auto_label"))
         .active(is_active)
-        .tooltip_text("Автоматически обновлять локальный транскрипт каждые 1.5с")
+        .tooltip_text(i18n::t("preview.transcript.auto_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "caption", "web-console-toggle"])
         .build();
@@ -228,7 +233,7 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
 
     let refresh_btn = gtk::Button::builder()
         .icon_name("agy-refresh-symbolic")
-        .tooltip_text("Обновить транскрипт")
+        .tooltip_text(i18n::t("preview.transcript.refresh_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
@@ -236,7 +241,7 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
 
     let copy_md_btn = gtk::Button::builder()
         .icon_name("agy-copy-symbolic")
-        .tooltip_text("Копировать полный транскрипт как Markdown")
+        .tooltip_text(i18n::t("preview.transcript.copy_md_tip"))
         .focus_on_click(false)
         .visible(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -244,8 +249,8 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
     controls_row.append(&copy_md_btn);
 
     let open_acp_btn = gtk::Button::builder()
-        .label("Чат →")
-        .tooltip_text("Открыть дочернюю сессию субагента в чате")
+        .label(i18n::t("preview.transcript.chat_btn"))
+        .tooltip_text(i18n::t("preview.transcript.chat_btn_tip"))
         .focus_on_click(false)
         .visible(false)
         .css_classes(["flat", "caption", "subagent-open-btn"])
@@ -273,9 +278,9 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
             .css_classes(["step-card", "transcript-brief-card"])
             .build();
         let brief_title = if is_swarm {
-            format!("Задание · {role}")
+            i18n::tf("preview.transcript.brief_role", &[("role", role)])
         } else {
-            "Задание субагента".to_string()
+            i18n::t("preview.transcript.brief_default").to_string()
         };
         brief_card.append(
             &gtk::Label::builder()
@@ -309,7 +314,7 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
     body_content.append(&steps_box);
 
     let load_earlier_btn = gtk::Button::builder()
-        .label("Показать ранние записи")
+        .label(i18n::t("preview.transcript.load_earlier"))
         .halign(gtk::Align::Center)
         .focus_on_click(false)
         .visible(false)
@@ -437,7 +442,9 @@ pub(in crate::ui::preview_pane) fn build_subagent_transcript_view(
                 }
                 emit_preview_event(
                     &eh,
-                    PreviewEvent::Toast("Транскрипт скопирован (Markdown)".to_string()),
+                    PreviewEvent::Toast(
+                        i18n::t("preview.transcript.copied_md_toast").to_string(),
+                    ),
                 );
             }
         });
@@ -791,14 +798,18 @@ fn sync_transcript_ui(
             st.parsed
                 .as_ref()
                 .and_then(|p| {
-                    p.live_activity_summary(effective_active)
-                        .or_else(|| Some(format!("Записей: {}", p.entries.len())))
+                    p.live_activity_summary(effective_active).or_else(|| {
+                        Some(i18n::tf(
+                            "preview.transcript.entries_count",
+                            &[("n", &p.entries.len().to_string())],
+                        ))
+                    })
                 })
                 .unwrap_or_default()
         } else if effective_active {
-            "Ожидание локального лога…".to_string()
+            i18n::t("preview.transcript.waiting_log").to_string()
         } else {
-            "Локальный транскрипт не найден".to_string()
+            i18n::t("preview.transcript.log_not_found").to_string()
         };
 
         let should_update_feed = has_local && (changed || st.rendered_entries == 0);
@@ -881,7 +892,10 @@ fn sync_transcript_ui(
     if let Some(open_acp_btn) = &snap.open_acp_btn {
         open_acp_btn.set_visible(snap.cid_opt.is_some());
         if let Some(cid) = &snap.cid_opt {
-            open_acp_btn.set_tooltip_text(Some(&format!("Открыть дочернюю сессию ACP ({cid})")));
+            open_acp_btn.set_tooltip_text(Some(&i18n::tf(
+                "preview.agent.open_acp_session_tip",
+                &[("cid", cid)],
+            )));
         }
     }
     if let Some(copy_md_btn) = &snap.copy_md_btn {
@@ -914,10 +928,10 @@ fn sync_transcript_ui(
             status_pill.remove_css_class("tool-status-ok");
             status_pill.remove_css_class("todo-status-active");
             if snap.effective_active {
-                status_pill.set_label("● Работает");
+                status_pill.set_label(i18n::t("preview.transcript.status_running"));
                 status_pill.add_css_class("todo-status-active");
             } else {
-                status_pill.set_label("✓ Лог");
+                status_pill.set_label(i18n::t("preview.transcript.status_log"));
                 status_pill.add_css_class("tool-status-ok");
             }
         }
@@ -1015,7 +1029,7 @@ fn sync_transcript_ui(
         if let Some(status_pill) = &snap.status_pill {
             status_pill.remove_css_class("tool-status-ok");
             status_pill.remove_css_class("todo-status-active");
-            status_pill.set_label("Сводка ACP");
+            status_pill.set_label(i18n::t("preview.transcript.acp_summary_pill"));
         }
         if let Some(activity_lbl) = &snap.activity_lbl {
             activity_lbl.set_label(&snap.summary);
@@ -1048,9 +1062,12 @@ fn update_earlier_button_widget(btn: Option<&gtk::Button>, visible_start_idx: us
     };
     if visible_start_idx > 0 {
         let batch = visible_start_idx.min(MAX_INITIAL_TRANSCRIPT_ENTRIES);
-        load_earlier_btn.set_label(&format!(
-            "Показать ранние записи (+{batch}, скрыто: {})",
-            visible_start_idx
+        load_earlier_btn.set_label(&i18n::tf(
+            "preview.transcript.load_earlier_count",
+            &[
+                ("batch", &batch.to_string()),
+                ("hidden", &visible_start_idx.to_string()),
+            ],
         ));
         load_earlier_btn.set_visible(true);
     } else {
@@ -1140,7 +1157,13 @@ fn render_steps_checklist(steps_box: &gtk::Box, steps: &[TodoItem]) {
         .count();
     steps_box.append(
         &gtk::Label::builder()
-            .label(format!("План шагов ({done}/{})", steps.len()))
+            .label(i18n::tf(
+                "preview.transcript.steps_plan",
+                &[
+                    ("done", &done.to_string()),
+                    ("total", &steps.len().to_string()),
+                ],
+            ))
             .halign(gtk::Align::Start)
             .xalign(0.0)
             .css_classes(["caption", "heading", "dim-label"])
@@ -1222,7 +1245,7 @@ fn build_entry_widget(
                 .build();
             card.append(
                 &gtk::Label::builder()
-                    .label("Запрос")
+                    .label(i18n::t("preview.transcript.prompt_label"))
                     .halign(gtk::Align::Start)
                     .css_classes(["caption", "heading", "dim-label"])
                     .build(),
@@ -1256,7 +1279,10 @@ fn build_entry_widget(
             inner_hdr.append(&bulb);
             inner_hdr.append(
                 &gtk::Label::builder()
-                    .label(format!("Размышления · шаг {}", entry.step_index))
+                    .label(i18n::tf(
+                        "preview.transcript.reasoning_step",
+                        &[("n", &entry.step_index.to_string())],
+                    ))
                     .halign(gtk::Align::Start)
                     .css_classes(["caption", "dim-label"])
                     .build(),
@@ -1352,7 +1378,7 @@ fn build_entry_widget(
                 chev.add_css_class("dim-label");
                 let toggle = gtk::Button::builder()
                     .child(&chev)
-                    .tooltip_text("Показать параметры вызова")
+                    .tooltip_text(i18n::t("preview.transcript.show_tool_args_tip"))
                     .focus_on_click(false)
                     .css_classes(["flat", "circular", "capsule-mini-btn"])
                     .build();
@@ -1450,7 +1476,7 @@ fn build_entry_widget(
                 chev.add_css_class("dim-label");
                 let toggle = gtk::Button::builder()
                     .child(&chev)
-                    .tooltip_text("Показать полный вывод шага")
+                    .tooltip_text(i18n::t("preview.transcript.show_full_output_tip"))
                     .focus_on_click(false)
                     .css_classes(["flat", "circular", "capsule-mini-btn"])
                     .build();
@@ -1523,7 +1549,13 @@ fn build_entry_widget(
             row.append(&gtk::Image::from_icon_name("agy-layout-rows-symbolic"));
             row.append(
                 &gtk::Label::builder()
-                    .label(format!("Обновлён план: {done}/{} выполнено", steps.len()))
+                    .label(i18n::tf(
+                        "preview.transcript.plan_updated",
+                        &[
+                            ("done", &done.to_string()),
+                            ("total", &steps.len().to_string()),
+                        ],
+                    ))
                     .css_classes(["caption", "dim-label"])
                     .build(),
             );
@@ -1551,7 +1583,7 @@ fn render_acp_fallback_widgets(
             .build();
         out_card.append(
             &gtk::Label::builder()
-                .label("Последний вывод ACP")
+                .label(i18n::t("preview.transcript.last_acp_output"))
                 .halign(gtk::Align::Start)
                 .css_classes(["caption", "heading", "dim-label"])
                 .build(),
@@ -1586,7 +1618,7 @@ fn render_acp_fallback_widgets(
     hdr.append(&ic);
     hdr.append(
         &gtk::Label::builder()
-            .label("Локальный транскрипт Agy не найден")
+            .label(i18n::t("preview.transcript.missing_agy_title"))
             .halign(gtk::Align::Start)
             .css_classes(["heading", "caption"])
             .build(),
@@ -1594,10 +1626,8 @@ fn render_acp_fallback_widgets(
     note_card.append(&hdr);
 
     let desc = match resolved_cid {
-        Some(cid) => format!(
-            "Файл ~/.gemini/antigravity-cli/brain/{cid}/.system_generated/logs/transcript.jsonl ещё не создан или используется другой ACP-бэкенд / mock-режим."
-        ),
-        None => "ID дочерней сессии ещё не передан ACP-сервером, либо используется mock-режим / сторонний ACP-бэкенд без локального журнала brain.".to_string(),
+        Some(cid) => i18n::tf("preview.transcript.missing_agy_with_cid", &[("cid", cid)]),
+        None => i18n::t("preview.transcript.missing_agy_no_cid").to_string(),
     };
     note_card.append(
         &gtk::Label::builder()
@@ -1612,7 +1642,7 @@ fn render_acp_fallback_widgets(
 
     if let Some(cid) = resolved_cid.map(str::to_string) {
         let btn = gtk::Button::builder()
-            .label("Открыть чат (ACP)")
+            .label(i18n::t("preview.transcript.open_chat_acp"))
             .halign(gtk::Align::Start)
             .focus_on_click(false)
             .css_classes(["suggested-action", "caption"])

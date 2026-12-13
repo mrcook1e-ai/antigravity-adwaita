@@ -7,6 +7,7 @@ use gtk4 as gtk;
 use gtk::gio;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::{PreviewItem, PreviewObjectKind, folder_display_name};
 
 use super::super::{PreviewEvent, PreviewEventHandler, emit_preview_event};
@@ -92,7 +93,7 @@ pub(in crate::ui::preview_pane) fn append_version_selector(
         .build();
 
     let hdr = gtk::Label::builder()
-        .label("Версии объекта")
+        .label(i18n::t("preview.versions.heading"))
         .halign(gtk::Align::Start)
         .margin_start(6)
         .margin_top(2)
@@ -165,7 +166,7 @@ pub(in crate::ui::preview_pane) fn append_version_selector(
     let menu_btn = gtk::MenuButton::builder()
         .child(&btn_inner)
         .popover(&popover)
-        .tooltip_text("История версий в этой сессии")
+        .tooltip_text(i18n::t("preview.versions.history_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "version-selector-btn"])
         .build();
@@ -286,10 +287,12 @@ pub(in crate::ui::preview_pane) fn build_save_payload(
             }
             let mut md = format!("# {role}\n\n");
             if let Some(p) = prompt_preview {
-                md.push_str(&format!("## Задание\n\n{p}\n\n"));
+                let h = i18n::t("preview.versions.md_prompt_heading");
+                md.push_str(&format!("## {h}\n\n{p}\n\n"));
             }
             if let Some(o) = output_preview {
-                md.push_str(&format!("## Вывод\n\n{o}\n"));
+                let h = i18n::t("preview.versions.md_output_heading");
+                md.push_str(&format!("## {h}\n\n{o}\n"));
             }
             Some(SaveAsPayload::Text(md))
         }
@@ -335,7 +338,7 @@ pub(in crate::ui::preview_pane) fn append_save_as_button(
 ) {
     let save_as_btn = gtk::Button::builder()
         .icon_name("agy-download-symbolic")
-        .tooltip_text("Сохранить как…")
+        .tooltip_text(i18n::t("preview.versions.save_as"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
@@ -346,12 +349,15 @@ pub(in crate::ui::preview_pane) fn append_save_as_button(
     save_as_btn.connect_clicked(move |_| {
         let live_text = get_live_text.as_ref().map(|f| f());
         let Some(payload) = build_save_payload(&item_clone, live_text) else {
-            emit_preview_event(&eh, PreviewEvent::Toast("Нет содержимого для сохранения".to_string()));
+            emit_preview_event(
+                &eh,
+                PreviewEvent::Toast(i18n::t("preview.versions.no_content_toast").to_string()),
+            );
             return;
         };
 
         let dialog = gtk::FileDialog::builder()
-            .title("Сохранить как…")
+            .title(i18n::t("preview.versions.save_as"))
             .modal(true)
             .initial_name(suggest_save_filename(&item_clone))
             .build();
@@ -374,7 +380,9 @@ pub(in crate::ui::preview_pane) fn append_save_as_button(
                     let Some(dest_path) = dest_file.path() else {
                         emit_preview_event(
                             &eh_cb,
-                            PreviewEvent::Toast("Не удалось определить путь назначения".to_string()),
+                            PreviewEvent::Toast(
+                                i18n::t("preview.versions.no_dest_toast").to_string(),
+                            ),
                         );
                         return;
                     };
@@ -383,13 +391,19 @@ pub(in crate::ui::preview_pane) fn append_save_as_button(
                             let name = folder_display_name(&dest_path);
                             emit_preview_event(
                                 &eh_cb,
-                                PreviewEvent::Toast(format!("Сохранено как: {name}")),
+                                PreviewEvent::Toast(i18n::tf(
+                                    "preview.versions.saved_as_toast",
+                                    &[("name", &name)],
+                                )),
                             );
                         }
                         Err(err) => {
                             emit_preview_event(
                                 &eh_cb,
-                                PreviewEvent::Toast(format!("Ошибка сохранения: {err}")),
+                                PreviewEvent::Toast(i18n::tf(
+                                    "preview.editor.save_error_toast",
+                                    &[("err", &err.to_string())],
+                                )),
                             );
                         }
                     }
@@ -398,7 +412,10 @@ pub(in crate::ui::preview_pane) fn append_save_as_button(
                     if !err.matches(gtk::DialogError::Dismissed) {
                         emit_preview_event(
                             &eh_cb,
-                            PreviewEvent::Toast(format!("Ошибка диалога сохранения: {err}")),
+                            PreviewEvent::Toast(i18n::tf(
+                                "preview.versions.dialog_error_toast",
+                                &[("err", &err.to_string())],
+                            )),
                         );
                     }
                 }

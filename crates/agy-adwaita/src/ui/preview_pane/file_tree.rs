@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use crate::fuzzy::rank_matches;
+use crate::i18n;
 use crate::state::{GitFileChange, GitRepoInfo, folder_display_name, normalize_dir_path};
 
 const MAX_ENTRIES_PER_DIR: usize = 2000;
@@ -72,11 +73,11 @@ impl FileGitBadge {
 
     pub fn tooltip(self) -> &'static str {
         match self {
-            Self::Untracked => "Неотслеживаемый файл (Git U)",
-            Self::Added => "Добавлен в индекс (Git A)",
-            Self::Modified => "Изменён (Git M)",
-            Self::Deleted => "Удалён (Git D)",
-            Self::Conflict => "Конфликт слияния (Git !)",
+            Self::Untracked => i18n::t("preview.tree.git_untracked"),
+            Self::Added => i18n::t("preview.tree.git_added"),
+            Self::Modified => i18n::t("preview.tree.git_modified"),
+            Self::Deleted => i18n::t("preview.tree.git_deleted"),
+            Self::Conflict => i18n::t("preview.tree.git_conflict"),
         }
     }
 }
@@ -439,21 +440,21 @@ fn collect_shallow_files<F>(
 pub fn validate_and_resolve_new_entry(parent_dir: &Path, raw_name: &str) -> Result<PathBuf, String> {
     let raw = raw_name.trim();
     if raw.is_empty() {
-        return Err("Введите имя файла или папки".into());
+        return Err(i18n::t("preview.tree.err_enter_name").into());
     }
     if raw.starts_with('/') {
-        return Err("Используйте относительное имя без ведущего «/»".into());
+        return Err(i18n::t("preview.tree.err_no_leading_slash").into());
     }
     let trimmed = raw.trim_end_matches('/');
     if trimmed.is_empty() {
-        return Err("Введите имя файла или папки".into());
+        return Err(i18n::t("preview.tree.err_enter_name").into());
     }
     if trimmed.contains('\0') || trimmed.contains('\\') {
-        return Err("Имя содержит недопустимые символы".into());
+        return Err(i18n::t("preview.tree.err_invalid_chars").into());
     }
     let rel = Path::new(trimmed);
     if rel.is_absolute() {
-        return Err("Используйте относительное имя без ведущего «/»".into());
+        return Err(i18n::t("preview.tree.err_no_leading_slash").into());
     }
     let mut has_component = false;
     for comp in rel.components() {
@@ -461,20 +462,20 @@ pub fn validate_and_resolve_new_entry(parent_dir: &Path, raw_name: &str) -> Resu
             Component::Normal(seg) => {
                 let s = seg.to_string_lossy();
                 if s.is_empty() || s == "." || s == ".." {
-                    return Err("Недопустимый сегмент пути".into());
+                    return Err(i18n::t("preview.tree.err_invalid_segment").into());
                 }
                 has_component = true;
             }
-            _ => return Err("Путь не должен содержать «..» или «.»".into()),
+            _ => return Err(i18n::t("preview.tree.err_dot_segments").into()),
         }
     }
     if !has_component {
-        return Err("Введите корректное имя".into());
+        return Err(i18n::t("preview.tree.err_valid_name").into());
     }
 
     let target = parent_dir.join(rel);
     if target.exists() {
-        return Err(format!("«{trimmed}» уже существует"));
+        return Err(i18n::tf("preview.tree.err_already_exists", &[("name", trimmed)]));
     }
     Ok(target)
 }
@@ -483,23 +484,23 @@ pub fn validate_and_resolve_new_entry(parent_dir: &Path, raw_name: &str) -> Resu
 pub fn validate_and_resolve_rename(old_path: &Path, raw_new_name: &str) -> Result<PathBuf, String> {
     let trimmed = raw_new_name.trim();
     if trimmed.is_empty() {
-        return Err("Имя не может быть пустым".into());
+        return Err(i18n::t("preview.tree.err_empty_name").into());
     }
     if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\0') {
-        return Err("Имя не должно содержать разделители пути".into());
+        return Err(i18n::t("preview.tree.err_no_separators").into());
     }
     if trimmed == "." || trimmed == ".." {
-        return Err("Недопустимое имя".into());
+        return Err(i18n::t("preview.tree.err_invalid_name").into());
     }
     let Some(parent) = old_path.parent() else {
-        return Err("Невозможно переименовать корневой путь".into());
+        return Err(i18n::t("preview.tree.err_rename_root").into());
     };
     let target = parent.join(trimmed);
     if target == old_path {
-        return Err("Имя не изменилось".into());
+        return Err(i18n::t("preview.tree.err_unchanged").into());
     }
     if target.exists() {
-        return Err(format!("«{trimmed}» уже существует"));
+        return Err(i18n::tf("preview.tree.err_already_exists", &[("name", trimmed)]));
     }
     Ok(target)
 }

@@ -21,6 +21,7 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 use libadwaita as adw;
 
+use crate::i18n;
 use crate::state::{
     GitCommitEntry, GitHunkAction, GitRepoInfo, GitReviewComment, GitStashAction, GitStashEntry,
     GitSyncAction, PreviewItem, PreviewObjectKind, RightModuleId, RightPaneLayout, SubagentItem,
@@ -380,7 +381,7 @@ impl PreviewPane {
             .split('/')
             .next()
             .filter(|s| !s.is_empty())
-            .unwrap_or("Web Preview")
+            .unwrap_or_else(|| i18n::t("preview.web.default_title"))
             .to_string();
         let item = PreviewItem {
             id: format!("web:{normalized}"),

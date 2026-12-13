@@ -15,6 +15,7 @@ use libadwaita as adw;
 #[cfg(feature = "preview-webkit")]
 use webkit6::prelude::*;
 
+use crate::i18n;
 #[cfg(not(feature = "preview-webkit"))]
 use crate::state::compact_path;
 use crate::state::PreviewItem;
@@ -306,7 +307,7 @@ pub(in crate::ui::preview_pane) fn format_console_entries_for_chat(
     let (selected, header): (Vec<&ConsoleLogEntry>, Option<&str>) = if problems.is_empty() {
         (
             entries.iter().collect(),
-            Some("Ошибок не найдено; прикреплены сообщения консоли:"),
+            Some(i18n::t("preview.web.no_errors_prefix")),
         )
     } else {
         (problems, None)
@@ -327,8 +328,13 @@ fn format_single_console_line(entry: &ConsoleLogEntry) -> String {
         (Some(src), Some(l), Some(c)) => format!(" ({src}:{l}:{c})"),
         (Some(src), Some(l), None) => format!(" ({src}:{l})"),
         (Some(src), None, _) => format!(" ({src})"),
-        (None, Some(l), Some(c)) => format!(" (line {l}:{c})"),
-        (None, Some(l), None) => format!(" (line {l})"),
+        (None, Some(l), Some(c)) => i18n::tf(
+            "preview.web.console_line_col",
+            &[("line", &l.to_string()), ("col", &c.to_string())],
+        ),
+        (None, Some(l), None) => {
+            i18n::tf("preview.web.console_line", &[("line", &l.to_string())])
+        }
         (None, None, _) => String::new(),
     };
     format!("[{}] {}{loc}", entry.level.tag(), entry.message)
@@ -650,16 +656,16 @@ pub(in crate::ui::preview_pane) fn build_html_file_preview(
         .css_classes(["linked", "preview-mode-switch"])
         .build();
     let view_toggle = gtk::ToggleButton::builder()
-        .label("Просмотр")
+        .label(i18n::t("preview.common.preview"))
         .active(true)
         .focus_on_click(false)
-        .tooltip_text("Изолированный WebKit-предпросмотр HTML")
+        .tooltip_text(i18n::t("preview.web.html_preview_tip"))
         .css_classes(["caption", "preview-mode-btn"])
         .build();
     let code_toggle = gtk::ToggleButton::builder()
-        .label("Код")
+        .label(i18n::t("preview.common.code"))
         .focus_on_click(false)
-        .tooltip_text("Исходный код и редактирование HTML")
+        .tooltip_text(i18n::t("preview.web.html_code_tip"))
         .css_classes(["caption", "preview-mode-btn"])
         .build();
     code_toggle.set_group(Some(&view_toggle));
@@ -723,7 +729,7 @@ pub(in crate::ui::preview_pane) fn build_html_file_preview(
             .build();
         preview_meta.append(
             &gtk::Label::builder()
-                .label("Предпросмотр HTML")
+                .label(i18n::t("preview.web.html_preview_title"))
                 .halign(gtk::Align::Start)
                 .hexpand(true)
                 .css_classes(["caption", "dim-label"])
@@ -984,7 +990,13 @@ fn build_webkit_preview_ui(
             let err_count = count_console_errors(&entries);
             badge.set_label(&err_count.to_string());
             badge.set_visible(err_count > 0);
-            count_lbl.set_label(&format!("{} ({} ош.)", entries.len(), err_count));
+            count_lbl.set_label(&i18n::tf(
+                "preview.web.console_stats",
+                &[
+                    ("total", &entries.len().to_string()),
+                    ("errors", &err_count.to_string()),
+                ],
+            ));
             rebuild_console_list(&list, &empty, &entries, *errors_only_ref.borrow());
         }
     });
@@ -1075,19 +1087,19 @@ fn append_viewport_and_browser_controls(
         .icon_name("agy-device-desktop-symbolic")
         .active(true)
         .focus_on_click(false)
-        .tooltip_text("Desktop (полная ширина)")
+        .tooltip_text(i18n::t("preview.web.viewport_desktop_tip"))
         .css_classes(["caption", "preview-mode-btn"])
         .build();
     let vp_tablet = gtk::ToggleButton::builder()
         .icon_name("agy-device-tablet-symbolic")
         .focus_on_click(false)
-        .tooltip_text("Tablet (768 px)")
+        .tooltip_text(i18n::t("preview.web.viewport_tablet_tip"))
         .css_classes(["caption", "preview-mode-btn"])
         .build();
     let vp_mobile = gtk::ToggleButton::builder()
         .icon_name("agy-device-mobile-symbolic")
         .focus_on_click(false)
-        .tooltip_text("Mobile (390 px)")
+        .tooltip_text(i18n::t("preview.web.viewport_mobile_tip"))
         .css_classes(["caption", "preview-mode-btn"])
         .build();
     vp_tablet.set_group(Some(&vp_desktop));
@@ -1099,7 +1111,7 @@ fn append_viewport_and_browser_controls(
 
     let open_browser_btn = gtk::Button::builder()
         .icon_name("agy-world-symbolic")
-        .tooltip_text("Открыть во внешнем браузере")
+        .tooltip_text(i18n::t("preview.web.open_external_browser_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
@@ -1119,34 +1131,34 @@ fn build_web_nav_bar(initial_uri: &str, is_live_buffer: bool) -> BuiltNavBar {
 
     let back_btn = gtk::Button::builder()
         .icon_name("agy-arrow-left-symbolic")
-        .tooltip_text("Назад")
+        .tooltip_text(i18n::t("preview.web.back_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let forward_btn = gtk::Button::builder()
         .icon_name("agy-arrow-right-symbolic")
-        .tooltip_text("Вперёд")
+        .tooltip_text(i18n::t("preview.web.forward_tip"))
         .focus_on_click(false)
         .sensitive(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let reload_btn = gtk::Button::builder()
         .icon_name("agy-refresh-symbolic")
-        .tooltip_text("Обновить страницу")
+        .tooltip_text(i18n::t("preview.web.reload_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let url_entry = gtk::Entry::builder()
         .text(initial_uri)
-        .placeholder_text("http://localhost:3000 или https://…")
+        .placeholder_text(i18n::t("preview.web.url_placeholder"))
         .hexpand(true)
         .editable(!is_live_buffer)
         .css_classes(["web-preview-url-entry"])
         .build();
     let devtools_btn = gtk::Button::builder()
         .icon_name("agy-adjustments-symbolic")
-        .tooltip_text("Открыть WebKit DevTools (Inspector)")
+        .tooltip_text(i18n::t("preview.web.devtools_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
@@ -1166,7 +1178,7 @@ fn build_web_nav_bar(initial_uri: &str, is_live_buffer: bool) -> BuiltNavBar {
 
     let console_toggle_btn = gtk::ToggleButton::builder()
         .child(&console_inner)
-        .tooltip_text("Показать консоль браузера")
+        .tooltip_text(i18n::t("preview.web.console_toggle_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "web-console-toggle"])
         .build();
@@ -1221,16 +1233,16 @@ fn build_feedback_bar() -> (gtk::Box, gtk::Button, gtk::Button, gtk::Label) {
 
     let screenshot_btn = make_btn(
         "agy-camera-symbolic",
-        "Скриншот → в чат",
-        "Сделать PNG-снимок видимой области и прикрепить в чат агенту",
+        i18n::t("preview.diagram.screenshot_to_chat"),
+        i18n::t("preview.web.screenshot_to_chat_tip"),
     );
     let errors_btn = make_btn(
         "agy-alert-triangle-symbolic",
-        "Ошибки консоли → в чат",
-        "Собрать ошибки и логи консоли в чат агенту",
+        i18n::t("preview.web.console_to_chat"),
+        i18n::t("preview.web.console_to_chat_tip"),
     );
     let status_lbl = gtk::Label::builder()
-        .label("Desktop")
+        .label(i18n::t("preview.web.viewport_desktop"))
         .halign(gtk::Align::End)
         .hexpand(true)
         .css_classes(["caption", "dim-label", "monospace"])
@@ -1258,31 +1270,39 @@ fn build_console_drawer() -> ConsoleDrawerWidgets {
         .css_classes(["workspace-sub-bar", "web-console-header"])
         .build();
     let count_label = gtk::Label::builder()
-        .label("0 (0 ош.)")
+        .label(i18n::tf(
+            "preview.web.console_stats",
+            &[("total", "0"), ("errors", "0")],
+        ))
         .halign(gtk::Align::Start)
         .hexpand(true)
         .css_classes(["caption", "dim-label", "monospace"])
         .build();
     let errors_only_toggle = gtk::ToggleButton::builder()
-        .label("Только ошибки")
-        .tooltip_text("Показывать только warn и error")
+        .label(i18n::t("preview.web.errors_only"))
+        .tooltip_text(i18n::t("preview.web.errors_only_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "caption", "web-console-filter-btn"])
         .build();
     let clear_btn = gtk::Button::builder()
         .icon_name("agy-clear-all-symbolic")
-        .tooltip_text("Очистить консоль")
+        .tooltip_text(i18n::t("preview.web.clear_console_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
     let close_btn = gtk::Button::builder()
         .icon_name("agy-x-symbolic")
-        .tooltip_text("Свернуть консоль")
+        .tooltip_text(i18n::t("preview.web.hide_console_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
 
-    hdr.append(&gtk::Label::builder().label("Консоль").css_classes(["caption", "heading"]).build());
+    hdr.append(
+        &gtk::Label::builder()
+            .label(i18n::t("preview.web.console_heading"))
+            .css_classes(["caption", "heading"])
+            .build(),
+    );
     hdr.append(&count_label);
     hdr.append(&errors_only_toggle);
     hdr.append(&clear_btn);
@@ -1293,7 +1313,7 @@ fn build_console_drawer() -> ConsoleDrawerWidgets {
         .css_classes(["web-console-list"])
         .build();
     let empty_label = gtk::Label::builder()
-        .label("Сообщений консоли пока нет")
+        .label(i18n::t("preview.web.console_empty"))
         .margin_top(16)
         .margin_bottom(16)
         .css_classes(["dim-label", "caption"])
@@ -1479,7 +1499,7 @@ fn wire_webkit_console_and_policy(
         } else {
             push_warn(ConsoleLogEntry {
                 level: ConsoleLevel::Warn,
-                message: format!("Заблокирована навигация за пределы песочницы: {uri}"),
+                message: i18n::tf("preview.web.sandbox_blocked", &[("uri", uri)]),
                 source: None,
                 line: None,
                 col: None,
@@ -1560,7 +1580,10 @@ fn wire_webkit_navigation_state(
         web_view.connect_load_failed(move |_wv, _ev, failing_uri, err| {
             push(ConsoleLogEntry {
                 level: ConsoleLevel::Error,
-                message: format!("Ошибка загрузки {failing_uri}: {}", err.message()),
+                message: i18n::tf(
+                    "preview.web.load_error",
+                    &[("uri", failing_uri), ("err", &err.message())],
+                ),
                 source: Some(failing_uri.to_string()),
                 line: None,
                 col: None,
@@ -1620,7 +1643,7 @@ fn wire_nav_and_feedback_actions(
             let Some(normalized) = normalize_preview_url(raw.as_str()) else {
                 emit_preview_event(
                     &eh_nav,
-                    PreviewEvent::Toast("Некорректный или запрещённый URL".to_string()),
+                    PreviewEvent::Toast(i18n::t("preview.web.invalid_url_toast").to_string()),
                 );
                 return;
             };
@@ -1629,7 +1652,7 @@ fn wire_nav_and_feedback_actions(
             {
                 emit_preview_event(
                     &eh_nav,
-                    PreviewEvent::Toast("Доступ к файлу вне рабочей области запрещён".to_string()),
+                    PreviewEvent::Toast(i18n::t("preview.web.outside_workspace_toast").to_string()),
                 );
                 return;
             }
@@ -1651,7 +1674,9 @@ fn wire_nav_and_feedback_actions(
             } else {
                 emit_preview_event(
                     &eh_insp,
-                    PreviewEvent::Toast("WebKit Inspector недоступен".to_string()),
+                    PreviewEvent::Toast(
+                        i18n::t("preview.web.devtools_unavailable_toast").to_string(),
+                    ),
                 );
             }
         });
@@ -1722,7 +1747,10 @@ fn wire_nav_and_feedback_actions(
                     Err(err) => {
                         emit_preview_event(
                             &eh,
-                            PreviewEvent::Toast(format!("Не удалось сделать скриншот: {err}")),
+                            PreviewEvent::Toast(i18n::tf(
+                                "preview.common.screenshot_err_toast",
+                                &[("err", &err.to_string())],
+                            )),
                         );
                     }
                 },
@@ -1752,9 +1780,7 @@ fn wire_nav_and_feedback_actions(
                 None => {
                     emit_preview_event(
                         &eh_err,
-                        PreviewEvent::Toast(
-                            "Консоль пуста — ошибок и сообщений не зафиксировано".to_string(),
-                        ),
+                        PreviewEvent::Toast(i18n::t("preview.web.console_empty_toast").to_string()),
                     );
                 }
             }
@@ -1790,7 +1816,7 @@ fn wire_viewport_toggles(
                 frame.set_halign(gtk::Align::Fill);
                 frame.remove_css_class("web-preview-frame-constrained");
                 scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
-                status_lbl.set_label("Desktop");
+                status_lbl.set_label(i18n::t("preview.web.viewport_desktop"));
             }
         }
     });
@@ -1821,9 +1847,7 @@ fn load_initial_target(
             if uri.starts_with("file://") && !is_allowed_policy_uri(&uri, allowed_root) {
                 emit_preview_event(
                     event_handler,
-                    PreviewEvent::Toast(
-                        "Локальный путь находится за пределами разрешённой папки".to_string(),
-                    ),
+                    PreviewEvent::Toast(i18n::t("preview.web.local_path_outside").to_string()),
                 );
                 web_view.load_uri("about:blank");
             } else {
@@ -1878,7 +1902,7 @@ fn build_fallback_web_preview(
 
     let open_btn = gtk::Button::builder()
         .icon_name("agy-world-symbolic")
-        .tooltip_text("Открыть в браузере")
+        .tooltip_text(i18n::t("preview.common.open_browser"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
@@ -1900,12 +1924,12 @@ fn build_fallback_web_preview(
         .build();
     card.append(&build_empty_placeholder(
         "agy-world-symbolic",
-        "Встроенный WebKit-предпросмотр отключён",
-        &format!("Приложение собрано без feature «preview-webkit».\nЦель: {target_label}"),
+        i18n::t("preview.web.fallback_title"),
+        &i18n::tf("preview.web.fallback_desc", &[("target", &target_label)]),
     ));
 
     let cta_btn = gtk::Button::builder()
-        .label("Открыть в браузере")
+        .label(i18n::t("preview.common.open_browser"))
         .halign(gtk::Align::Center)
         .focus_on_click(false)
         .css_classes(["suggested-action", "pill"])
@@ -1935,7 +1959,7 @@ fn build_fallback_html_file_preview(
 ) {
     meta_bar.append(
         &gtk::Label::builder()
-            .label("WebKit-предпросмотр отключён")
+            .label(i18n::t("preview.web.fallback_footer"))
             .halign(gtk::Align::Start)
             .hexpand(true)
             .css_classes(["caption", "dim-label"])
@@ -1957,10 +1981,10 @@ fn build_fallback_html_file_preview(
 
     card.append(&build_empty_placeholder(
         "agy-world-symbolic",
-        "Встроенный HTML-рендеринг недоступен",
-        &format!(
-            "Сборка без feature «preview-webkit». Вы можете открыть «{}» во внешнем браузере или редактировать исходный код.",
-            compact_path(path)
+        i18n::t("preview.web.fallback_html_title"),
+        &i18n::tf(
+            "preview.web.fallback_html_desc",
+            &[("name", &compact_path(path))],
         ),
     ));
 
@@ -1971,7 +1995,7 @@ fn build_fallback_html_file_preview(
         .build();
 
     let open_btn = gtk::Button::builder()
-        .label("Открыть в браузере")
+        .label(i18n::t("preview.common.open_browser"))
         .focus_on_click(false)
         .css_classes(["suggested-action", "pill"])
         .build();
@@ -1982,7 +2006,7 @@ fn build_fallback_html_file_preview(
     });
 
     let code_btn = gtk::Button::builder()
-        .label("Открыть код")
+        .label(i18n::t("preview.common.open_code"))
         .focus_on_click(false)
         .css_classes(["pill"])
         .build();

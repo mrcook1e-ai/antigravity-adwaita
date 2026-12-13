@@ -5,6 +5,8 @@ use gtk::prelude::*;
 use sourceview5 as sv;
 use sourceview5::prelude::*;
 
+use crate::i18n;
+
 /// Formats the search match indicator (`"1/5"`, `"0"`, `"…"`, or `""` when query is empty).
 pub fn format_search_counter(query_empty: bool, occurrences: i32, active_pos: i32) -> String {
     if query_empty {
@@ -96,7 +98,7 @@ impl SearchBarHandle {
             .build();
 
         let entry = gtk::SearchEntry::builder()
-            .placeholder_text("Поиск в файле…")
+            .placeholder_text(i18n::t("preview.search.placeholder"))
             .hexpand(true)
             .css_classes(["preview-search-entry"])
             .build();
@@ -110,7 +112,7 @@ impl SearchBarHandle {
 
         let prev_btn = gtk::Button::builder()
             .icon_name("agy-arrow-up-symbolic")
-            .tooltip_text("Предыдущее совпадение (Shift+Enter)")
+            .tooltip_text(i18n::t("preview.search.prev_tip"))
             .focus_on_click(false)
             .sensitive(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -118,7 +120,7 @@ impl SearchBarHandle {
 
         let next_btn = gtk::Button::builder()
             .icon_name("agy-arrow-down-symbolic")
-            .tooltip_text("Следующее совпадение (Enter)")
+            .tooltip_text(i18n::t("preview.search.next_tip"))
             .focus_on_click(false)
             .sensitive(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -126,14 +128,14 @@ impl SearchBarHandle {
 
         let case_btn = gtk::ToggleButton::builder()
             .label("Aa")
-            .tooltip_text("Учитывать регистр")
+            .tooltip_text(i18n::t("preview.search.match_case_tip"))
             .focus_on_click(false)
             .css_classes(["flat", "caption", "preview-search-case-btn"])
             .build();
 
         let close_btn = gtk::Button::builder()
             .icon_name("agy-x-symbolic")
-            .tooltip_text("Закрыть поиск (Esc)")
+            .tooltip_text(i18n::t("preview.search.close_tip"))
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
             .build();

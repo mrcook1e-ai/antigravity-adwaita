@@ -12,6 +12,7 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::{compact_path, normalize_dir_path};
 
 use super::super::{PreviewEvent, PreviewEventHandler, emit_preview_event};
@@ -387,21 +388,21 @@ pub(in crate::ui::preview_pane) fn scan_listening_dev_servers(
 /// Safely sends `SIGTERM` to `pid` ONLY if it is not self/PID 1, fits `c_int`, and belongs to the current UID.
 pub(in crate::ui::preview_pane) fn terminate_owned_dev_server(pid: u32) -> Result<(), String> {
     if pid <= 1 {
-        return Err("Недопустимый PID процесса".to_string());
+        return Err(i18n::t("preview.servers.err_invalid_pid").to_string());
     }
     let Ok(pid_c) = std::ffi::c_int::try_from(pid) else {
-        return Err("Недопустимый PID процесса".to_string());
+        return Err(i18n::t("preview.servers.err_invalid_pid").to_string());
     };
     if pid == std::process::id() {
-        return Err("Нельзя остановить текущий процесс приложения".to_string());
+        return Err(i18n::t("preview.servers.err_self_pid").to_string());
     }
     let Some(my_uid) = current_process_uid() else {
-        return Err("Не удалось определить текущий UID".to_string());
+        return Err(i18n::t("preview.servers.err_uid").to_string());
     };
     let proc_meta = std::fs::metadata(format!("/proc/{pid}"))
-        .map_err(|_| format!("Процесс {pid} уже завершён"))?;
+        .map_err(|_| i18n::tf("preview.servers.err_exited", &[("pid", &pid.to_string())]))?;
     if proc_meta.uid() != my_uid {
-        return Err("Процесс принадлежит другому пользователю".to_string());
+        return Err(i18n::t("preview.servers.err_other_uid").to_string());
     }
 
     // SAFETY: `pid_c` is positive (> 1, fits `c_int`), != self, owned by current UID, and `LINUX_SIGTERM` is 15.
@@ -409,9 +410,12 @@ pub(in crate::ui::preview_pane) fn terminate_owned_dev_server(pid: u32) -> Resul
     if rc == 0 {
         Ok(())
     } else {
-        Err(format!(
-            "Не удалось отправить SIGTERM процессу {pid}: {}",
-            std::io::Error::last_os_error()
+        Err(i18n::tf(
+            "preview.servers.err_sigterm",
+            &[
+                ("pid", &pid.to_string()),
+                ("err", &std::io::Error::last_os_error().to_string()),
+            ],
         ))
     }
 }
@@ -450,7 +454,7 @@ impl DevServersPanel {
         let icon = gtk::Image::from_icon_name("agy-server-symbolic");
         icon.add_css_class("sidebar-nav-icon");
         let title_lbl = gtk::Label::builder()
-            .label("Dev-серверы")
+            .label(i18n::t("preview.servers.heading"))
             .halign(gtk::Align::Start)
             .css_classes(["caption", "heading"])
             .build();
@@ -462,7 +466,7 @@ impl DevServersPanel {
         let spacer = gtk::Box::builder().hexpand(true).build();
         let refresh_btn = gtk::Button::builder()
             .icon_name("agy-refresh-symbolic")
-            .tooltip_text("Обновить список портов")
+            .tooltip_text(i18n::t("preview.servers.refresh_tip"))
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
             .build();
@@ -503,11 +507,11 @@ impl DevServersPanel {
             .css_classes(["dim-label"])
             .build();
         let empty_title = gtk::Label::builder()
-            .label("Нет активных серверов")
+            .label(i18n::t("preview.servers.empty_title"))
             .css_classes(["heading", "caption"])
             .build();
         let empty_desc = gtk::Label::builder()
-            .label("Запущенные локальные серверы (Vite, Next, Cargo, Python и др.) появятся здесь автоматически.")
+            .label(i18n::t("preview.servers.empty_desc"))
             .wrap(true)
             .justify(gtk::Justification::Center)
             .css_classes(["dim-label", "caption"])
@@ -703,7 +707,7 @@ impl DevServersPanel {
 
         if entry.matches_workspace {
             let ws_pill = gtk::Label::builder()
-                .label("проект")
+                .label(i18n::t("preview.servers.project_badge"))
                 .valign(gtk::Align::Center)
                 .css_classes(["caption", "dev-server-ws-pill"])
                 .build();
@@ -730,7 +734,7 @@ impl DevServersPanel {
 
         let preview_btn = gtk::Button::builder()
             .icon_name("agy-world-symbolic")
-            .tooltip_text(format!("Preview ({url})"))
+            .tooltip_text(i18n::tf("preview.servers.preview_url_tip", &[("url", &url)]))
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
             .build();
@@ -744,7 +748,7 @@ impl DevServersPanel {
 
         let browser_btn = gtk::Button::builder()
             .icon_name("agy-external-link-symbolic")
-            .tooltip_text(format!("Открыть в браузере ({url})"))
+            .tooltip_text(i18n::tf("preview.servers.open_browser_url_tip", &[("url", &url)]))
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
             .build();
@@ -758,7 +762,7 @@ impl DevServersPanel {
 
         let copy_btn = gtk::Button::builder()
             .icon_name("agy-copy-symbolic")
-            .tooltip_text(format!("Копировать URL ({url})"))
+            .tooltip_text(i18n::tf("preview.servers.copy_url_tip", &[("url", &url)]))
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
             .build();
@@ -769,13 +773,22 @@ impl DevServersPanel {
                 if let Some(display) = gdk::Display::default() {
                     display.clipboard().set_text(&url_copy);
                 }
-                emit_preview_event(&eh, PreviewEvent::Toast(format!("Скопировано: {url_copy}")));
+                emit_preview_event(
+                    &eh,
+                    PreviewEvent::Toast(i18n::tf(
+                        "preview.servers.copied_url_toast",
+                        &[("url", &url_copy)],
+                    )),
+                );
             });
         }
 
         let stop_btn = gtk::Button::builder()
             .icon_name("agy-circle-x-symbolic")
-            .tooltip_text(format!("Остановить процесс (PID {})", entry.pid))
+            .tooltip_text(i18n::tf(
+                "preview.servers.stop_pid_tip",
+                &[("pid", &entry.pid.to_string())],
+            ))
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn", "dev-server-stop-btn"])
             .build();
@@ -790,7 +803,10 @@ impl DevServersPanel {
                     Ok(()) => {
                         emit_preview_event(
                             &eh,
-                            PreviewEvent::Toast(format!("Остановлен {name} (:{port})")),
+                            PreviewEvent::Toast(i18n::tf(
+                                "preview.servers.stopped_toast",
+                                &[("name", &name), ("port", &port.to_string())],
+                            )),
                         );
                         p.refresh();
                         let p_delayed = p.clone();

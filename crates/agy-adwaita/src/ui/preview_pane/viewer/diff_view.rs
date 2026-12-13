@@ -10,6 +10,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use similar::TextDiff;
 
+use crate::i18n;
 use crate::state::{DiffCommentSide, GitHunkAction, GitReviewComment};
 
 use super::super::{PreviewEvent, PreviewEventHandler, build_empty_placeholder, emit_preview_event};
@@ -481,9 +482,7 @@ pub(in crate::ui::preview_pane) fn format_review_comments_prompt(
         by_file.entry(key).or_default().push(c);
     }
 
-    let mut out = String::from(
-        "Пожалуйста, рассмотри следующие замечания код-ревью и внеси необходимые исправления:\n",
-    );
+    let mut out = format!("{}\n", i18n::t("preview.diff.review_prompt_intro"));
     for file in file_order {
         out.push_str(&format!("\n### `{file}`\n"));
         if let Some(mut list) = by_file.remove(&file) {
@@ -493,18 +492,25 @@ pub(in crate::ui::preview_pane) fn format_review_comments_prompt(
                     DiffCommentSide::Old => "old",
                     DiffCommentSide::New => "new",
                 };
+                let line_str = item.line_number.to_string();
                 let snippet = item.line_text.trim();
                 if snippet.is_empty() {
-                    out.push_str(&format!(
-                        "- **Строка {} ({side_label})**\n",
-                        item.line_number
+                    out.push_str(&i18n::tf(
+                        "preview.diff.review_prompt_line",
+                        &[("line", &line_str), ("side", side_label)],
                     ));
+                    out.push('\n');
                 } else {
                     let safe_snippet = snippet.replace('`', "'");
-                    out.push_str(&format!(
-                        "- **Строка {} ({side_label})**: `{safe_snippet}`\n",
-                        item.line_number
+                    out.push_str(&i18n::tf(
+                        "preview.diff.review_prompt_line_snippet",
+                        &[
+                            ("line", &line_str),
+                            ("side", side_label),
+                            ("snippet", &safe_snippet),
+                        ],
                     ));
+                    out.push('\n');
                 }
                 for note_line in item.comment.trim().lines() {
                     out.push_str(&format!("  > {}\n", note_line.trim_end()));
@@ -582,7 +588,7 @@ impl DiffViewerState {
             self.last_btn_count.set(Some(count));
             if count > 0 {
                 self.send_comments_btn
-                    .set_label(&format!("Отправить {count} замечаний агенту"));
+                    .set_label(&i18n::tn("preview.review.send", count));
                 self.send_comments_btn.set_visible(true);
             } else {
                 self.send_comments_btn.set_visible(false);
@@ -680,7 +686,7 @@ impl DiffViewerState {
 
         let del_btn = gtk::Button::builder()
             .icon_name("agy-x-symbolic")
-            .tooltip_text("Удалить замечание")
+            .tooltip_text(i18n::t("preview.git.delete_comment_tip"))
             .valign(gtk::Align::Start)
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -846,7 +852,7 @@ fn build_interactive_diff_view_inner(
     if total_added == 0 && total_removed == 0 {
         stats_box.append(
             &gtk::Label::builder()
-                .label("0 правок")
+                .label(i18n::t("preview.diff.zero_edits"))
                 .css_classes(["caption", "dim-label"])
                 .build(),
         );
@@ -860,13 +866,13 @@ fn build_interactive_diff_view_inner(
         .css_classes(["workspace-switcher", "preview-mode-switch"])
         .build();
     let unified_btn = gtk::ToggleButton::builder()
-        .label("Unified")
+        .label(i18n::t("preview.diff.mode_unified"))
         .active(true)
         .focus_on_click(false)
         .css_classes(["flat", "preview-icon-tab", "preview-mode-btn", "caption"])
         .build();
     let split_btn = gtk::ToggleButton::builder()
-        .label("Split")
+        .label(i18n::t("preview.diff.mode_split"))
         .focus_on_click(false)
         .css_classes(["flat", "preview-icon-tab", "preview-mode-btn", "caption"])
         .build();
@@ -876,14 +882,14 @@ fn build_interactive_diff_view_inner(
     toolbar.append(&mode_switch);
 
     let filter_entry = gtk::SearchEntry::builder()
-        .placeholder_text("Фильтр строк…")
+        .placeholder_text(i18n::t("preview.diff.filter_placeholder"))
         .hexpand(true)
         .css_classes(["preview-search-entry"])
         .build();
     toolbar.append(&filter_entry);
 
     let send_comments_btn = gtk::Button::builder()
-        .label("Отправить 0 замечаний агенту")
+        .label(i18n::tn("preview.review.send", 0))
         .visible(false)
         .focus_on_click(false)
         .css_classes(["suggested-action", "caption"])
@@ -895,8 +901,8 @@ fn build_interactive_diff_view_inner(
     if doc.files.is_empty() && doc.preamble.is_empty() {
         root.append(&build_empty_placeholder(
             "agy-git-diff-symbolic",
-            "Нет отличий",
-            "Для этого файла или диапазона нет изменений.",
+            i18n::t("preview.diff.empty_title"),
+            i18n::t("preview.diff.empty_desc"),
         ));
         return root;
     }
@@ -1225,8 +1231,12 @@ fn effective_comment_rel_path(rel_path: Option<&str>, file: &ParsedDiffFile) -> 
 }
 
 fn build_truncation_notice_label(total_skipped: usize) -> gtk::Label {
-    let note_text = format!(
-        "Показаны первые {MAX_RENDERED_DIFF_LINES} строк diff (пропущено ещё ~{total_skipped} строк для плавности интерфейса)."
+    let note_text = i18n::tf(
+        "preview.diff.truncation_notice",
+        &[
+            ("shown", &MAX_RENDERED_DIFF_LINES.to_string()),
+            ("skipped", &total_skipped.to_string()),
+        ],
     );
     gtk::Label::builder()
         .label(&note_text)
@@ -1314,7 +1324,7 @@ fn build_unified_file_card(
     if file.is_binary {
         card.append(
             &gtk::Label::builder()
-                .label("Бинарный файл (текстовый diff недоступен)")
+                .label(i18n::t("preview.diff.binary_label"))
                 .halign(gtk::Align::Start)
                 .margin_top(8)
                 .margin_bottom(8)
@@ -1331,7 +1341,7 @@ fn build_unified_file_card(
     if file.hunks.is_empty() {
         card.append(
             &gtk::Label::builder()
-                .label("Изменения метаданных файла (без текстовых фрагментов)")
+                .label(i18n::t("preview.diff.metadata_only_label"))
                 .halign(gtk::Align::Start)
                 .margin_top(8)
                 .margin_bottom(8)
@@ -1456,15 +1466,19 @@ fn build_hunk_header_bar(
     if allow_hunk_ops && let Some(rp) = hunk_rel_path {
         let patch = build_single_hunk_patch(file_header, hunk);
         let actions = [
-            ("Stage", "Добавить фрагмент в индекс", GitHunkAction::Stage),
             (
-                "Unstage",
-                "Убрать фрагмент из индекса",
+                i18n::t("preview.diff.hunk_stage"),
+                i18n::t("preview.diff.hunk_stage_tip"),
+                GitHunkAction::Stage,
+            ),
+            (
+                i18n::t("preview.diff.hunk_unstage"),
+                i18n::t("preview.diff.hunk_unstage_tip"),
                 GitHunkAction::Unstage,
             ),
             (
-                "Revert",
-                "Отменить фрагмент в рабочем дереве",
+                i18n::t("preview.diff.hunk_revert"),
+                i18n::t("preview.diff.hunk_revert_tip"),
                 GitHunkAction::Revert,
             ),
         ];
@@ -1561,7 +1575,7 @@ fn build_unified_line_slot(
 
     let comment_btn = gtk::Button::builder()
         .label("+")
-        .tooltip_text("Добавить комментарий ревью к строке")
+        .tooltip_text(i18n::t("preview.diff.add_comment_tip"))
         .focus_on_click(false)
         .visible(can_comment && target_line > 0)
         .css_classes(["flat", "diff-comment-trigger"])
@@ -1670,9 +1684,9 @@ fn build_split_file_pair(
 
     if file.is_binary || file.hunks.is_empty() {
         let msg = if file.is_binary {
-            "Бинарный файл (текстовый diff недоступен)"
+            i18n::t("preview.diff.binary_label")
         } else {
-            "Изменения метаданных файла (без текстовых фрагментов)"
+            i18n::t("preview.diff.metadata_only_label")
         };
         let l_lbl = gtk::Label::builder()
             .label(msg)
@@ -1847,7 +1861,7 @@ fn build_split_cell_slot(
 
     let comment_btn = gtk::Button::builder()
         .label("+")
-        .tooltip_text("Добавить комментарий ревью к строке")
+        .tooltip_text(i18n::t("preview.diff.add_comment_tip"))
         .focus_on_click(false)
         .visible(line_num > 0)
         .css_classes(["flat", "diff-comment-trigger"])
@@ -1929,16 +1943,16 @@ fn toggle_inline_composer(
         .build();
 
     let entry = gtk::Entry::builder()
-        .placeholder_text("Замечание к строке…")
+        .placeholder_text(i18n::t("preview.diff.comment_placeholder"))
         .hexpand(true)
         .build();
     let save_btn = gtk::Button::builder()
-        .label("Сохранить")
+        .label(i18n::t("preview.common.save"))
         .focus_on_click(false)
         .css_classes(["suggested-action", "caption"])
         .build();
     let cancel_btn = gtk::Button::builder()
-        .label("Отмена")
+        .label(i18n::t("preview.common.cancel"))
         .focus_on_click(false)
         .css_classes(["flat", "caption"])
         .build();
@@ -2171,13 +2185,13 @@ mod tests {
         let prompt = format_review_comments_prompt(&comments);
         assert!(prompt.contains("### `src/b.rs`"));
         assert!(prompt.contains("### `src/a.rs`"));
-        assert!(prompt.contains("**Строка 5 (new)**: `fn init() {`"));
-        assert!(prompt.contains("**Строка 20 (new)**: `let v = parse(x);`"));
-        assert!(prompt.contains("**Строка 8 (old)**: `use old::Api;`"));
+        assert!(prompt.contains("**Line 5 (new)**: `fn init() {`"));
+        assert!(prompt.contains("**Line 20 (new)**: `let v = parse(x);`"));
+        assert!(prompt.contains("**Line 8 (old)**: `use old::Api;`"));
         assert!(prompt.contains("> Добавь doc-комментарий"));
         // Line 5 in src/b.rs should appear before line 20 in src/b.rs
-        let pos5 = prompt.find("Строка 5").unwrap();
-        let pos20 = prompt.find("Строка 20").unwrap();
+        let pos5 = prompt.find("Line 5").unwrap();
+        let pos20 = prompt.find("Line 20").unwrap();
         assert!(pos5 < pos20);
     }
 

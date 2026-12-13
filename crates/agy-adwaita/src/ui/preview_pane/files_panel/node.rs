@@ -8,6 +8,8 @@ use gtk::glib::subclass::Signal;
 use gtk::glib::subclass::prelude::*;
 use gtk::prelude::*;
 
+use crate::i18n;
+
 use super::super::file_tree::{FileEntryMeta, FileGitBadge, WorkspaceRoot};
 
 /// Payload stored inside each [`FileTreeNode`] item.
@@ -77,7 +79,9 @@ impl FileTreeNode {
         Self::new(FileNodeData {
             path: root.path.clone(),
             name: root.label.clone(),
-            subtitle: root.is_additional.then(|| "доп.".to_string()),
+            subtitle: root
+                .is_additional
+                .then(|| i18n::t("preview.files.extra_root_badge").to_string()),
             is_dir: true,
             is_root_section: true,
             is_additional_root: root.is_additional,

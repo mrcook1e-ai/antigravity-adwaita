@@ -1,6 +1,7 @@
 use gtk4 as gtk;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::{PreviewItem, RightModuleId};
 
 use super::{PreviewPane, build_empty_placeholder};
@@ -26,8 +27,8 @@ pub(super) fn build_objects_panel() -> ObjectsPanelWidgets {
 
     let objects_empty = build_empty_placeholder(
         "agy-objects-symbolic",
-        "Объектов пока нет",
-        "Изменённые файлы, diff, код и выводы команд этого чата появятся здесь автоматически.",
+        i18n::t("preview.objects.empty_title"),
+        i18n::t("preview.objects.empty_desc"),
     );
 
     let objects_scroll = gtk::ScrolledWindow::builder()

@@ -13,6 +13,7 @@ use libadwaita as adw;
 #[cfg(feature = "preview-webkit")]
 use webkit6::prelude::*;
 
+use crate::i18n::{self, Lang};
 use crate::state::PreviewItem;
 use crate::ui::code_block::build_source_view;
 
@@ -30,6 +31,20 @@ const KATEX_CDN_JS_URL: &str = "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/
 enum DiagramKind {
     Mermaid,
     Latex,
+}
+
+fn html_lang_attr() -> &'static str {
+    match i18n::current_lang() {
+        Lang::En => "en",
+        Lang::Ru => "ru",
+        Lang::ZhCn => "zh-CN",
+    }
+}
+
+fn escape_html_text(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 #[cfg(feature = "preview-webkit")]
@@ -162,6 +177,10 @@ pub(in crate::ui::preview_pane) fn build_mermaid_html(source: &str, is_dark: boo
     let pal = ThemePalette::for_dark(is_dark);
     let source_js = safe_js_json_string(source);
     let theme_mode = if is_dark { "dark" } else { "light" };
+    let html_lang = html_lang_attr();
+    let rendering_html = escape_html_text(i18n::t("preview.diagram.rendering"));
+    let offline_badge_js = safe_js_json_string(i18n::t("preview.diagram.mermaid_offline_badge"));
+    let offline_view_js = safe_js_json_string(i18n::t("preview.diagram.mermaid_offline_label"));
 
     let vendor_tag = match read_vendor_asset("mermaid.min.js") {
         Some(local_js) => format!(
@@ -175,7 +194,7 @@ pub(in crate::ui::preview_pane) fn build_mermaid_html(source: &str, is_dark: boo
 
     format!(
         r#"<!DOCTYPE html>
-<html lang="ru" data-theme="{theme_mode}">
+<html lang="{html_lang}" data-theme="{theme_mode}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -239,11 +258,13 @@ body {{
 </head>
 <body>
 <div id="diagram-root"></div>
-<div id="engine-badge">Рендеринг…</div>
+<div id="engine-badge">{rendering_html}</div>
 <script>
 (() => {{
     const SOURCE = {source_js};
     const IS_DARK = {is_dark};
+    const OFFLINE_BADGE = {offline_badge_js};
+    const OFFLINE_VIEW = {offline_view_js};
     const PAL = {{
         bg: "{bg}",
         fg: "{fg}",
@@ -305,7 +326,7 @@ body {{
         settled = true;
         const svgHtml = buildOfflineMermaidSvg(SOURCE);
         root.innerHTML = svgHtml;
-        badge.textContent = reasonLabel || "Mermaid · офлайн SVG";
+        badge.textContent = reasonLabel || OFFLINE_BADGE;
         postSvg(serializeFirstSvg());
         requestAnimationFrame(() => postSize());
     }};
@@ -693,7 +714,7 @@ body {{
         const parts = [];
         parts.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${{w}} ${{h}}" width="${{w}}" height="${{h}}">`);
         parts.push(`<rect x="1" y="1" width="${{w - 2}}" height="${{h - 2}}" rx="10" fill="${{PAL.card}}" stroke="${{PAL.border}}" stroke-width="1.2"/>`);
-        parts.push(`<text x="16" y="26" font-size="12" font-weight="600" fill="${{PAL.accent}}">Mermaid (${{escXml(kindLabel)}}) · офлайн-просмотр</text>`);
+        parts.push(`<text x="16" y="26" font-size="12" font-weight="600" fill="${{PAL.accent}}">Mermaid (${{escXml(kindLabel)}}) · ${{escXml(OFFLINE_VIEW)}}</text>`);
         parts.push(`<line x1="16" y1="36" x2="${{w - 16}}" y2="36" stroke="${{PAL.border}}" stroke-width="1"/>`);
         lines.forEach((line, i) => {{
             parts.push(`<text x="16" y="${{58 + i * 19}}" font-family="monospace" font-size="12.5" fill="${{PAL.fg}}">${{escXml(line)}}</text>`);
@@ -732,12 +753,12 @@ body {{
             postSvg(serializeFirstSvg());
             requestAnimationFrame(() => postSize());
         }} catch (_err) {{
-            renderOfflineFallback("Mermaid · офлайн SVG");
+            renderOfflineFallback(OFFLINE_BADGE);
         }}
     }};
 
     window.__agyMermaidLoaded = () => runMermaid();
-    window.__agyMermaidFailed = () => renderOfflineFallback("Mermaid · офлайн SVG");
+    window.__agyMermaidFailed = () => renderOfflineFallback(OFFLINE_BADGE);
 
     if (window.mermaid) {{
         runMermaid();
@@ -745,7 +766,7 @@ body {{
         setTimeout(() => {{
             if (!settled) {{
                 if (window.mermaid) runMermaid();
-                else renderOfflineFallback("Mermaid · офлайн SVG");
+                else renderOfflineFallback(OFFLINE_BADGE);
             }}
         }}, 3000);
     }}
@@ -754,6 +775,10 @@ body {{
 {vendor_tag}
 </body>
 </html>"#,
+        html_lang = html_lang,
+        rendering_html = rendering_html,
+        offline_badge_js = offline_badge_js,
+        offline_view_js = offline_view_js,
         theme_mode = theme_mode,
         bg = pal.bg,
         fg = pal.fg,
@@ -779,6 +804,9 @@ pub(in crate::ui::preview_pane) fn build_latex_html(source: &str, is_dark: bool)
     let pal = ThemePalette::for_dark(is_dark);
     let source_js = safe_js_json_string(source);
     let theme_mode = if is_dark { "dark" } else { "light" };
+    let html_lang = html_lang_attr();
+    let rendering_html = escape_html_text(i18n::t("preview.diagram.rendering"));
+    let offline_badge_js = safe_js_json_string(i18n::t("preview.diagram.latex_offline_badge"));
 
     let vendor_tags = match (
         read_vendor_asset("katex.min.css"),
@@ -796,7 +824,7 @@ pub(in crate::ui::preview_pane) fn build_latex_html(source: &str, is_dark: bool)
 
     format!(
         r#"<!DOCTYPE html>
-<html lang="ru" data-theme="{theme_mode}">
+<html lang="{html_lang}" data-theme="{theme_mode}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -982,10 +1010,11 @@ body {{
 </head>
 <body>
 <div id="formula-card"><div id="formula-root"></div></div>
-<div id="engine-badge">Рендеринг…</div>
+<div id="engine-badge">{rendering_html}</div>
 <script>
 (() => {{
     const RAW_SOURCE = {source_js};
+    const OFFLINE_BADGE = {offline_badge_js};
     const root = document.getElementById("formula-root");
     const card = document.getElementById("formula-card");
     const badge = document.getElementById("engine-badge");
@@ -1307,7 +1336,7 @@ body {{
         }} else {{
             root.innerHTML = `<div class="agy-math">${{parseLatexToHtml(SOURCE)}}</div>`;
         }}
-        badge.textContent = label || "LaTeX · офлайн";
+        badge.textContent = label || OFFLINE_BADGE;
         emitSvgWrapper();
         requestAnimationFrame(() => postLatexSize());
     }};
@@ -1325,12 +1354,12 @@ body {{
             emitSvgWrapper();
             requestAnimationFrame(() => postLatexSize());
         }} catch (_err) {{
-            renderOffline("LaTeX · офлайн");
+            renderOffline(OFFLINE_BADGE);
         }}
     }};
 
     window.__agyKatexLoaded = () => runKatex();
-    window.__agyKatexFailed = () => renderOffline("LaTeX · офлайн");
+    window.__agyKatexFailed = () => renderOffline(OFFLINE_BADGE);
 
     if (window.katex) {{
         runKatex();
@@ -1338,7 +1367,7 @@ body {{
         setTimeout(() => {{
             if (!settled) {{
                 if (window.katex) runKatex();
-                else renderOffline("LaTeX · офлайн");
+                else renderOffline(OFFLINE_BADGE);
             }}
         }}, 3000);
     }}
@@ -1346,6 +1375,9 @@ body {{
 </script>
 </body>
 </html>"#,
+        html_lang = html_lang,
+        rendering_html = rendering_html,
+        offline_badge_js = offline_badge_js,
         theme_mode = theme_mode,
         bg = pal.bg,
         fg = pal.fg,
@@ -1397,8 +1429,8 @@ pub(in crate::ui::preview_pane) fn build_inline_diagram_card(
 
         let badge_lbl = gtk::Label::builder()
             .label(match kind {
-                DiagramKind::Mermaid => "mermaid · диаграмма",
-                DiagramKind::Latex => "LaTeX · формула",
+                DiagramKind::Mermaid => i18n::t("preview.diagram.inline_mermaid_badge"),
+                DiagramKind::Latex => i18n::t("preview.diagram.inline_latex_badge"),
             })
             .halign(gtk::Align::Start)
             .hexpand(true)
@@ -1406,7 +1438,7 @@ pub(in crate::ui::preview_pane) fn build_inline_diagram_card(
             .build();
         header.append(&badge_lbl);
 
-        // Segmented toggle: Диаграмма / Формула ↔ Код
+        // Segmented toggle: Diagram / Formula <-> Code
         let mode_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(0)
@@ -1415,15 +1447,15 @@ pub(in crate::ui::preview_pane) fn build_inline_diagram_card(
             .build();
         let render_toggle = gtk::ToggleButton::builder()
             .label(match kind {
-                DiagramKind::Mermaid => "Диаграмма",
-                DiagramKind::Latex => "Формула",
+                DiagramKind::Mermaid => i18n::t("preview.diagram.tab_diagram"),
+                DiagramKind::Latex => i18n::t("preview.diagram.tab_formula"),
             })
             .active(true)
             .focus_on_click(false)
             .css_classes(["caption", "preview-mode-btn"])
             .build();
         let code_toggle = gtk::ToggleButton::builder()
-            .label("Код")
+            .label(i18n::t("preview.common.code"))
             .group(&render_toggle)
             .focus_on_click(false)
             .css_classes(["caption", "preview-mode-btn"])
@@ -1435,7 +1467,7 @@ pub(in crate::ui::preview_pane) fn build_inline_diagram_card(
         // Open in dedicated tab (for Export SVG/PNG & Screenshot to chat)
         let open_tab_btn = gtk::Button::builder()
             .icon_name("agy-eye-symbolic")
-            .tooltip_text("Открыть в отдельной вкладке (экспорт SVG/PNG)")
+            .tooltip_text(i18n::t("preview.diagram.open_tab_tip"))
             .focus_on_click(false)
             .css_classes(["flat", "code-copy-btn"])
             .build();
@@ -1447,8 +1479,8 @@ pub(in crate::ui::preview_pane) fn build_inline_diagram_card(
                 let item = match kind {
                     DiagramKind::Mermaid => PreviewItem {
                         id: format!("mermaid:{}:{}", src.len(), line_cnt),
-                        title: "Диаграмма Mermaid".to_string(),
-                        subtitle: Some(format!("{line_cnt} строк")),
+                        title: i18n::t("preview.diagram.mermaid_title").to_string(),
+                        subtitle: Some(i18n::tn("preview.diagram.lines", line_cnt)),
                         icon_name: "agy-eye-symbolic",
                         badge: Some("mermaid".to_string()),
                         kind: crate::state::PreviewObjectKind::Mermaid {
@@ -1458,8 +1490,8 @@ pub(in crate::ui::preview_pane) fn build_inline_diagram_card(
                     },
                     DiagramKind::Latex => PreviewItem {
                         id: format!("latex:{}:{}", src.len(), line_cnt),
-                        title: "Формула LaTeX".to_string(),
-                        subtitle: Some(format!("{line_cnt} строк")),
+                        title: i18n::t("preview.diagram.latex_title").to_string(),
+                        subtitle: Some(i18n::tn("preview.diagram.lines", line_cnt)),
                         icon_name: "agy-math-symbolic",
                         badge: Some("LaTeX".to_string()),
                         kind: crate::state::PreviewObjectKind::Latex {
@@ -1474,7 +1506,7 @@ pub(in crate::ui::preview_pane) fn build_inline_diagram_card(
 
         let copy_btn = gtk::Button::builder()
             .icon_name("agy-copy-symbolic")
-            .tooltip_text("Скопировать исходный код")
+            .tooltip_text(i18n::t("preview.diagram.copy_source_tip"))
             .focus_on_click(false)
             .css_classes(["flat", "code-copy-btn"])
             .build();
@@ -1485,7 +1517,10 @@ pub(in crate::ui::preview_pane) fn build_inline_diagram_card(
                 if let Some(display) = gtk::gdk::Display::default() {
                     display.clipboard().set_text(&src);
                 }
-                emit_preview_event(&eh, PreviewEvent::Toast("Код диаграммы скопирован".to_string()));
+                emit_preview_event(
+                    &eh,
+                    PreviewEvent::Toast(i18n::t("preview.diagram.copied_source_toast").to_string()),
+                );
             });
         }
         header.append(&copy_btn);
@@ -1648,10 +1683,10 @@ pub(in crate::ui::preview_pane) fn build_mermaid_preview(
 ) -> Option<SearchBarHandle> {
     let (_, search) = build_diagram_shell(
         DiagramKind::Mermaid,
-        "Диаграмма",
-        "Код",
-        "Рендеринг Mermaid-диаграммы",
-        "Исходный код Mermaid",
+        i18n::t("preview.diagram.tab_diagram"),
+        i18n::t("preview.common.code"),
+        i18n::t("preview.diagram.mermaid_render_tip"),
+        i18n::t("preview.diagram.mermaid_source_tip"),
         container,
         meta_bar,
         event_handler,
@@ -1661,7 +1696,7 @@ pub(in crate::ui::preview_pane) fn build_mermaid_preview(
     search
 }
 
-/// Builds a live-editable **Диаграмма ↔ Код** preview for `.mmd` / `.mermaid` workspace files.
+/// Builds a live-editable Mermaid/Code preview for `.mmd` / `.mermaid` workspace files.
 pub(in crate::ui::preview_pane) fn build_mermaid_file_preview(
     pane: &PreviewPane,
     container: &gtk::Box,
@@ -1673,10 +1708,10 @@ pub(in crate::ui::preview_pane) fn build_mermaid_file_preview(
 ) -> (Option<EditableTabHandle>, Option<SearchBarHandle>) {
     build_diagram_shell(
         DiagramKind::Mermaid,
-        "Диаграмма",
-        "Код",
-        "Рендеринг Mermaid-диаграммы",
-        "Редактирование файла Mermaid",
+        i18n::t("preview.diagram.tab_diagram"),
+        i18n::t("preview.common.code"),
+        i18n::t("preview.diagram.mermaid_render_tip"),
+        i18n::t("preview.diagram.mermaid_edit_tip"),
         container,
         meta_bar,
         &pane.event_handler,
@@ -1685,7 +1720,7 @@ pub(in crate::ui::preview_pane) fn build_mermaid_file_preview(
     )
 }
 
-/// Builds a **Формула ↔ LaTeX** preview for LaTeX math expressions (`PreviewObjectKind::Latex`).
+/// Builds a Formula/LaTeX preview for LaTeX math expressions (`PreviewObjectKind::Latex`).
 pub(in crate::ui::preview_pane) fn build_latex_preview(
     container: &gtk::Box,
     meta_bar: &gtk::Box,
@@ -1694,10 +1729,10 @@ pub(in crate::ui::preview_pane) fn build_latex_preview(
 ) -> Option<SearchBarHandle> {
     let (_, search) = build_diagram_shell(
         DiagramKind::Latex,
-        "Формула",
+        i18n::t("preview.diagram.tab_formula"),
         "LaTeX",
-        "Отрендеренная формула LaTeX/KaTeX",
-        "Исходный код LaTeX",
+        i18n::t("preview.diagram.latex_render_tip"),
+        i18n::t("preview.diagram.latex_source_tip"),
         container,
         meta_bar,
         event_handler,
@@ -1779,7 +1814,7 @@ fn build_diagram_shell(
         let search = SearchBarHandle::new(sv_view.clone(), sv_buf);
         let search_btn = gtk::Button::builder()
             .icon_name("agy-search-symbolic")
-            .tooltip_text("Поиск (Ctrl+F)")
+            .tooltip_text(i18n::t("preview.common.search_ctrl_f_tip"))
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
             .build();
@@ -1985,18 +2020,18 @@ fn build_webkit_diagram_view(
 
     let export_svg_btn = make_btn(
         "agy-save-symbolic",
-        "Экспорт SVG",
-        "Сохранить векторный файл SVG",
+        i18n::t("preview.diagram.export_svg"),
+        i18n::t("preview.diagram.export_svg_tip"),
     );
     let export_png_btn = make_btn(
         "agy-photo-symbolic",
-        "Экспорт PNG",
-        "Сохранить растровый снимок PNG",
+        i18n::t("preview.diagram.export_png"),
+        i18n::t("preview.diagram.export_png_tip"),
     );
     let screenshot_btn = make_btn(
         "agy-camera-symbolic",
-        "Скриншот → в чат",
-        "Сделать PNG-снимок и прикрепить к сообщению агенту",
+        i18n::t("preview.diagram.screenshot_to_chat"),
+        i18n::t("preview.diagram.screenshot_to_chat_tip"),
     );
 
     action_bar.append(&export_svg_btn);
@@ -2015,20 +2050,20 @@ fn build_webkit_diagram_view(
                 emit_preview_event(
                     &eh,
                     PreviewEvent::Toast(
-                        "SVG ещё не сформирован — дождитесь завершения рендеринга".to_string(),
+                        i18n::t("preview.diagram.svg_not_ready_toast").to_string(),
                     ),
                 );
                 return;
             };
             save_bytes_via_dialog(
                 &anchor,
-                "Экспортировать SVG",
+                i18n::t("preview.diagram.dialog_export_svg"),
                 kind.export_svg_name(),
-                "SVG-графика (*.svg)",
+                i18n::t("preview.diagram.filter_svg"),
                 "*.svg",
                 svg_text.into_bytes(),
                 &eh,
-                "SVG сохранён",
+                i18n::t("preview.diagram.svg_saved_prefix"),
             );
         });
     }
@@ -2050,18 +2085,21 @@ fn build_webkit_diagram_view(
                         let png_bytes = texture.save_to_png_bytes().to_vec();
                         save_bytes_via_dialog(
                             &anchor_cb,
-                            "Экспортировать PNG",
+                            i18n::t("preview.diagram.dialog_export_png"),
                             kind.export_png_name(),
-                            "Изображение PNG (*.png)",
+                            i18n::t("preview.diagram.filter_png"),
                             "*.png",
                             png_bytes,
                             &eh_cb,
-                            "PNG сохранён",
+                            i18n::t("preview.diagram.png_saved_prefix"),
                         );
                     }
                     Err(err) => emit_preview_event(
                         &eh_cb,
-                        PreviewEvent::Toast(format!("Ошибка снимка PNG: {err}")),
+                        PreviewEvent::Toast(i18n::tf(
+                            "preview.diagram.png_snapshot_err",
+                            &[("err", &err.to_string())],
+                        )),
                     ),
                 },
             );
@@ -2091,7 +2129,10 @@ fn build_webkit_diagram_view(
                     }
                     Err(err) => emit_preview_event(
                         &eh_cb,
-                        PreviewEvent::Toast(format!("Не удалось сделать скриншот: {err}")),
+                        PreviewEvent::Toast(i18n::tf(
+                            "preview.common.screenshot_err_toast",
+                            &[("err", &err.to_string())],
+                        )),
                     ),
                 },
             );
@@ -2180,7 +2221,7 @@ fn save_bytes_via_dialog(
         let Some(path) = file.path() else {
             emit_preview_event(
                 &eh,
-                PreviewEvent::Toast("Не удалось определить путь сохранения".to_string()),
+                PreviewEvent::Toast(i18n::t("preview.diagram.no_save_path_toast").to_string()),
             );
             return;
         };
@@ -2189,13 +2230,22 @@ fn save_bytes_via_dialog(
                 let name = path
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .unwrap_or("файл");
-                emit_preview_event(&eh, PreviewEvent::Toast(format!("{ok_prefix}: {name}")));
+                    .unwrap_or_else(|| i18n::t("preview.tabs.fallback_filename"));
+                emit_preview_event(
+                    &eh,
+                    PreviewEvent::Toast(i18n::tf(
+                        "preview.diagram.file_saved_toast",
+                        &[("prefix", &ok_prefix), ("name", name)],
+                    )),
+                );
             }
             Err(err) => {
                 emit_preview_event(
                     &eh,
-                    PreviewEvent::Toast(format!("Ошибка записи файла: {err}")),
+                    PreviewEvent::Toast(i18n::tf(
+                        "preview.diagram.file_write_err_toast",
+                        &[("err", &err.to_string())],
+                    )),
                 );
             }
         }
@@ -2212,14 +2262,14 @@ fn build_fallback_diagram_view(
 ) {
     let (title, desc, code_btn_lbl) = match kind {
         DiagramKind::Mermaid => (
-            "Рендеринг диаграмм отключён",
-            "Приложение собрано без feature «preview-webkit». Переключитесь на вкладку «Код» для просмотра или редактирования Mermaid.",
-            "Открыть код",
+            i18n::t("preview.diagram.fallback_mermaid_title"),
+            i18n::t("preview.diagram.fallback_mermaid_desc"),
+            i18n::t("preview.common.open_code"),
         ),
         DiagramKind::Latex => (
-            "Рендеринг формул отключён",
-            "Приложение собрано без feature «preview-webkit». Переключитесь на вкладку «LaTeX» для просмотра исходной формулы.",
-            "Открыть LaTeX",
+            i18n::t("preview.diagram.fallback_latex_title"),
+            i18n::t("preview.diagram.fallback_latex_desc"),
+            i18n::t("preview.diagram.fallback_latex_btn"),
         ),
     };
 
@@ -2254,7 +2304,7 @@ fn build_fallback_diagram_view(
 
     if let Some(p) = file_path {
         let open_btn = gtk::Button::builder()
-            .label("Открыть в браузере")
+            .label(i18n::t("preview.common.open_browser"))
             .focus_on_click(false)
             .css_classes(["pill"])
             .build();

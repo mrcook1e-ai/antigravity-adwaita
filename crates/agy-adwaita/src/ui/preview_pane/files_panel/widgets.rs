@@ -5,6 +5,8 @@ use gtk4 as gtk;
 use gtk::gio;
 use gtk::prelude::*;
 
+use crate::i18n;
+
 use super::super::build_empty_placeholder;
 use super::super::file_tree::{GitStatusIndex, read_directory_entries};
 use super::FilesPanel;
@@ -46,7 +48,7 @@ pub(super) fn build_header_widgets() -> FilesPanelHeaderWidgets {
     root_icon.add_css_class("sidebar-nav-icon");
 
     let cwd_label = gtk::Label::builder()
-        .label("Проект")
+        .label(i18n::t("preview.files.default_project"))
         .halign(gtk::Align::Start)
         .hexpand(true)
         .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -55,35 +57,35 @@ pub(super) fn build_header_widgets() -> FilesPanelHeaderWidgets {
 
     let new_file_btn = gtk::Button::builder()
         .icon_name("agy-file-plus-symbolic")
-        .tooltip_text("Новый файл в корне проекта")
+        .tooltip_text(i18n::t("preview.files.root_new_file_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
 
     let new_dir_btn = gtk::Button::builder()
         .icon_name("agy-folder-plus-symbolic")
-        .tooltip_text("Новая папка в корне проекта")
+        .tooltip_text(i18n::t("preview.files.root_new_folder_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
 
     let hidden_btn = gtk::ToggleButton::builder()
         .icon_name("agy-eye-symbolic")
-        .tooltip_text("Показать скрытые и игнорируемые (.gitignore) файлы")
+        .tooltip_text(i18n::t("preview.files.show_hidden_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
 
     let collapse_btn = gtk::Button::builder()
         .icon_name("agy-fold-symbolic")
-        .tooltip_text("Свернуть все папки")
+        .tooltip_text(i18n::t("preview.files.collapse_all_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
 
     let refresh_btn = gtk::Button::builder()
         .icon_name("agy-refresh-symbolic")
-        .tooltip_text("Обновить дерево файлов")
+        .tooltip_text(i18n::t("preview.files.refresh_tree_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
@@ -118,7 +120,7 @@ pub(super) fn build_panel_views(
         .css_classes(["files-filter-bar"])
         .build();
     let filter_entry = gtk::SearchEntry::builder()
-        .placeholder_text("Фильтр файлов…")
+        .placeholder_text(i18n::t("preview.files.filter_placeholder"))
         .hexpand(true)
         .css_classes(["files-filter-entry"])
         .build();
@@ -190,13 +192,13 @@ pub(super) fn build_panel_views(
 
     let empty_tree = build_empty_placeholder(
         "agy-files-symbolic",
-        "Папка пуста",
-        "Создайте файл или папку кнопками выше, либо включите показ скрытых файлов.",
+        i18n::t("preview.files.empty_folder_title"),
+        i18n::t("preview.files.empty_folder_desc"),
     );
     let empty_filter = build_empty_placeholder(
         "agy-search-symbolic",
-        "Файлы не найдены",
-        "Попробуйте другой запрос или включите показ скрытых файлов.",
+        i18n::t("preview.files.not_found_title"),
+        i18n::t("preview.files.not_found_desc"),
     );
 
     let stack = gtk::Stack::builder()

@@ -5,6 +5,8 @@ use gtk4 as gtk;
 use gtk::gdk;
 use gtk::prelude::*;
 
+use crate::i18n;
+
 use super::super::file_tree::relative_display_path;
 use super::FilesPanel;
 use super::node::FileNodeData;
@@ -51,9 +53,12 @@ impl FilesPanel {
             .margin_end(4)
             .build();
 
-        let new_file_btn = make_ctx_menu_button("agy-file-plus-symbolic", "Новый файл…", false);
-        let new_dir_btn = make_ctx_menu_button("agy-folder-plus-symbolic", "Новая папка…", false);
-        let refresh_btn = make_ctx_menu_button("agy-refresh-symbolic", "Обновить дерево", false);
+        let new_file_btn =
+            make_ctx_menu_button("agy-file-plus-symbolic", i18n::t("preview.files.menu_new_file"), false);
+        let new_dir_btn =
+            make_ctx_menu_button("agy-folder-plus-symbolic", i18n::t("preview.files.menu_new_folder"), false);
+        let refresh_btn =
+            make_ctx_menu_button("agy-refresh-symbolic", i18n::t("preview.files.menu_refresh"), false);
 
         {
             let p = self.clone();
@@ -105,8 +110,11 @@ impl FilesPanel {
             .build();
 
         if !data.is_dir {
-            let open_btn =
-                make_ctx_menu_button("agy-preview-symbolic", "Открыть во вкладке", false);
+            let open_btn = make_ctx_menu_button(
+                "agy-preview-symbolic",
+                i18n::t("preview.files.menu_open_tab"),
+                false,
+            );
             let p = self.clone();
             let path = data.path.clone();
             open_btn.connect_clicked(move |_| {
@@ -117,8 +125,11 @@ impl FilesPanel {
         }
 
         {
-            let mention_btn =
-                make_ctx_menu_button("agy-file-import-symbolic", "Добавить @ в чат", false);
+            let mention_btn = make_ctx_menu_button(
+                "agy-file-import-symbolic",
+                i18n::t("preview.files.menu_add_at"),
+                false,
+            );
             let p = self.clone();
             let path = data.path.clone();
             mention_btn.connect_clicked(move |_| {
@@ -140,9 +151,9 @@ impl FilesPanel {
         };
         {
             let new_file_lbl = if data.is_dir {
-                "Новый файл…"
+                i18n::t("preview.files.menu_new_file")
             } else {
-                "Новый файл рядом…"
+                i18n::t("preview.files.menu_new_file_next")
             };
             let btn = make_ctx_menu_button("agy-file-plus-symbolic", new_file_lbl, false);
             let p = self.clone();
@@ -155,9 +166,9 @@ impl FilesPanel {
         }
         {
             let new_dir_lbl = if data.is_dir {
-                "Новая папка…"
+                i18n::t("preview.files.menu_new_folder")
             } else {
-                "Новая папка рядом…"
+                i18n::t("preview.files.menu_new_folder_next")
             };
             let btn = make_ctx_menu_button("agy-folder-plus-symbolic", new_dir_lbl, false);
             let p = self.clone();
@@ -170,8 +181,11 @@ impl FilesPanel {
         }
 
         if !data.is_root_section {
-            let rename_btn =
-                make_ctx_menu_button("agy-edit-symbolic", "Переименовать…", false);
+            let rename_btn = make_ctx_menu_button(
+                "agy-edit-symbolic",
+                i18n::t("preview.files.menu_rename"),
+                false,
+            );
             {
                 let p = self.clone();
                 let path = data.path.clone();
@@ -184,9 +198,9 @@ impl FilesPanel {
             menu_box.append(&rename_btn);
 
             let del_lbl = if data.is_dir {
-                "Удалить папку…"
+                i18n::t("preview.files.menu_delete_folder")
             } else {
-                "Удалить файл…"
+                i18n::t("preview.files.menu_delete_file")
             };
             let del_btn = make_ctx_menu_button("agy-trash-symbolic", del_lbl, true);
             {
@@ -204,33 +218,42 @@ impl FilesPanel {
         menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
         {
-            let copy_rel_btn =
-                make_ctx_menu_button("agy-copy-symbolic", "Копировать относительный путь", false);
+            let copy_rel_btn = make_ctx_menu_button(
+                "agy-copy-symbolic",
+                i18n::t("preview.files.menu_copy_rel_path"),
+                false,
+            );
             let p = self.clone();
             let path = data.path.clone();
             copy_rel_btn.connect_clicked(move |_| {
                 p.close_active_popover();
                 let rel = relative_display_path(&path, &p.cwd.borrow(), &p.roots.borrow());
                 copy_to_clipboard(&rel);
-                p.emit_toast("Относительный путь скопирован");
+                p.emit_toast(i18n::t("preview.files.rel_path_copied"));
             });
             menu_box.append(&copy_rel_btn);
         }
         {
-            let copy_abs_btn =
-                make_ctx_menu_button("agy-copy-symbolic", "Копировать полный путь", false);
+            let copy_abs_btn = make_ctx_menu_button(
+                "agy-copy-symbolic",
+                i18n::t("preview.files.menu_copy_full_path"),
+                false,
+            );
             let p = self.clone();
             let path = data.path.clone();
             copy_abs_btn.connect_clicked(move |_| {
                 p.close_active_popover();
                 copy_to_clipboard(&path.display().to_string());
-                p.emit_toast("Полный путь скопирован");
+                p.emit_toast(i18n::t("preview.files.full_path_copied"));
             });
             menu_box.append(&copy_abs_btn);
         }
         {
-            let ext_btn =
-                make_ctx_menu_button("agy-external-link-symbolic", "Открыть в системе", false);
+            let ext_btn = make_ctx_menu_button(
+                "agy-external-link-symbolic",
+                i18n::t("preview.files.menu_open_system"),
+                false,
+            );
             let p = self.clone();
             let path = data.path;
             ext_btn.connect_clicked(move |_| {

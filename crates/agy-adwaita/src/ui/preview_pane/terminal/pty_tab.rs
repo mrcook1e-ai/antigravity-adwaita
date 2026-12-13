@@ -10,6 +10,7 @@ use gtk::{gio, glib};
 use libadwaita as adw;
 use vte4::prelude::*;
 
+use crate::i18n;
 use crate::state::{compact_path, folder_display_name};
 use crate::ui::preview_pane::{PreviewEvent, PreviewEventHandler, emit_preview_event};
 
@@ -250,19 +251,19 @@ impl PtyTab {
         let exit_icon = gtk::Image::from_icon_name("agy-info-circle-symbolic");
         exit_icon.add_css_class("dim-label");
         let exit_label = gtk::Label::builder()
-            .label("Shell завершился")
+            .label(i18n::t("preview.terminal.shell_exited"))
             .halign(gtk::Align::Start)
             .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["caption", "dim-label"])
             .build();
         let restart_btn = gtk::Button::builder()
-            .label("Перезапустить")
+            .label(i18n::t("preview.terminal.restart"))
             .focus_on_click(false)
             .css_classes(["flat", "caption"])
             .build();
         let close_exit_btn = gtk::Button::builder()
-            .label("Закрыть")
+            .label(i18n::t("preview.common.close"))
             .focus_on_click(false)
             .css_classes(["flat", "caption"])
             .build();
@@ -499,17 +500,26 @@ impl PtyTab {
         });
 
         let sec_clip = gio::Menu::new();
-        sec_clip.append(Some("Копировать"), Some("term.copy"));
-        sec_clip.append(Some("Вставить"), Some("term.paste"));
+        sec_clip.append(Some(i18n::t("preview.terminal.ctx_copy")), Some("term.copy"));
+        sec_clip.append(Some(i18n::t("preview.terminal.ctx_paste")), Some("term.paste"));
 
         let sec_chat = gio::Menu::new();
-        sec_chat.append(Some("Выделение → в чат"), Some("term.send-selection"));
-        sec_chat.append(Some("Последние строки → в чат"), Some("term.send-tail"));
+        sec_chat.append(
+            Some(i18n::t("preview.terminal.ctx_send_selection")),
+            Some("term.send-selection"),
+        );
+        sec_chat.append(
+            Some(i18n::t("preview.terminal.ctx_send_tail")),
+            Some("term.send-tail"),
+        );
 
         let sec_ctrl = gio::Menu::new();
-        sec_ctrl.append(Some("Найти"), Some("term.find"));
-        sec_ctrl.append(Some("Очистить"), Some("term.clear"));
-        sec_ctrl.append(Some("Перезапустить shell"), Some("term.restart"));
+        sec_ctrl.append(Some(i18n::t("preview.terminal.ctx_find")), Some("term.find"));
+        sec_ctrl.append(Some(i18n::t("preview.terminal.ctx_clear")), Some("term.clear"));
+        sec_ctrl.append(
+            Some(i18n::t("preview.terminal.ctx_restart")),
+            Some("term.restart"),
+        );
 
         let menu = gio::Menu::new();
         menu.append_section(None, &sec_clip);
@@ -556,8 +566,10 @@ impl PtyTab {
                 }
                 let (code, code_label) = format_child_exit_status(raw_status);
                 tab.exited_code.set(Some(code));
-                tab.exit_label
-                    .set_label(&format!("Процесс завершился (код {code_label})"));
+                tab.exit_label.set_label(&i18n::tf(
+                    "preview.terminal.process_exited_code",
+                    &[("code", &code_label)],
+                ));
                 tab.exit_bar.set_reveal_child(true);
                 tab.sync_page_metadata();
                 cb();
@@ -630,13 +642,18 @@ impl PtyTab {
                 if let Err(err) = res {
                     tracing::warn!(%err, shell = %shell_for_cb, cwd = %dir_for_cb, "Failed to spawn terminal PTY");
                     tab.exited_code.set(Some(1));
-                    tab.exit_label
-                        .set_label(&format!("Не удалось запустить {shell_for_cb}: {err}"));
+                    tab.exit_label.set_label(&i18n::tf(
+                        "preview.terminal.spawn_failed_lbl",
+                        &[("shell", &shell_for_cb), ("err", &err.to_string())],
+                    ));
                     tab.exit_bar.set_reveal_child(true);
                     tab.sync_page_metadata();
                     emit_preview_event(
                         &tab.event_handler,
-                        PreviewEvent::Toast(format!("Ошибка запуска терминала: {err}")),
+                        PreviewEvent::Toast(i18n::tf(
+                            "preview.terminal.spawn_failed_toast",
+                            &[("err", &err.to_string())],
+                        )),
                     );
                 }
             },
@@ -697,7 +714,7 @@ impl PtyTab {
                 emit_preview_event(
                     &self.event_handler,
                     PreviewEvent::AttachTerminalOutput {
-                        command: "terminal (selection)".to_string(),
+                        command: i18n::t("preview.terminal.ctx_source_selection").to_string(),
                         output,
                     },
                 );
@@ -706,7 +723,7 @@ impl PtyTab {
         }
         emit_preview_event(
             &self.event_handler,
-            PreviewEvent::Toast("Выделите текст в терминале".to_string()),
+            PreviewEvent::Toast(i18n::t("preview.terminal.select_text_toast").to_string()),
         );
     }
 
@@ -716,14 +733,14 @@ impl PtyTab {
         if output.is_empty() {
             emit_preview_event(
                 &self.event_handler,
-                PreviewEvent::Toast("Буфер терминала пуст".to_string()),
+                PreviewEvent::Toast(i18n::t("preview.terminal.empty_buffer_toast").to_string()),
             );
             return;
         }
         emit_preview_event(
             &self.event_handler,
             PreviewEvent::AttachTerminalOutput {
-                command: format!("terminal (tail {TAIL_LINE_COUNT} lines)"),
+                command: i18n::tn("preview.terminal.ctx_tail", TAIL_LINE_COUNT),
                 output,
             },
         );

@@ -6,6 +6,7 @@ use gtk4 as gtk;
 use gtk::gdk;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::PreviewObjectKind;
 use crate::ui::code_block::build_source_view;
 use crate::ui::markdown::{MarkdownCallbacks, MarkdownView};
@@ -40,7 +41,7 @@ pub(super) fn read_editable_text_file(path: &Path) -> Result<String, FileLoadErr
 pub(super) fn append_search_toggle_button(meta_bar: &gtk::Box, search: &SearchBarHandle) {
     let search_btn = gtk::Button::builder()
         .icon_name("agy-search-symbolic")
-        .tooltip_text("Поиск (Ctrl+F)")
+        .tooltip_text(i18n::t("preview.common.search_ctrl_f_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
@@ -60,7 +61,7 @@ pub(super) fn append_copy_button<F: Fn() -> Option<String> + 'static>(
 ) {
     let copy_btn = gtk::Button::builder()
         .icon_name("agy-copy-symbolic")
-        .tooltip_text("Копировать содержимое")
+        .tooltip_text(i18n::t("preview.render.copy_content_tip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
@@ -69,10 +70,7 @@ pub(super) fn append_copy_button<F: Fn() -> Option<String> + 'static>(
         let Some(text) = get_text() else {
             emit_preview_event(
                 &eh_toast,
-                PreviewEvent::Toast(
-                    "Не удалось скопировать: файл бинарный, отсутствует или больше 512 КБ"
-                        .to_string(),
-                ),
+                PreviewEvent::Toast(i18n::t("preview.render.copy_failed_toast").to_string()),
             );
             return;
         };
@@ -81,7 +79,7 @@ pub(super) fn append_copy_button<F: Fn() -> Option<String> + 'static>(
         }
         emit_preview_event(
             &eh_toast,
-            PreviewEvent::Toast("Содержимое скопировано".to_string()),
+            PreviewEvent::Toast(i18n::t("preview.render.copied_toast").to_string()),
         );
     });
     meta_bar.append(&copy_btn);

@@ -1,6 +1,7 @@
 use gtk4 as gtk;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::{RightModuleId, RightPaneLayout, RightPaneMode};
 
 use super::PreviewPane;
@@ -15,7 +16,7 @@ impl PreviewPane {
 
         self.modules_menu_box.append(
             &gtk::Label::builder()
-                .label("Режим панели")
+                .label(i18n::t("preview.modules_menu.panel_mode"))
                 .halign(gtk::Align::Start)
                 .css_classes(["caption", "dim-label", "composer-ac-header"])
                 .build(),
@@ -30,14 +31,14 @@ impl PreviewPane {
             .css_classes(["linked"])
             .build();
         let ws_btn = gtk::ToggleButton::builder()
-            .label("Рабочая")
+            .label(i18n::t("preview.modules_menu.mode_workspace"))
             .active(!lay.is_stacked())
             .hexpand(true)
             .focus_on_click(false)
             .css_classes(["caption"])
             .build();
         let stack_btn = gtk::ToggleButton::builder()
-            .label("Стек")
+            .label(i18n::t("preview.modules_menu.mode_stack"))
             .active(lay.is_stacked())
             .group(&ws_btn)
             .hexpand(true)
@@ -76,7 +77,7 @@ impl PreviewPane {
 
         self.modules_menu_box.append(
             &gtk::Label::builder()
-                .label("Видимые модули")
+                .label(i18n::t("preview.modules_menu.visible_modules"))
                 .halign(gtk::Align::Start)
                 .css_classes(["caption", "dim-label", "composer-ac-header"])
                 .build(),
@@ -132,7 +133,7 @@ impl PreviewPane {
             let ic = gtk::Image::from_icon_name(RightModuleId::Terminal.icon_name());
             ic.add_css_class("sidebar-nav-icon");
             let lbl = gtk::Label::builder()
-                .label("Нижний терминал (Ctrl+`)")
+                .label(i18n::t("preview.modules_menu.bottom_terminal"))
                 .halign(gtk::Align::Start)
                 .hexpand(true)
                 .css_classes(["caption"])
@@ -160,7 +161,7 @@ impl PreviewPane {
         );
 
         let reset_btn = gtk::Button::builder()
-            .label("Сбросить расположение")
+            .label(i18n::t("preview.modules_menu.reset_layout"))
             .focus_on_click(false)
             .css_classes(["flat", "caption"])
             .build();
