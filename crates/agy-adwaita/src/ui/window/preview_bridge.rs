@@ -5,6 +5,7 @@ use gtk4 as gtk;
 use gtk::gio;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::{
     PreviewItem, PreviewObjectKind, SessionSummaryItem, TodoStatus, compact_path,
     folder_display_name, truncate_chars,
@@ -23,7 +24,7 @@ impl MainWindow {
     ) {
         let clean_id = child_session_id.trim().to_string();
         if clean_id.is_empty() {
-            self.show_toast("Некорректный ID сессии субагента");
+            self.show_toast(i18n::t("shell.toast.invalid_subagent_id"));
             return;
         }
         let added_item = {
@@ -65,7 +66,7 @@ impl MainWindow {
                             .sessions
                             .get(pid)
                             .map(|p| p.title.clone())
-                            .unwrap_or_else(|| "Родительский чат".to_string());
+                            .unwrap_or_else(|| i18n::t("shell.window.parent_chat").to_string());
                         (pid.clone(), title)
                     });
                     let swarm_t = item.swarm_title.clone().or_else(|| {
@@ -91,16 +92,19 @@ impl MainWindow {
         if let Some((_pid, parent_title)) = parent_info {
             self.back_to_parent_label
                 .set_label(&truncate_chars(&parent_title, 22));
-            self.back_to_parent_btn.set_tooltip_text(Some(&format!(
-                "Вернуться в родительский чат «{parent_title}»"
+            self.back_to_parent_btn.set_tooltip_text(Some(&i18n::tf(
+                "shell.window.back_to_parent_tooltip",
+                &[("title", &parent_title)],
             )));
             self.back_to_parent_btn.set_visible(true);
         } else {
             self.back_to_parent_btn.set_visible(false);
         }
         if let Some(role) = subagent_role {
-            self.header_title_label
-                .set_tooltip_text(Some(&format!("Сессия субагента · {role}")));
+            self.header_title_label.set_tooltip_text(Some(&i18n::tf(
+                "shell.window.subagent_role_tooltip",
+                &[("role", &role)],
+            )));
         } else {
             self.header_title_label.set_tooltip_text(None);
         }
@@ -149,20 +153,42 @@ impl MainWindow {
             .iter()
             .filter(|t| matches!(t.status, TodoStatus::Done))
             .count();
+        let done_str = done.to_string();
+        let total_str = total.to_string();
         let summary = if let Some(curr) = todos
             .iter()
             .find(|t| matches!(t.status, TodoStatus::InProgress))
         {
-            format!("Задачи: {done}/{total} · {}", truncate_chars(&curr.title, 64))
+            i18n::tf(
+                "shell.todo_strip.progress_with_task",
+                &[
+                    ("done", &done_str),
+                    ("total", &total_str),
+                    ("title", &truncate_chars(&curr.title, 64)),
+                ],
+            )
         } else if done == total {
-            format!("Все задачи выполнены ({done}/{total})")
+            i18n::tf(
+                "shell.todo_strip.all_done",
+                &[("done", &done_str), ("total", &total_str)],
+            )
         } else if let Some(next) = todos
             .iter()
             .find(|t| matches!(t.status, TodoStatus::Pending))
         {
-            format!("Задачи: {done}/{total} · {}", truncate_chars(&next.title, 64))
+            i18n::tf(
+                "shell.todo_strip.progress_with_task",
+                &[
+                    ("done", &done_str),
+                    ("total", &total_str),
+                    ("title", &truncate_chars(&next.title, 64)),
+                ],
+            )
         } else {
-            format!("Задачи: {done}/{total}")
+            i18n::tf(
+                "shell.todo_strip.progress",
+                &[("done", &done_str), ("total", &total_str)],
+            )
         };
         self.todo_strip_label.set_label(&summary);
 
@@ -309,9 +335,9 @@ impl MainWindow {
                 let items = view.preview_items();
                 let count = items.len();
                 let tip = if count > 0 {
-                    format!("Панель предпросмотра · объектов: {count} (Ctrl+Shift+I)")
+                    i18n::tn("shell.preview_toggle.tooltip_count", count)
                 } else {
-                    "Панель предпросмотра и объектов (Ctrl+Shift+I)".to_string()
+                    i18n::t("shell.preview_toggle.tooltip_empty").to_string()
                 };
                 self.preview_toggle_btn.set_tooltip_text(Some(&tip));
                 self.preview_toggle_btn.set_visible(true);
@@ -320,9 +346,8 @@ impl MainWindow {
                 self.preview_pane.set_session_edited_paths(&session_edited);
             }
             None => {
-                self.preview_toggle_btn.set_tooltip_text(Some(
-                    "Рабочая панель: Просмотр, Файлы, Git, Терминал (Ctrl+Shift+I)",
-                ));
+                self.preview_toggle_btn
+                    .set_tooltip_text(Some(i18n::t("shell.preview_toggle.tooltip")));
                 self.preview_toggle_btn.set_visible(true);
                 self.preview_pane.clear_session_data();
                 self.preview_pane.set_session_edited_paths(&[]);
@@ -347,7 +372,12 @@ impl MainWindow {
                         session_cwd.cloned().unwrap_or_else(|| st.cwd.clone()),
                     )
                 };
-                self.open_subagent_session(conv_id, parent_sid, "Субагент".to_string(), cwd);
+                self.open_subagent_session(
+                    conv_id,
+                    parent_sid,
+                    i18n::t("shell.window.subagent_fallback").to_string(),
+                    cwd,
+                );
                 return;
             }
         }

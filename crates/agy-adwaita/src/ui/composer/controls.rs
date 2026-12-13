@@ -5,6 +5,7 @@ use gtk4 as gtk;
 use gtk::prelude::*;
 use serde_json::Value;
 
+use crate::i18n;
 use crate::state::{ComposerAttachment, SendKeyPref};
 
 use super::{Composer, ComposerEvent, emit_composer_event};
@@ -40,7 +41,7 @@ pub(super) fn build_action_row() -> ActionRowWidgets {
     let plus_btn = gtk::MenuButton::builder()
         .icon_name("agy-plus-symbolic")
         .popover(&plus_popover)
-        .tooltip_text("Добавить контекст, файл, изображение или команду (+)")
+        .tooltip_text(i18n::t("shell.composer.plus_tooltip"))
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
         .focus_on_click(false)
@@ -66,7 +67,7 @@ pub(super) fn build_action_row() -> ActionRowWidgets {
 
     let action_btn = gtk::Button::builder()
         .icon_name("agy-arrow-up-symbolic")
-        .tooltip_text("Отправить (Enter)")
+        .tooltip_text(i18n::t("shell.composer.send_default_tooltip"))
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
         .width_request(32)
@@ -172,7 +173,7 @@ impl Composer {
                     let dropdown = gtk::DropDown::builder()
                         .model(&model)
                         .focus_on_click(false)
-                        .tooltip_text("Режим работы агента")
+                        .tooltip_text(i18n::t("shell.composer.agent_mode_tooltip"))
                         .css_classes(["composer-dropdown"])
                         .build();
 
@@ -243,8 +244,8 @@ impl Composer {
         // 1. `@` Mention files/rules/skills
         let b_at = add_item(
             "agy-paperclip-symbolic",
-            "Упомянуть контекст (@)",
-            "Файлы проекта, правила и навыки",
+            i18n::t("shell.composer.ac.mention_header"),
+            i18n::t("shell.composer.action.mention_sub"),
         );
         {
             let this = self.clone();
@@ -259,8 +260,8 @@ impl Composer {
         // 2. `/` Slash command
         let b_slash = add_item(
             "agy-puzzle-symbolic",
-            "Команды и навыки (/)",
-            "Slash-команды агента и быстрые действия",
+            i18n::t("shell.composer.ac.slash_header"),
+            i18n::t("shell.composer.action.slash_sub"),
         );
         {
             let this = self.clone();
@@ -282,8 +283,8 @@ impl Composer {
         // 3. `!` Shell command mode
         let b_bang = add_item(
             "agy-terminal-symbolic",
-            "Команда терминала (!)",
-            "Выполнить локально и показать вывод в чате",
+            i18n::t("shell.composer.action.run_shell_title"),
+            i18n::t("shell.composer.action.run_shell_sub"),
         );
         {
             let this = self.clone();
@@ -300,8 +301,8 @@ impl Composer {
         // 4. Attach file from disk
         let b_file = add_item(
             "agy-file-plus-symbolic",
-            "Прикрепить файл…",
-            "Вложить текст или код в контекст",
+            i18n::t("shell.composer.action.attach_file_title"),
+            i18n::t("shell.composer.action.attach_file_sub"),
         );
         {
             let this = self.clone();
@@ -315,8 +316,8 @@ impl Composer {
         // 5. Attach image from disk
         let b_img = add_item(
             "agy-photo-plus-symbolic",
-            "Прикрепить изображение…",
-            "PNG/JPG/WebP (также Ctrl+V или перетаскивание)",
+            i18n::t("shell.composer.action.attach_image_title"),
+            i18n::t("shell.composer.action.attach_image_sub"),
         );
         {
             let this = self.clone();
@@ -330,8 +331,8 @@ impl Composer {
         // 6. Attach Git diff
         let b_diff = add_item(
             "agy-edit-symbolic",
-            "Прикрепить Git diff",
-            "Добавить текущие изменения репозитория",
+            i18n::t("shell.composer.action.attach_diff_title"),
+            i18n::t("shell.composer.action.attach_diff_sub"),
         );
         {
             let this = self.clone();
@@ -341,7 +342,7 @@ impl Composer {
                 let cwd = this.cwd.borrow().clone();
                 this.add_attachment(ComposerAttachment::GitDiff {
                     cwd,
-                    label: "Git diff".to_string(),
+                    label: i18n::t("shell.composer.git_diff_label").to_string(),
                 });
                 this.focus_input();
             });
@@ -353,20 +354,20 @@ impl Composer {
             self.action_btn
                 .set_icon_name("agy-player-stop-symbolic");
             self.action_btn
-                .set_tooltip_text(Some("Остановить генерацию (Esc)"));
+                .set_tooltip_text(Some(i18n::t("shell.composer.stop_tooltip")));
             self.action_btn.remove_css_class("suggested-action");
             self.action_btn.remove_css_class("composer-send-idle");
             self.action_btn.add_css_class("destructive-action");
         } else if self.shell_mode.get() {
             self.action_btn.set_icon_name("agy-terminal-symbolic");
             self.action_btn
-                .set_tooltip_text(Some("Выполнить команду в терминале (Enter)"));
+                .set_tooltip_text(Some(i18n::t("shell.composer.shell_run_tooltip")));
             self.action_btn.remove_css_class("destructive-action");
         } else {
             self.action_btn.set_icon_name("agy-arrow-up-symbolic");
             let tip = match self.send_key.get() {
-                SendKeyPref::Enter => "Отправить (Enter, перенос — Shift+Enter)",
-                SendKeyPref::CtrlEnter => "Отправить (Ctrl+Enter)",
+                SendKeyPref::Enter => i18n::t("shell.composer.send_enter_tooltip"),
+                SendKeyPref::CtrlEnter => i18n::t("shell.composer.send_ctrl_enter_tooltip"),
             };
             self.action_btn.set_tooltip_text(Some(tip));
             self.action_btn.remove_css_class("destructive-action");

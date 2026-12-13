@@ -10,6 +10,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use crate::fuzzy::rank_matches;
+use crate::i18n;
 
 #[derive(Debug, Clone)]
 pub enum PaletteAction {
@@ -51,8 +52,8 @@ pub fn present_command_palette<F>(
 {
     present_palette_dialog(
         parent,
-        "Палитра команд",
-        "Поиск команд, файлов, проектов и чатов…",
+        i18n::t("shell.palette.title"),
+        i18n::t("shell.palette.search_placeholder"),
         items,
         on_activate,
     );
@@ -68,8 +69,8 @@ pub fn present_file_palette<F>(
 {
     present_palette_dialog(
         parent,
-        "Открыть файл",
-        "Имя или путь файла в проекте…",
+        i18n::t("shell.palette.open_file_title"),
+        i18n::t("shell.palette.open_file_placeholder"),
         items,
         on_activate,
     );
@@ -292,48 +293,53 @@ fn present_palette_dialog<F>(
 /// Presents a clean Libadwaita keyboard shortcuts overview dialog (`Ctrl+?` / `F1`).
 pub fn present_shortcuts_dialog(parent: &adw::ApplicationWindow) {
     let dialog = adw::PreferencesDialog::builder()
-        .title("Горячие клавиши")
+        .title(i18n::t("shell.shortcuts.title"))
         .content_width(520)
         .content_height(520)
         .build();
 
     let page = adw::PreferencesPage::new();
 
+    let nav_title = glib::markup_escape_text(i18n::t("shell.shortcuts.group.navigation"));
     let nav_group = adw::PreferencesGroup::builder()
-        .title("Навигация и окна")
+        .title(nav_title.as_str())
         .build();
+    let chat_title = glib::markup_escape_text(i18n::t("shell.shortcuts.group.chat"));
     let chat_group = adw::PreferencesGroup::builder()
-        .title("Чат и ввод")
+        .title(chat_title.as_str())
         .build();
 
     let add_row = |group: &adw::PreferencesGroup, title: &str, accel: &str| {
-        let row = adw::ActionRow::builder().title(title).build();
+        let row = adw::ActionRow::builder()
+            .title(title)
+            .use_markup(false)
+            .build();
         let lbl = gtk::ShortcutLabel::new(accel);
         lbl.set_valign(gtk::Align::Center);
         row.add_suffix(&lbl);
         group.add(&row);
     };
 
-    add_row(&nav_group, "Палитра команд", "<Primary>k");
-    add_row(&nav_group, "Быстрый поиск файла", "<Primary>p");
-    add_row(&nav_group, "Новый чат", "<Primary>n");
-    add_row(&nav_group, "Показать / скрыть сайдбар", "<Primary>b");
-    add_row(&nav_group, "Правая панель (Просмотр / Файлы / Git)", "<Primary><Shift>i");
-    add_row(&nav_group, "Дерево файлов проекта", "<Primary><Shift>e");
-    add_row(&nav_group, "Показать / скрыть нижний терминал", "<Primary>grave");
-    add_row(&nav_group, "Закрыть активную вкладку предпросмотра", "<Primary>w");
-    add_row(&nav_group, "Сохранить файл в редакторе", "<Primary>s");
-    add_row(&nav_group, "Поиск в открытом файле", "<Primary>f");
-    add_row(&nav_group, "Поиск по чатам в сайдбаре", "<Primary><Shift>f");
-    add_row(&nav_group, "Лимиты аккаунта и статистика", "<Primary><Shift>u");
-    add_row(&nav_group, "Настройки приложения", "<Primary>comma");
+    add_row(&nav_group, i18n::t("shell.shortcuts.command_palette"), "<Primary>k");
+    add_row(&nav_group, i18n::t("shell.shortcuts.quick_open"), "<Primary>p");
+    add_row(&nav_group, i18n::t("shell.shortcuts.new_chat"), "<Primary>n");
+    add_row(&nav_group, i18n::t("shell.shortcuts.toggle_sidebar"), "<Primary>b");
+    add_row(&nav_group, i18n::t("shell.shortcuts.toggle_preview"), "<Primary><Shift>i");
+    add_row(&nav_group, i18n::t("shell.shortcuts.project_files"), "<Primary><Shift>e");
+    add_row(&nav_group, i18n::t("shell.shortcuts.toggle_terminal"), "<Primary>grave");
+    add_row(&nav_group, i18n::t("shell.shortcuts.close_preview_tab"), "<Primary>w");
+    add_row(&nav_group, i18n::t("shell.shortcuts.save_file"), "<Primary>s");
+    add_row(&nav_group, i18n::t("shell.shortcuts.find_in_file"), "<Primary>f");
+    add_row(&nav_group, i18n::t("shell.shortcuts.search_chats"), "<Primary><Shift>f");
+    add_row(&nav_group, i18n::t("shell.shortcuts.stats"), "<Primary><Shift>u");
+    add_row(&nav_group, i18n::t("shell.shortcuts.preferences"), "<Primary>comma");
 
-    add_row(&chat_group, "Фокус на поле ввода", "<Primary>l");
-    add_row(&chat_group, "Остановить генерацию", "Escape");
-    add_row(&chat_group, "Вставить изображение из буфера", "<Primary>v");
-    add_row(&chat_group, "Упомянуть файл / правило / навык", "at");
-    add_row(&chat_group, "Слэш-команды и навыки", "slash");
-    add_row(&chat_group, "Локальная shell-команда", "exclam");
+    add_row(&chat_group, i18n::t("shell.shortcuts.focus_input"), "<Primary>l");
+    add_row(&chat_group, i18n::t("shell.shortcuts.stop_generation"), "Escape");
+    add_row(&chat_group, i18n::t("shell.shortcuts.paste_image"), "<Primary>v");
+    add_row(&chat_group, i18n::t("shell.shortcuts.mention"), "at");
+    add_row(&chat_group, i18n::t("shell.shortcuts.slash_commands"), "slash");
+    add_row(&chat_group, i18n::t("shell.shortcuts.shell_command"), "exclam");
 
     page.add(&nav_group);
     page.add(&chat_group);

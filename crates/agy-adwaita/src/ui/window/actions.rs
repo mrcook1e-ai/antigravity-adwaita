@@ -11,6 +11,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use crate::i18n;
 use crate::state::{
     AgyCliSettings, AppSettings, PreviewItem, PreviewObjectKind, compact_path, folder_display_name,
 };
@@ -96,14 +97,12 @@ impl MainWindow {
     fn confirm_close_window_with_dirty_tabs(&self, prompt_open: Rc<Cell<bool>>) {
         let count = self.preview_pane.dirty_tab_ids().len();
         let dialog = adw::AlertDialog::builder()
-            .heading("Сохранить изменения перед выходом?")
-            .body(format!(
-                "В открытых вкладках есть несохранённые правки ({count})."
-            ))
+            .heading(i18n::t("shell.dialog.unsaved_close.heading"))
+            .body(i18n::tn("shell.dialog.unsaved_close.body", count))
             .build();
-        dialog.add_response("cancel", "Отмена");
-        dialog.add_response("discard", "Не сохранять");
-        dialog.add_response("save", "Сохранить все");
+        dialog.add_response("cancel", i18n::t("shell.dialog.cancel"));
+        dialog.add_response("discard", i18n::t("shell.dialog.discard"));
+        dialog.add_response("save", i18n::t("shell.dialog.save_all"));
         dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
         dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("save"));
@@ -228,13 +227,14 @@ impl MainWindow {
     pub(super) fn confirm_remove_workspace(&self, path: PathBuf) {
         let name = folder_display_name(&path);
         let dialog = adw::AlertDialog::builder()
-            .heading("Убрать проект из списка?")
-            .body(format!(
-                "«{name}» пропадёт из боковой панели. Папка на диске и история чатов не удаляются — проект можно добавить снова."
+            .heading(i18n::t("shell.dialog.remove_project.heading"))
+            .body(i18n::tf(
+                "shell.dialog.remove_project.body",
+                &[("name", &name)],
             ))
             .build();
-        dialog.add_response("cancel", "Отмена");
-        dialog.add_response("remove", "Убрать");
+        dialog.add_response("cancel", i18n::t("shell.dialog.cancel"));
+        dialog.add_response("remove", i18n::t("shell.dialog.remove"));
         dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
@@ -275,21 +275,28 @@ impl MainWindow {
 
     pub(super) fn confirm_revert_git_file(&self, rel_path: String, untracked: bool) {
         let heading = if untracked {
-            "Удалить неотслеживаемый файл?"
+            i18n::t("shell.dialog.revert_untracked.heading")
         } else {
-            "Отменить изменения в файле?"
+            i18n::t("shell.dialog.revert_file.heading")
         };
         let body = if untracked {
-            format!("Файл «{rel_path}» будет безвозвратно удалён с диска.")
+            i18n::tf("shell.dialog.revert_untracked.body", &[("path", &rel_path)])
         } else {
-            format!("Все незафиксированные изменения в «{rel_path}» будут потеряны.")
+            i18n::tf("shell.dialog.revert_file.body", &[("path", &rel_path)])
         };
         let dialog = adw::AlertDialog::builder()
             .heading(heading)
             .body(&body)
             .build();
-        dialog.add_response("cancel", "Отмена");
-        dialog.add_response("revert", if untracked { "Удалить" } else { "Отменить" });
+        dialog.add_response("cancel", i18n::t("shell.dialog.cancel"));
+        dialog.add_response(
+            "revert",
+            if untracked {
+                i18n::t("shell.dialog.delete")
+            } else {
+                i18n::t("shell.dialog.revert")
+            },
+        );
         dialog.set_response_appearance("revert", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
@@ -307,7 +314,7 @@ impl MainWindow {
 
     pub(super) fn open_folder_dialog(&self) {
         let dialog = gtk::FileDialog::builder()
-            .title("Добавить папку проекта")
+            .title(i18n::t("shell.sidebar.add_project_tooltip"))
             .modal(true)
             .build();
 
@@ -485,13 +492,16 @@ impl MainWindow {
     fn apply_connection_settings(&self, new_settings: AppSettings, new_cli: AgyCliSettings) {
         if let Err(err) = new_cli.save() {
             tracing::warn!(%err, "failed to save agy settings.json");
-            self.show_toast(&format!("Не удалось сохранить settings.json: {err}"));
+            self.show_toast(&i18n::tf(
+                "shell.toast.save_cli_settings_err",
+                &[("err", &err.to_string())],
+            ));
         }
         self.apply_live_settings(new_settings);
         self.state.borrow_mut().config.use_mock = false;
         self.reconnect_backend();
         self.refresh_quota();
-        self.show_toast("Настройки сохранены — переподключение ACP…");
+        self.show_toast(i18n::t("shell.toast.settings_saved_reconnecting"));
     }
 
     fn restore_hidden_sessions(&self) -> usize {
@@ -512,7 +522,7 @@ impl MainWindow {
             self.backend.list_sessions(None);
         }
         if restored > 0 {
-            self.show_toast(&format!("Восстановлено скрытых чатов: {restored}"));
+            self.show_toast(&i18n::tn("shell.toast.restored_hidden_chats", restored));
         }
         restored
     }
@@ -526,7 +536,10 @@ impl MainWindow {
             }
             if let Err(err) = std::fs::write(&path, "{}\n") {
                 tracing::warn!(path = %path.display(), %err, "failed to create default config file");
-                self.show_toast(&format!("Не удалось создать файл настроек: {err}"));
+                self.show_toast(&i18n::tf(
+                    "shell.toast.create_config_err",
+                    &[("err", &err.to_string())],
+                ));
                 return;
             }
         }
@@ -605,10 +618,17 @@ impl MainWindow {
 
         match next_attempt {
             Some((delay_secs, attempt, max_attempts)) => {
-                self.banner.set_title(&format!(
-                    "{base_reason} · Повтор через {delay_secs}с ({attempt}/{max_attempts})"
+                self.banner.set_title(&i18n::tf(
+                    "shell.banner.reconnecting",
+                    &[
+                        ("reason", base_reason),
+                        ("secs", &delay_secs.to_string()),
+                        ("attempt", &attempt.to_string()),
+                        ("max", &max_attempts.to_string()),
+                    ],
                 ));
-                self.banner.set_button_label(Some("Переподключить сейчас"));
+                self.banner
+                    .set_button_label(Some(i18n::t("shell.banner.reconnect_now")));
                 let w_weak = self.downgrade();
                 let win_weak = self.window.downgrade();
                 let id = glib::timeout_add_local_once(Duration::from_secs(delay_secs), move || {
@@ -628,9 +648,12 @@ impl MainWindow {
                 *self.reconnect_timer.borrow_mut() = Some(id);
             }
             None => {
+                self.banner.set_title(&i18n::tf(
+                    "shell.banner.reconnect_stopped",
+                    &[("reason", base_reason)],
+                ));
                 self.banner
-                    .set_title(&format!("{base_reason} · Автопереподключение остановлено"));
-                self.banner.set_button_label(Some("Переподключить"));
+                    .set_button_label(Some(i18n::t("shell.banner.reconnect")));
             }
         }
     }
@@ -642,7 +665,8 @@ impl MainWindow {
             st.reconnect_attempts = 0;
             st.config.clone()
         };
-        self.banner.set_button_label(Some("Переподключить"));
+        self.banner
+            .set_button_label(Some(i18n::t("shell.banner.reconnect")));
         self.backend.connect(cfg);
     }
 }

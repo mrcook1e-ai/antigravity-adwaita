@@ -3,6 +3,7 @@ use std::rc::Rc;
 use gtk4 as gtk;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::{GitRepoInfo, folder_display_name};
 
 use super::{Composer, ComposerEvent, ComposerEventHandler, emit_composer_event};
@@ -96,7 +97,7 @@ impl Composer {
         let wt_label_text = if repo.is_secondary_worktree() {
             "Worktree"
         } else {
-            "Local"
+            i18n::t("shell.composer.git_worktree_local")
         };
         let wt_inner = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -123,7 +124,7 @@ impl Composer {
             .build();
 
         let wt_hdr = gtk::Label::builder()
-            .label("Рабочие копии (Git Worktree)")
+            .label(i18n::t("shell.composer.git_worktree_header"))
             .halign(gtk::Align::Start)
             .margin_start(4)
             .margin_bottom(2)
@@ -159,14 +160,14 @@ impl Composer {
             append_create_entry_row(
                 &wt_pop_box,
                 &wt_pop,
-                "Новая ветка worktree…",
-                "Создать новый Git worktree",
+                i18n::t("shell.composer.git_worktree_create_placeholder"),
+                i18n::t("shell.composer.git_worktree_create_tooltip"),
                 Rc::clone(&self.event_handler),
                 ComposerEvent::CreateWorktree,
             );
         } else {
             let hint = gtk::Label::builder()
-                .label("Репозиторий без коммитов — worktree доступен после первого коммита")
+                .label(i18n::t("shell.composer.git_worktree_unborn_hint"))
                 .halign(gtk::Align::Start)
                 .xalign(0.0)
                 .wrap(true)
@@ -181,7 +182,7 @@ impl Composer {
             .child(&wt_inner)
             .popover(&wt_pop)
             .focus_on_click(false)
-            .tooltip_text("Среда выполнения и Git worktree")
+            .tooltip_text(i18n::t("shell.composer.git_worktree_tooltip"))
             .css_classes(["flat", "composer-git-btn"])
             .build();
         self.worktree_box.append(&wt_menu_btn);
@@ -200,7 +201,7 @@ impl Composer {
         }
 
         let branch_label_txt = if repo.is_unborn {
-            format!("{curr} (новый)")
+            i18n::tf("shell.composer.git_branch_unborn", &[("branch", curr)])
         } else if repo.is_detached {
             format!("@{curr}")
         } else {
@@ -241,8 +242,8 @@ impl Composer {
         append_create_entry_row(
             &branch_pop_box,
             &branch_pop,
-            "Новая ветка…",
-            "Создать и переключить ветку (git checkout -b)",
+            i18n::t("shell.composer.git_branch_create_placeholder"),
+            i18n::t("shell.composer.git_branch_create_tooltip"),
             Rc::clone(&self.event_handler),
             ComposerEvent::CreateBranch,
         );
@@ -268,7 +269,7 @@ impl Composer {
             .child(&br_btn_inner)
             .popover(&branch_pop)
             .focus_on_click(false)
-            .tooltip_text("Переключить или создать ветку Git")
+            .tooltip_text(i18n::t("shell.composer.git_branch_tooltip"))
             .css_classes(["flat", "composer-git-btn"])
             .build();
         self.branch_box.append(&br_menu_btn);
@@ -294,13 +295,13 @@ impl Composer {
 
         let dirty = repo.dirty_count();
         let status_label = if dirty > 0 {
-            format!("• {dirty} изм.")
+            i18n::tn("shell.composer.git_dirty", dirty)
         } else {
-            "чисто".to_string()
+            i18n::t("shell.composer.git_clean").to_string()
         };
         let status_btn = gtk::Button::builder()
             .label(&status_label)
-            .tooltip_text("Открыть вкладку изменений Git в боковой панели")
+            .tooltip_text(i18n::t("shell.composer.git_status_tooltip"))
             .focus_on_click(false)
             .css_classes(if dirty > 0 {
                 vec!["flat", "caption", "composer-git-dirty-btn"]

@@ -4,6 +4,8 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use crate::i18n;
+
 use super::helpers::{apply_quota_alert_text_class, apply_quota_bar_class, clear_box};
 use super::StatsDashboardData;
 
@@ -18,7 +20,7 @@ pub(super) fn render_quotas(quotas_box: &gtk::Box, data: &StatsDashboardData) {
             .build();
         let ic = gtk::Image::from_icon_name("agy-alert-triangle-symbolic");
         let lbl = gtk::Label::builder()
-            .label(format!("Не удалось загрузить лимиты: {err}"))
+            .label(i18n::tf("shell.stats.quotas.load_err", &[("err", err)]))
             .halign(gtk::Align::Start)
             .xalign(0.0)
             .wrap(true)
@@ -31,8 +33,9 @@ pub(super) fn render_quotas(quotas_box: &gtk::Box, data: &StatsDashboardData) {
 
     let Some(quota) = &data.quota else {
         if data.quota_loading || data.quota_error.is_none() {
+            let group_title = gtk::glib::markup_escape_text(i18n::t("shell.stats.quotas.title"));
             let group = adw::PreferencesGroup::builder()
-                .title("Лимиты аккаунта")
+                .title(group_title.as_str())
                 .build();
             let row_box = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
@@ -47,14 +50,14 @@ pub(super) fn render_quotas(quotas_box: &gtk::Box, data: &StatsDashboardData) {
                 row_box.append(&adw::Spinner::new());
                 row_box.append(
                     &gtk::Label::builder()
-                        .label("Загрузка лимитов…")
+                        .label(i18n::t("shell.stats.quotas.loading"))
                         .css_classes(["dim-label"])
                         .build(),
                 );
             } else {
                 row_box.append(
                     &gtk::Label::builder()
-                        .label("Нажмите «Обновить» в заголовке для загрузки лимитов.")
+                        .label(i18n::t("shell.stats.quotas.placeholder"))
                         .halign(gtk::Align::Start)
                         .xalign(0.0)
                         .wrap(true)
@@ -123,9 +126,9 @@ fn make_quota_bucket_row(bucket: &QuotaBucket) -> gtk::ListBoxRow {
         .build();
 
     let heading = if bucket.is_five_hour() {
-        "5-часовой лимит"
+        i18n::t("shell.stats.quotas.five_hour")
     } else if bucket.is_weekly() {
-        "Недельный лимит"
+        i18n::t("shell.stats.quotas.weekly")
     } else {
         bucket.name.as_str()
     };
@@ -171,8 +174,9 @@ fn make_quota_bucket_row(bucket: &QuotaBucket) -> gtk::ListBoxRow {
         .css_classes(["dim-label", "caption"])
         .build();
 
+    let used_pct = format!("{:.1}", bucket.used_percent());
     let used_lbl = gtk::Label::builder()
-        .label(format!("Использовано {:.1}%", bucket.used_percent()))
+        .label(i18n::tf("shell.stats.quotas.used_pct", &[("pct", &used_pct)]))
         .halign(gtk::Align::End)
         .css_classes(["dim-label", "caption", "numeric"])
         .build();
@@ -192,6 +196,10 @@ fn make_quota_bucket_row(bucket: &QuotaBucket) -> gtk::ListBoxRow {
 }
 
 fn format_reset_hint(bucket: &QuotaBucket) -> String {
+    format_reset_hint_for(bucket, i18n::current_lang())
+}
+
+fn format_reset_hint_for(bucket: &QuotaBucket, lang: i18n::Lang) -> String {
     let lower = bucket.description.to_ascii_lowercase();
     let rest_opt = lower
         .find("refreshes in ")
@@ -203,17 +211,66 @@ fn format_reset_hint(bucket: &QuotaBucket) -> String {
         });
     if let Some(rest_raw) = rest_opt {
         let rest = rest_raw.trim_end_matches('.');
-        let ru = rest
-            .replace("days", "дн.")
-            .replace("day", "д.")
-            .replace("hours", "ч.")
-            .replace("hour", "ч.")
-            .replace("minutes", "мин.")
-            .replace("minute", "мин.");
-        return format!("Обновится через {ru}");
+        let localized = rest
+            .replace("days", i18n::t_for(lang, "shell.stats.unit.days"))
+            .replace("day", i18n::t_for(lang, "shell.stats.unit.day"))
+            .replace("hours", i18n::t_for(lang, "shell.stats.unit.hours"))
+            .replace("hour", i18n::t_for(lang, "shell.stats.unit.hour"))
+            .replace("minutes", i18n::t_for(lang, "shell.stats.unit.minutes"))
+            .replace("minute", i18n::t_for(lang, "shell.stats.unit.minute"));
+        return i18n::tf_for(
+            lang,
+            "shell.stats.quotas.refreshes_in",
+            &[("duration", &localized)],
+        );
     }
     if let Some(ts) = &bucket.reset_time {
-        return format!("Сброс: {ts}");
+        return i18n::tf_for(lang, "shell.stats.quotas.reset_at", &[("time", ts)]);
     }
     bucket.description.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use agy_acp::QuotaBucket;
+
+    use crate::i18n::Lang;
+
+    use super::format_reset_hint_for;
+
+    #[test]
+    fn formats_reset_hint_across_en_ru_and_zh_cn() {
+        let bucket = QuotaBucket {
+            id: "5h".into(),
+            name: "5h".into(),
+            description: "Refreshes in 2 hours 15 minutes.".into(),
+            window: "5h".into(),
+            remaining_fraction: 0.75,
+            reset_time: None,
+        };
+        assert_eq!(
+            format_reset_hint_for(&bucket, Lang::En),
+            "Refreshes in 2 hours 15 minutes"
+        );
+        assert_eq!(
+            format_reset_hint_for(&bucket, Lang::Ru),
+            "Обновится через 2 ч. 15 мин."
+        );
+        assert_eq!(
+            format_reset_hint_for(&bucket, Lang::ZhCn),
+            "刷新倒计时：2 小时 15 分钟"
+        );
+
+        let fallback = QuotaBucket {
+            description: String::new(),
+            reset_time: Some("18:00".into()),
+            ..bucket
+        };
+        assert_eq!(format_reset_hint_for(&fallback, Lang::En), "Resets: 18:00");
+        assert_eq!(format_reset_hint_for(&fallback, Lang::Ru), "Сброс: 18:00");
+        assert_eq!(
+            format_reset_hint_for(&fallback, Lang::ZhCn),
+            "重置时间：18:00"
+        );
+    }
 }

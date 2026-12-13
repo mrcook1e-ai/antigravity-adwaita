@@ -6,6 +6,7 @@ use std::rc::Rc;
 use gtk4 as gtk;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::{compact_path, folder_display_name};
 
 use super::session_row::{SessionRowWidgets, apply_listbox_row_cap};
@@ -129,14 +130,17 @@ pub(super) fn build_project_section(
 
     let new_in_proj_btn = gtk::Button::builder()
         .icon_name("agy-plus-symbolic")
-        .tooltip_text(format!("Новый чат в {}", folder_display_name(path)))
+        .tooltip_text(i18n::tf(
+            "shell.sidebar.new_chat_in_project_tooltip",
+            &[("project", &folder_display_name(path))],
+        ))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "sidebar-row-action-btn"])
         .build();
 
     let menu_btn = gtk::Button::builder()
         .icon_name("agy-dots-symbolic")
-        .tooltip_text("Действия с проектом")
+        .tooltip_text(i18n::t("shell.sidebar.project_actions_tooltip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "sidebar-row-action-btn"])
         .build();
@@ -160,7 +164,7 @@ pub(super) fn build_project_section(
     sidebar.wire_listbox_selection(&list_box);
 
     let more_btn = gtk::Button::builder()
-        .label("Показать ещё")
+        .label(i18n::t("shell.sidebar.show_more"))
         .halign(gtk::Align::Start)
         .focus_on_click(false)
         .visible(false)
@@ -169,7 +173,7 @@ pub(super) fn build_project_section(
 
     // Quiet empty state so a project without chats never looks broken
     let empty_btn = gtk::Button::builder()
-        .label("Нет чатов · начать новый")
+        .label(i18n::t("shell.sidebar.empty_project"))
         .halign(gtk::Align::Start)
         .focus_on_click(false)
         .visible(false)
@@ -369,7 +373,11 @@ pub(super) fn show_project_menu(
         btn
     };
 
-    let new_btn = add_item("agy-plus-symbolic", "Новый чат в проекте", false);
+    let new_btn = add_item(
+        "agy-plus-symbolic",
+        i18n::t("shell.sidebar.new_chat_in_project"),
+        false,
+    );
     {
         let eh = Rc::clone(&sidebar.event_handler);
         let p = path.to_path_buf();
@@ -383,11 +391,19 @@ pub(super) fn show_project_menu(
     menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
     for (icon, label, action) in [
-        ("agy-files-symbolic", "Открыть в «Файлах»", ProjectAction::OpenFiles),
-        ("agy-terminal-symbolic", "Открыть терминал здесь", ProjectAction::OpenTerminal),
+        (
+            "agy-files-symbolic",
+            i18n::t("shell.sidebar.open_files"),
+            ProjectAction::OpenFiles,
+        ),
+        (
+            "agy-terminal-symbolic",
+            i18n::t("shell.sidebar.open_terminal"),
+            ProjectAction::OpenTerminal,
+        ),
         (
             "agy-external-link-symbolic",
-            "Открыть в файловом менеджере",
+            i18n::t("shell.sidebar.open_external"),
             ProjectAction::OpenExternal,
         ),
     ] {
@@ -401,7 +417,11 @@ pub(super) fn show_project_menu(
         });
     }
 
-    let copy_btn = add_item("agy-copy-symbolic", "Копировать путь", false);
+    let copy_btn = add_item(
+        "agy-copy-symbolic",
+        i18n::t("shell.sidebar.copy_path"),
+        false,
+    );
     {
         let p = path.to_path_buf();
         let pop = popover.clone();
@@ -420,9 +440,9 @@ pub(super) fn show_project_menu(
             "agy-chevron-right-symbolic"
         },
         if is_collapsed {
-            "Развернуть чаты"
+            i18n::t("shell.sidebar.expand_chats")
         } else {
-            "Свернуть чаты"
+            i18n::t("shell.sidebar.collapse_chats")
         },
         false,
     );
@@ -438,10 +458,14 @@ pub(super) fn show_project_menu(
 
     menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
-    let remove_btn = add_item("agy-minus-symbolic", "Убрать из списка…", true);
+    let remove_btn = add_item(
+        "agy-minus-symbolic",
+        i18n::t("shell.sidebar.remove_from_list"),
+        true,
+    );
     remove_btn.set_sensitive(can_remove);
     if !can_remove {
-        remove_btn.set_tooltip_text(Some("Нельзя убрать единственный проект"));
+        remove_btn.set_tooltip_text(Some(i18n::t("shell.sidebar.remove_only_project_tooltip")));
     }
     {
         let eh = Rc::clone(&sidebar.event_handler);

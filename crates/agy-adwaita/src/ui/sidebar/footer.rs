@@ -6,6 +6,8 @@ use gtk4 as gtk;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+use crate::i18n;
+
 use super::{
     ConnectionState, SidebarAccountData, SidebarEvent, SidebarEventHandler, emit_sidebar_event,
 };
@@ -13,10 +15,10 @@ use super::{
 impl ConnectionState {
     fn status_label(self) -> &'static str {
         match self {
-            Self::Connecting => "Подключение…",
-            Self::Connected => "Подключён",
-            Self::Error => "Ошибка ACP",
-            Self::Disconnected => "Отключено",
+            Self::Connecting => i18n::t("shell.sidebar.conn.connecting"),
+            Self::Connected => i18n::t("shell.sidebar.conn.connected"),
+            Self::Error => i18n::t("shell.sidebar.conn.error"),
+            Self::Disconnected => i18n::t("shell.sidebar.conn.disconnected"),
         }
     }
 
@@ -155,7 +157,7 @@ pub(super) fn build_footer() -> FooterWidgets {
 
     let spinner = adw::Spinner::new();
     let status_label = gtk::Label::builder()
-        .label("Подключение…")
+        .label(i18n::t("shell.sidebar.conn.connecting"))
         .halign(gtk::Align::Start)
         .xalign(0.0)
         .width_chars(0)
@@ -204,7 +206,7 @@ pub(super) fn build_footer() -> FooterWidgets {
         .focus_on_click(false)
         .halign(gtk::Align::Fill)
         .hexpand(true)
-        .tooltip_text("Аккаунт и подключение ACP")
+        .tooltip_text(i18n::t("shell.sidebar.account_tooltip"))
         .css_classes(["flat", "sidebar-account-btn"])
         .build();
 
@@ -224,8 +226,14 @@ pub(super) fn build_footer() -> FooterWidgets {
             .css_classes(["flat", "sidebar-footer-icon-btn"])
             .build()
     };
-    let settings_btn = make_footer_icon("agy-settings-symbolic", "Настройки (Ctrl+,)");
-    let ext_btn = make_footer_icon("agy-mcp-symbolic", "MCP-серверы, навыки и плагины");
+    let settings_btn = make_footer_icon(
+        "agy-settings-symbolic",
+        i18n::t("shell.sidebar.settings_tooltip"),
+    );
+    let ext_btn = make_footer_icon(
+        "agy-mcp-symbolic",
+        i18n::t("shell.sidebar.extensions_tooltip"),
+    );
 
     let spacer = gtk::Box::builder().hexpand(true).build();
 
@@ -249,7 +257,7 @@ pub(super) fn build_footer() -> FooterWidgets {
 
     let stats_btn = gtk::Button::builder()
         .child(&stats_inner)
-        .tooltip_text("Лимиты и статистика (Ctrl+Shift+U)")
+        .tooltip_text(i18n::t("shell.sidebar.quotas_stats_tooltip"))
         .focus_on_click(false)
         .css_classes(["flat", "sidebar-quota-btn"])
         .build();
@@ -362,13 +370,14 @@ fn refresh_account_strip(footer: &FooterWidgets, state: ConnectionState) {
         state.status_label().to_string()
     } else if data.auth_required {
         footer.avatar_status_badge.add_css_class("acp-badge-off");
-        "Требуется вход".to_string()
+        i18n::t("shell.sidebar.sign_in_required").to_string()
     } else {
         if let Some(cls) = state.badge_css_class() {
             footer.avatar_status_badge.add_css_class(cls);
         }
         match state {
-            ConnectionState::Connected => secondary.unwrap_or_else(|| "Подключён".to_string()),
+            ConnectionState::Connected => secondary
+                .unwrap_or_else(|| i18n::t("shell.sidebar.conn.connected").to_string()),
             _ => state.status_label().to_string(),
         }
     };
@@ -437,7 +446,7 @@ fn update_quota_button(footer: &FooterWidgets, quota: Option<&QuotaSnapshot>) {
         footer.quota_label.set_visible(false);
         footer
             .stats_btn
-            .set_tooltip_text(Some("Лимиты и статистика (Ctrl+Shift+U)"));
+            .set_tooltip_text(Some(i18n::t("shell.sidebar.quotas_stats_tooltip")));
         return;
     };
 
@@ -457,10 +466,16 @@ fn update_quota_button(footer: &FooterWidgets, quota: Option<&QuotaSnapshot>) {
         for g in &q.groups {
             let mut parts = Vec::new();
             if let Some(b5) = g.five_hour() {
-                parts.push(format!("5ч {:.0}%", b5.remaining_percent()));
+                parts.push(i18n::tf(
+                    "shell.sidebar.quota_5h_short",
+                    &[("pct", &format!("{:.0}", b5.remaining_percent()))],
+                ));
             }
             if let Some(bw) = g.weekly() {
-                parts.push(format!("нед {:.0}%", bw.remaining_percent()));
+                parts.push(i18n::tf(
+                    "shell.sidebar.quota_weekly_short",
+                    &[("pct", &format!("{:.0}", bw.remaining_percent()))],
+                ));
             }
             if parts.is_empty()
                 && let Some(first) = g.buckets.first()
@@ -473,12 +488,12 @@ fn update_quota_button(footer: &FooterWidgets, quota: Option<&QuotaSnapshot>) {
         }
     }
     if !lines.is_empty() {
-        lines.push("Лимиты и статистика (Ctrl+Shift+U)".to_string());
+        lines.push(i18n::t("shell.sidebar.quotas_stats_tooltip").to_string());
         footer.stats_btn.set_tooltip_text(Some(&lines.join("\n")));
     } else {
         footer
             .stats_btn
-            .set_tooltip_text(Some("Лимиты и статистика (Ctrl+Shift+U)"));
+            .set_tooltip_text(Some(i18n::t("shell.sidebar.quotas_stats_tooltip")));
     }
 }
 
@@ -581,7 +596,7 @@ fn rebuild_account_popover(
         state.dot_css_class().unwrap_or("acp-status-off")
     };
     let status_text = if data.auth_required {
-        "Требуется авторизация"
+        i18n::t("shell.sidebar.auth_required")
     } else {
         state.status_label()
     };
@@ -672,7 +687,7 @@ fn rebuild_account_popover(
     add_action(
         body,
         Some("agy-gauge-symbolic"),
-        "Лимиты и статистика",
+        i18n::t("shell.sidebar.quotas_stats"),
         None,
         None,
         SidebarEvent::OpenStats,
@@ -680,7 +695,7 @@ fn rebuild_account_popover(
     add_action(
         body,
         Some("agy-settings-symbolic"),
-        "Настройки подключения…",
+        i18n::t("shell.sidebar.connection_settings"),
         None,
         None,
         SidebarEvent::OpenPreferences,
@@ -688,7 +703,7 @@ fn rebuild_account_popover(
     add_action(
         body,
         Some("agy-refresh-symbolic"),
-        "Переподключить ACP",
+        i18n::t("shell.sidebar.reconnect_acp"),
         None,
         None,
         SidebarEvent::Reconnect,
@@ -701,9 +716,9 @@ fn rebuild_account_popover(
         if data.auth_methods.len() == 1 {
             let method = &data.auth_methods[0];
             let label = if data.auth_required {
-                format!("Войти ({})", method.name)
+                i18n::tf("shell.sidebar.sign_in_with", &[("method", &method.name)])
             } else {
-                "Сменить аккаунт…".to_string()
+                i18n::t("shell.sidebar.switch_account_ellipsis").to_string()
             };
             let tip = method.description.as_deref().filter(|d| !d.is_empty());
             add_action(
@@ -730,9 +745,9 @@ fn rebuild_account_popover(
             toggle_row.append(
                 &gtk::Label::builder()
                     .label(if data.auth_required {
-                        "Войти в аккаунт"
+                        i18n::t("shell.sidebar.sign_in")
                     } else {
-                        "Сменить аккаунт"
+                        i18n::t("shell.sidebar.switch_account")
                     })
                     .halign(gtk::Align::Start)
                     .hexpand(true)

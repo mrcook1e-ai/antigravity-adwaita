@@ -7,6 +7,7 @@ use gtk4 as gtk;
 use gtk::glib;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::runtime::BackendEvent;
 use crate::state::{
     AcpProfileKind, PreviewItem, PreviewObjectKind, SessionStatus, SessionSummaryItem,
@@ -163,7 +164,7 @@ impl MainWindow {
                     st.creating_session = false;
                     st.preparing_draft = false;
                     st.draft_session = None;
-                    st.connection_summary = "Подключение к ACP…".to_string();
+                    st.connection_summary = i18n::t("shell.window.connecting").to_string();
                 }
                 self.composer.set_creating_session(false);
                 self.composer.set_connected(false);
@@ -189,20 +190,26 @@ impl MainWindow {
                 };
 
                 let proxy_info = if is_mock {
-                    "Mock-сервер".to_string()
+                    i18n::t("shell.window.mock_server").to_string()
                 } else if let Some(proxy) = &resolved_proxy {
-                    format!("Proxy: {}", proxy.redacted_url())
+                    i18n::tf("shell.acp.proxy_prefix", &[("url", &proxy.redacted_url())])
                 } else {
-                    "Без прокси / системный".to_string()
+                    i18n::t("shell.acp.no_proxy").to_string()
                 };
 
                 let summary = format!("{agent_name} {short_ver} · {proxy_info}");
-                let tooltip = format!(
-                    "{summary}\nCapabilities: image={}, context={}, fork={}, list={}",
-                    capabilities.supports_image(),
-                    capabilities.supports_embedded_context(),
-                    capabilities.supports_fork(),
-                    capabilities.supports_list(),
+                let tooltip = i18n::tf(
+                    "shell.acp.capabilities_tooltip",
+                    &[
+                        ("summary", &summary),
+                        ("image", &capabilities.supports_image().to_string()),
+                        (
+                            "context",
+                            &capabilities.supports_embedded_context().to_string(),
+                        ),
+                        ("fork", &capabilities.supports_fork().to_string()),
+                        ("list", &capabilities.supports_list().to_string()),
+                    ],
                 );
                 let supports_list = capabilities.supports_list();
 
@@ -233,7 +240,8 @@ impl MainWindow {
                 };
                 self.composer.set_supports_image(supports_image);
                 self.composer.set_connected(true);
-                self.banner.set_button_label(Some("Переподключить"));
+                self.banner
+                    .set_button_label(Some(i18n::t("shell.banner.reconnect")));
                 self.banner.set_revealed(false);
                 self.sidebar.set_connection_state(
                     ConnectionState::Connected,
@@ -253,14 +261,17 @@ impl MainWindow {
             }
             BackendEvent::Authenticated { method_id, error } => {
                 if let Some(err) = error {
-                    self.show_toast(&format!("Ошибка входа ({method_id}): {err}"));
+                    self.show_toast(&i18n::tf(
+                        "shell.toast.auth_error",
+                        &[("method", &method_id), ("err", &err)],
+                    ));
                 } else {
                     {
                         let mut st = self.state.borrow_mut();
                         st.auth_required = false;
                         st.account.auth_method = Some(method_id.clone());
                     }
-                    self.show_toast(&format!("Авторизация выполнена ({method_id})"));
+                    self.show_toast(&i18n::tf("shell.toast.auth_ok", &[("method", &method_id)]));
                     self.refresh_quota();
                     self.prepare_draft_session_if_needed();
                     self.sync_stats_and_tray();
@@ -280,11 +291,11 @@ impl MainWindow {
                     st.creating_session = false;
                     st.preparing_draft = false;
                     st.draft_session = None;
-                    st.connection_summary = format!("Ошибка: {msg}");
+                    st.connection_summary = i18n::tf("shell.window.err_prefix", &[("err", &msg)]);
                 }
                 self.composer.set_creating_session(false);
                 self.composer.set_connected(false);
-                let err_title = format!("Ошибка подключения: {msg}");
+                let err_title = i18n::tf("shell.window.conn_err", &[("err", &msg)]);
                 self.banner.set_title(&err_title);
                 self.banner.set_revealed(true);
                 self.sidebar
@@ -319,9 +330,9 @@ impl MainWindow {
             }
             BackendEvent::GitCheckoutFinished { branch, error } => {
                 if let Some(err) = error {
-                    self.show_toast(&format!("Не удалось переключить ветку: {err}"));
+                    self.show_toast(&i18n::tf("shell.toast.branch_switch_err", &[("err", &err)]));
                 } else {
-                    self.show_toast(&format!("Ветка переключена на {branch}"));
+                    self.show_toast(&i18n::tf("shell.toast.branch_switched", &[("branch", &branch)]));
                 }
             }
             BackendEvent::GitWorktreeCreated {
@@ -330,9 +341,9 @@ impl MainWindow {
                 error,
             } => {
                 if let Some(err) = error {
-                    self.show_toast(&format!("Не удалось создать worktree: {err}"));
+                    self.show_toast(&i18n::tf("shell.toast.worktree_err", &[("err", &err)]));
                 } else {
-                    self.show_toast(&format!("Создан Git worktree ({branch})"));
+                    self.show_toast(&i18n::tf("shell.toast.worktree_created", &[("branch", &branch)]));
                     self.add_or_select_workspace(path, true);
                 }
             }
@@ -343,7 +354,7 @@ impl MainWindow {
                 error,
             } => {
                 if let Some(err) = error {
-                    self.show_toast(&format!("Ошибка git diff: {err}"));
+                    self.show_toast(&i18n::tf("shell.toast.git_diff_err", &[("err", &err)]));
                 } else if let Some(diff) = diff_text {
                     let is_commit = rel_path.starts_with("commit:");
                     let item = PreviewItem {
@@ -387,7 +398,10 @@ impl MainWindow {
                     };
                     self.open_preview_item(item);
                 } else {
-                    self.show_toast(&format!("Изменения для {rel_path} недоступны"));
+                    self.show_toast(&i18n::tf(
+                        "shell.toast.git_diff_unavailable",
+                        &[("path", &rel_path)],
+                    ));
                 }
             }
             BackendEvent::GitFileActionFinished { message, is_error } => {
@@ -421,7 +435,7 @@ impl MainWindow {
                 error,
             } => {
                 if let Some(err) = error {
-                    self.show_toast(&format!("⚠ Ошибка diff ветки: {err}"));
+                    self.show_toast(&i18n::tf("shell.toast.branch_diff_err", &[("err", &err)]));
                 } else if let Some(diff) = diff_text {
                     if for_agent_review {
                         self.composer
@@ -429,12 +443,11 @@ impl MainWindow {
                                 command: format!("git diff {base_branch}...{current_branch}"),
                                 output: diff,
                             });
-                        self.composer.insert_prompt_text(
-                            "Проведи code review изменений этой ветки: отметь потенциальные баги, крайние случаи и предложения по улучшению.",
-                            true,
-                        );
-                        self.show_toast(&format!(
-                            "Diff ветки {current_branch} к {base_branch} прикреплён для ревью"
+                        self.composer
+                            .insert_prompt_text(i18n::t("shell.prompt.review_branch"), true);
+                        self.show_toast(&i18n::tf(
+                            "shell.toast.branch_diff_attached",
+                            &[("current", &current_branch), ("base", &base_branch)],
                         ));
                     } else {
                         let cwd = self.state.borrow().cwd.clone();
@@ -454,8 +467,9 @@ impl MainWindow {
                         self.open_preview_item(item);
                     }
                 } else {
-                    self.show_toast(&format!(
-                        "Нет отличий между {current_branch} и {base_branch}"
+                    self.show_toast(&i18n::tf(
+                        "shell.toast.branch_diff_empty",
+                        &[("current", &current_branch), ("base", &base_branch)],
                     ));
                 }
             }
@@ -467,7 +481,7 @@ impl MainWindow {
                 if is_error {
                     self.show_toast(&format!("⚠ {message}"));
                 } else if let Some(pr_url) = url {
-                    self.show_toast(&format!("PR создан: {pr_url}"));
+                    self.show_toast(&i18n::tf("shell.toast.pr_created", &[("url", &pr_url)]));
                 } else {
                     self.show_toast(&message);
                 }
@@ -516,14 +530,17 @@ impl MainWindow {
                     chat_view.append_local_shell_output(&command, &output, failed, move |att| {
                         comp.add_attachment(att);
                         if let Some(w) = w_weak.upgrade() {
-                            w.show_toast("Вывод команды прикреплён к контексту");
+                            w.show_toast(i18n::t("shell.toast.shell_output_attached"));
                         }
                     });
                 } else {
                     let item = PreviewItem {
                         id: format!("shell:{}:{}", command, output.len()),
                         title: format!("$ {}", crate::state::truncate_chars(&command, 42)),
-                        subtitle: Some(format!("{} строк вывода", output.lines().count())),
+                        subtitle: Some(i18n::tn(
+                            "shell.preview.output_lines",
+                            output.lines().count(),
+                        )),
                         icon_name: "agy-terminal-symbolic",
                         badge: Some(if failed { "err".into() } else { "ok".into() }),
                         kind: PreviewObjectKind::CommandOutput {
@@ -865,7 +882,7 @@ impl MainWindow {
                 }
 
                 if self.state.borrow().active_session_id.as_deref() != Some(&sid) {
-                    self.show_toast("Сессия в фоне ждёт подтверждения действия");
+                    self.show_toast(i18n::t("shell.toast.bg_permission_waiting"));
                 }
                 let title = self
                     .state
@@ -876,8 +893,8 @@ impl MainWindow {
                     .unwrap_or_else(|| "Agy Desktop".to_string());
                 self.maybe_send_desktop_notification(
                     "agy-permission",
-                    "Требуется подтверждение",
-                    &format!("Чат «{title}» ждёт разрешения на выполнение действия."),
+                    i18n::t("shell.notif.perm_title"),
+                    &i18n::tf("shell.notif.perm_body", &[("title", &title)]),
                 );
             }
             BackendEvent::PromptFinished {
@@ -945,11 +962,11 @@ impl MainWindow {
                         .sessions
                         .get(&session_id)
                         .map(|s| s.title.clone())
-                        .unwrap_or_else(|| "Чат".to_string());
+                        .unwrap_or_else(|| i18n::t("shell.window.chat_fallback").to_string());
                     self.maybe_send_desktop_notification(
                         "agy-done",
-                        "Ответ готов",
-                        &format!("Агент завершил работу в чате «{title}»."),
+                        i18n::t("shell.notif.done_title"),
+                        &i18n::tf("shell.notif.done_body", &[("title", &title)]),
                     );
                 }
             }
@@ -977,16 +994,16 @@ impl MainWindow {
                     self.sync_stats_and_tray();
                 }
                 let display = if auth_required {
-                    format!("Требуется авторизация ACP (`agy acp --login`): {message}")
+                    i18n::tf("shell.window.auth_err_prompt", &[("err", &message)])
                 } else {
-                    format!("Ошибка ответа агента: {message}")
+                    i18n::tf("shell.window.agent_err", &[("err", &message)])
                 };
                 if let Some(chat_view) = view {
                     if auth_required && !auth_methods.is_empty() {
                         let w_auth = self.downgrade();
                         chat_view.append_auth_error(&display, &auth_methods, move |method_id| {
                             if let Some(w) = w_auth.upgrade() {
-                                w.show_toast("Запуск авторизации ACP…");
+                                w.show_toast(i18n::t("shell.toast.starting_acp_auth"));
                                 w.backend.authenticate(method_id);
                             }
                         });
@@ -1007,7 +1024,8 @@ impl MainWindow {
                     st.preparing_draft = false;
                     st.draft_session = None;
                     st.session_load_gens.clear();
-                    st.connection_summary = format!("Отключено: {reason}");
+                    st.connection_summary =
+                        i18n::tf("shell.window.disconnected", &[("reason", &reason)]);
                     let mut updated = Vec::new();
                     for item in st.sessions.values_mut() {
                         let was_busy = item.status.is_busy();

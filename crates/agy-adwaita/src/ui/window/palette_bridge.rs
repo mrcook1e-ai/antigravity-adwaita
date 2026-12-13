@@ -1,6 +1,7 @@
 use gtk::prelude::*;
 use gtk4 as gtk;
 
+use crate::i18n;
 use crate::state::{compact_path, folder_display_name};
 use crate::ui::palette::{
     PaletteAction, PaletteItem, present_command_palette, present_file_palette,
@@ -15,92 +16,92 @@ impl MainWindow {
     pub(super) fn open_command_palette(&self) {
         let mut items = vec![
             PaletteItem {
-                title: "Новый чат".into(),
-                subtitle: "Перейти на стартовый экран".into(),
+                title: i18n::t("shell.palette.action.new_chat_title").into(),
+                subtitle: i18n::t("shell.palette.action.new_chat_sub").into(),
                 icon_name: "agy-plus-symbolic",
                 shortcut: Some("Ctrl+N"),
                 action: PaletteAction::NewChat,
             },
             PaletteItem {
-                title: "Ответвить текущий чат (Fork)".into(),
-                subtitle: "Создать дочернюю ветку диалога по ACP".into(),
+                title: i18n::t("shell.palette.action.fork_title").into(),
+                subtitle: i18n::t("shell.palette.action.fork_sub").into(),
                 icon_name: "agy-copy-symbolic",
                 shortcut: None,
                 action: PaletteAction::ForkActive,
             },
             PaletteItem {
-                title: "Переключить боковую панель".into(),
-                subtitle: "Показать или скрыть список проектов и чатов".into(),
+                title: i18n::t("shell.palette.action.toggle_sidebar_title").into(),
+                subtitle: i18n::t("shell.palette.action.toggle_sidebar_sub").into(),
                 icon_name: "agy-sidebar-left-symbolic",
                 shortcut: Some("Ctrl+B"),
                 action: PaletteAction::ToggleSidebar,
             },
             PaletteItem {
-                title: "Панель предпросмотра и инспектор".into(),
-                subtitle: "Показать или скрыть правую панель".into(),
+                title: i18n::t("shell.palette.action.toggle_preview_title").into(),
+                subtitle: i18n::t("shell.palette.action.toggle_preview_sub").into(),
                 icon_name: "agy-sidebar-right-symbolic",
                 shortcut: Some("Ctrl+Shift+I"),
                 action: PaletteAction::TogglePreview,
             },
             PaletteItem {
-                title: "Открыть файлы проекта".into(),
-                subtitle: "Дерево директорий в правой панели".into(),
+                title: i18n::t("shell.palette.action.files_title").into(),
+                subtitle: i18n::t("shell.palette.action.files_sub").into(),
                 icon_name: "agy-files-symbolic",
                 shortcut: Some("Ctrl+Shift+E"),
                 action: PaletteAction::OpenFilesTab,
             },
             PaletteItem {
-                title: "Открыть изменения Git".into(),
-                subtitle: "Показать статус репозитория и diff файлов".into(),
+                title: i18n::t("shell.palette.action.git_title").into(),
+                subtitle: i18n::t("shell.palette.action.git_sub").into(),
                 icon_name: "agy-git-branch-symbolic",
                 shortcut: None,
                 action: PaletteAction::OpenGit,
             },
             PaletteItem {
-                title: "Открыть план задач и субагентов".into(),
-                subtitle: "Вкладка «Агент» в правой панели".into(),
+                title: i18n::t("shell.palette.action.agent_title").into(),
+                subtitle: i18n::t("shell.palette.action.agent_sub").into(),
                 icon_name: "agy-subagent-symbolic",
                 shortcut: None,
                 action: PaletteAction::OpenAgentTab,
             },
             PaletteItem {
-                title: "Открыть терминал проекта".into(),
-                subtitle: "Нижняя панель терминала и фоновые dev-серверы".into(),
+                title: i18n::t("shell.palette.action.terminal_title").into(),
+                subtitle: i18n::t("shell.palette.action.terminal_sub").into(),
                 icon_name: "agy-terminal-symbolic",
                 shortcut: Some("Ctrl+`"),
                 action: PaletteAction::OpenTerminalTab,
             },
             PaletteItem {
-                title: "Открыть Web Preview (localhost)".into(),
-                subtitle: "Изолированный браузерный просмотр с консолью и скриншотами".into(),
+                title: i18n::t("shell.palette.action.web_title").into(),
+                subtitle: i18n::t("shell.palette.action.web_sub").into(),
                 icon_name: "agy-world-symbolic",
                 shortcut: None,
                 action: PaletteAction::OpenWebPreview,
             },
             PaletteItem {
-                title: "Поиск по чатам".into(),
-                subtitle: "Фильтрация сессий в сайдбаре".into(),
+                title: i18n::t("shell.palette.action.search_title").into(),
+                subtitle: i18n::t("shell.palette.action.search_sub").into(),
                 icon_name: "agy-search-symbolic",
                 shortcut: Some("Ctrl+Shift+F"),
                 action: PaletteAction::FocusSidebarSearch,
             },
             PaletteItem {
-                title: "Лимиты аккаунта и статистика".into(),
-                subtitle: "Квоты моделей, кэш и расход токенов".into(),
+                title: i18n::t("shell.palette.action.stats_title").into(),
+                subtitle: i18n::t("shell.palette.action.stats_sub").into(),
                 icon_name: "agy-gauge-symbolic",
                 shortcut: Some("Ctrl+Shift+U"),
                 action: PaletteAction::OpenStats,
             },
             PaletteItem {
-                title: "Настройки".into(),
-                subtitle: "Профиль ACP, прокси, песочница, тема и MCP".into(),
+                title: i18n::t("shell.palette.action.prefs_title").into(),
+                subtitle: i18n::t("shell.palette.action.prefs_sub").into(),
                 icon_name: "agy-settings-symbolic",
                 shortcut: Some("Ctrl+,"),
                 action: PaletteAction::OpenPreferences,
             },
             PaletteItem {
-                title: "Переподключить ACP".into(),
-                subtitle: "Перезапустить процесс агента".into(),
+                title: i18n::t("shell.palette.action.reconnect_title").into(),
+                subtitle: i18n::t("shell.palette.action.reconnect_sub").into(),
                 icon_name: "agy-refresh-symbolic",
                 shortcut: None,
                 action: PaletteAction::ReconnectAcp,
@@ -110,8 +111,9 @@ impl MainWindow {
         {
             let st = self.state.borrow();
             for ws in &st.workspaces.workspaces {
+                let name = folder_display_name(&ws.path);
                 items.push(PaletteItem {
-                    title: format!("Проект: {}", folder_display_name(&ws.path)),
+                    title: i18n::tf("shell.palette.project_title", &[("name", &name)]),
                     subtitle: compact_path(&ws.path),
                     icon_name: "agy-folder-symbolic",
                     shortcut: None,
@@ -120,9 +122,10 @@ impl MainWindow {
             }
             for sid in &st.session_order {
                 if let Some(s) = st.sessions.get(sid) {
+                    let path = compact_path(&s.cwd);
                     items.push(PaletteItem {
                         title: s.title.clone(),
-                        subtitle: format!("Чат · {}", compact_path(&s.cwd)),
+                        subtitle: i18n::tf("shell.palette.chat_subtitle", &[("path", &path)]),
                         icon_name: "agy-message-plus-symbolic",
                         shortcut: None,
                         action: PaletteAction::SwitchSession(s.session_id.clone()),
@@ -144,7 +147,7 @@ impl MainWindow {
         if items.is_empty() {
             let cwd = self.state.borrow().cwd.clone();
             self.backend.scan_workspace_files(cwd);
-            self.show_toast("Индексирование файлов проекта…");
+            self.show_toast(i18n::t("shell.toast.indexing_files"));
             return;
         }
         let w = self.clone();
@@ -169,12 +172,13 @@ impl MainWindow {
         for rel in &files {
             let full = cwd.join(rel);
             let name = folder_display_name(&full);
-            let parent = std::path::Path::new(rel)
+            let parent_path = std::path::Path::new(rel)
                 .parent()
                 .and_then(|p| p.to_str())
                 .filter(|s| !s.is_empty())
-                .map(|p| format!("Файл · {p}"))
-                .unwrap_or_else(|| format!("Файл · {}", folder_display_name(&cwd)));
+                .map(str::to_string)
+                .unwrap_or_else(|| folder_display_name(&cwd));
+            let parent = i18n::tf("shell.palette.file_subtitle", &[("path", &parent_path)]);
             let badge = git_idx.badge_for(&full, false).map(|b| b.letter());
             out.push(PaletteItem {
                 title: name,
@@ -192,7 +196,10 @@ impl MainWindow {
             for entry in extra_files.into_iter().filter(|e| !e.is_dir) {
                 out.push(PaletteItem {
                     title: entry.name,
-                    subtitle: format!("Доп. папка · {}", extra.label),
+                    subtitle: i18n::tf(
+                        "shell.palette.extra_dir_subtitle",
+                        &[("label", &extra.label)],
+                    ),
                     icon_name: icon_name_for_path(&entry.path, false, false, false),
                     shortcut: entry.git_badge.map(|b| b.letter()),
                     action: PaletteAction::OpenFile(entry.path),
@@ -209,7 +216,7 @@ impl MainWindow {
                 if let Some(sid) = self.state.borrow().active_session_id.clone() {
                     self.fork_session_by_id(&sid);
                 } else {
-                    self.show_toast("Нет активного чата для /fork");
+                    self.show_toast(i18n::t("shell.toast.no_active_chat_for_fork"));
                 }
             }
             PaletteAction::ToggleSidebar => {
@@ -230,7 +237,7 @@ impl MainWindow {
                 if path.is_file() {
                     self.open_local_file_preview(path);
                 } else {
-                    self.show_toast("Файл не найден на диске");
+                    self.show_toast(i18n::t("shell.toast.file_not_found"));
                 }
             }
             PaletteAction::OpenGit => {

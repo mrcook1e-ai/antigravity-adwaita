@@ -7,6 +7,7 @@ use gtk4 as gtk;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+use crate::i18n;
 use crate::state::{SessionStatus, SessionSummaryItem, compact_path};
 
 use super::{
@@ -108,9 +109,9 @@ pub(super) fn build_session_row(
     info_box.append(&time_label);
 
     let close_tooltip = if item.is_loaded {
-        "Закрыть чат"
+        i18n::t("shell.sidebar.close_chat")
     } else {
-        "Скрыть из списка"
+        i18n::t("shell.sidebar.hide_from_list")
     };
     let close_btn = gtk::Button::builder()
         .icon_name("agy-x-symbolic")
@@ -251,9 +252,9 @@ pub(super) fn update_session_row(w: &SessionRowWidgets, item: &SessionSummaryIte
     if w.is_loaded.get() != item.is_loaded {
         w.is_loaded.set(item.is_loaded);
         let close_text = if item.is_loaded {
-            "Закрыть чат"
+            i18n::t("shell.sidebar.close_chat")
         } else {
-            "Скрыть из списка"
+            i18n::t("shell.sidebar.hide_from_list")
         };
         w.close_btn.set_tooltip_text(Some(close_text));
     }
@@ -310,16 +311,20 @@ fn present_session_context_popover(
     };
 
     let close_label = if is_loaded {
-        "Закрыть чат"
+        i18n::t("shell.sidebar.close_chat")
     } else {
-        "Скрыть из списка"
+        i18n::t("shell.sidebar.hide_from_list")
     };
     let pin_btn = mk_ctx_btn(
         "agy-pin-symbolic",
-        if pinned { "Открепить" } else { "Закрепить" },
+        if pinned {
+            i18n::t("shell.sidebar.unpin")
+        } else {
+            i18n::t("shell.sidebar.pin")
+        },
     );
-    let rename_btn = mk_ctx_btn("agy-edit-symbolic", "Переименовать…");
-    let fork_btn = mk_ctx_btn("agy-copy-symbolic", "Ответвить чат (Fork)");
+    let rename_btn = mk_ctx_btn("agy-edit-symbolic", i18n::t("shell.sidebar.rename"));
+    let fork_btn = mk_ctx_btn("agy-copy-symbolic", i18n::t("shell.sidebar.fork_chat"));
     let ctx_close_btn = mk_ctx_btn("agy-x-symbolic", close_label);
     ctx_box.append(&pin_btn);
     ctx_box.append(&rename_btn);
@@ -398,9 +403,12 @@ pub(super) fn apply_listbox_row_cap(
             toggle_btn.set_visible(true);
         }
         let target_label = if expanded_all {
-            "Свернуть".to_string()
+            i18n::t("shell.sidebar.show_less").to_string()
         } else {
-            format!("Показать ещё ({hidden_count})")
+            i18n::tf(
+                "shell.sidebar.show_more_count",
+                &[("count", &hidden_count.to_string())],
+            )
         };
         if toggle_btn.label().as_deref() != Some(target_label.as_str()) {
             toggle_btn.set_label(&target_label);
@@ -477,7 +485,7 @@ pub(super) fn sync_row_trailing(
             if !dot_label.has_css_class("session-dot-warn") {
                 dot_label.add_css_class("session-dot-warn");
             }
-            dot_label.set_tooltip_text(Some("Ждёт подтверждения"));
+            dot_label.set_tooltip_text(Some(i18n::t("shell.sidebar.status_awaiting_permission")));
             set_widget_visible_if_changed(time_label, false);
         }
         SessionStatus::Error => {
@@ -489,7 +497,7 @@ pub(super) fn sync_row_trailing(
             if !dot_label.has_css_class("session-dot-warn") {
                 dot_label.add_css_class("session-dot-warn");
             }
-            dot_label.set_tooltip_text(Some("Ошибка сессии"));
+            dot_label.set_tooltip_text(Some(i18n::t("shell.sidebar.status_error")));
             set_widget_visible_if_changed(time_label, false);
         }
         SessionStatus::Idle => {
@@ -502,7 +510,7 @@ pub(super) fn sync_row_trailing(
                 if !dot_label.has_css_class("session-dot-unread") {
                     dot_label.add_css_class("session-dot-unread");
                 }
-                dot_label.set_tooltip_text(Some("Ответ готов"));
+                dot_label.set_tooltip_text(Some(i18n::t("shell.sidebar.status_ready")));
                 set_widget_visible_if_changed(time_label, false);
             } else {
                 set_widget_visible_if_changed(dot_label, false);

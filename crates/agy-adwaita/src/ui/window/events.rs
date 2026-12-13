@@ -1,6 +1,7 @@
 use gtk::prelude::*;
 use gtk4 as gtk;
 
+use crate::i18n;
 use crate::state::{ComposerAttachment, folder_display_name};
 use crate::ui::composer::ComposerEvent;
 use crate::ui::preferences::PreferencesPageTarget;
@@ -95,11 +96,9 @@ impl MainWindow {
                 let label = format!("git-diff ({})", folder_display_name(&cwd));
                 self.composer
                     .add_attachment(ComposerAttachment::GitDiff { cwd, label });
-                self.composer.insert_prompt_text(
-                    "Напиши лаконичный commit message в стиле Conventional Commits для этих изменений.",
-                    true,
-                );
-                self.show_toast("git diff прикреплён для генерации commit message");
+                self.composer
+                    .insert_prompt_text(i18n::t("shell.prompt.commit_message"), true);
+                self.show_toast(i18n::t("shell.toast.git_diff_for_commit"));
             }
             PreviewEvent::GitSync(action) => {
                 let cwd = self.state.borrow().cwd.clone();
@@ -132,7 +131,7 @@ impl MainWindow {
             }
             PreviewEvent::SendReviewComments { prompt } => {
                 self.composer.insert_prompt_text(&prompt, false);
-                self.show_toast("Комментарии ревью добавлены в запрос");
+                self.show_toast(i18n::t("shell.toast.review_comments_added"));
             }
             PreviewEvent::InsertComposerText(text) => {
                 self.composer.insert_prompt_text(&text, false);
@@ -146,18 +145,16 @@ impl MainWindow {
                     source_path: None,
                 });
                 self.composer.focus_input();
-                self.show_toast("Скриншот превью прикреплён к сообщению");
+                self.show_toast(i18n::t("shell.toast.screenshot_attached"));
             }
             PreviewEvent::AttachWebConsoleErrors { url, errors } => {
                 self.composer.add_attachment(ComposerAttachment::ShellOutput {
-                    command: format!("Web Console ({url})"),
+                    command: i18n::tf("shell.preview.web_console_title", &[("url", &url)]),
                     output: errors,
                 });
-                self.composer.insert_prompt_text(
-                    "Помоги разобрать и исправить ошибки из консоли браузера.",
-                    true,
-                );
-                self.show_toast("Ошибки консоли прикреплены к сообщению");
+                self.composer
+                    .insert_prompt_text(i18n::t("shell.prompt.web_console_errors"), true);
+                self.show_toast(i18n::t("shell.toast.web_console_attached"));
             }
             PreviewEvent::OpenWebPreviewUrl(url) => {
                 self.preview_pane.open_web_preview_url(&url);
@@ -172,7 +169,7 @@ impl MainWindow {
                 let label = format!("git-diff ({})", folder_display_name(&cwd));
                 self.composer
                     .add_attachment(ComposerAttachment::GitDiff { cwd, label });
-                self.show_toast("git diff прикреплён к сообщению");
+                self.show_toast(i18n::t("shell.toast.git_diff_attached"));
             }
             PreviewEvent::OpenSubagent {
                 child_session_id,
@@ -190,7 +187,7 @@ impl MainWindow {
             PreviewEvent::AttachTerminalOutput { command, output } => {
                 self.composer
                     .add_attachment(ComposerAttachment::ShellOutput { command, output });
-                self.show_toast("Вывод терминала прикреплён к сообщению");
+                self.show_toast(i18n::t("shell.toast.terminal_output_attached"));
             }
             PreviewEvent::OpenWorkspaceFile(path) => self.open_local_file_preview(path),
             PreviewEvent::OpenWorkspaceFileAtLine { path, line } => {
@@ -199,16 +196,16 @@ impl MainWindow {
             PreviewEvent::MentionPath(path) => {
                 if path.is_dir() {
                     self.composer.insert_dir_mention(&path);
-                    self.show_toast(&format!(
-                        "Папка добавлена в запрос: {}",
-                        folder_display_name(&path)
+                    self.show_toast(&i18n::tf(
+                        "shell.toast.folder_added_to_prompt",
+                        &[("name", &folder_display_name(&path))],
                     ));
                 } else if path.is_file() {
                     self.composer.attach_path(&path);
                     self.composer.focus_input();
-                    self.show_toast(&format!(
-                        "Файл добавлен в контекст: {}",
-                        folder_display_name(&path)
+                    self.show_toast(&i18n::tf(
+                        "shell.toast.file_attached",
+                        &[("name", &folder_display_name(&path))],
                     ));
                 }
             }
@@ -281,7 +278,7 @@ impl MainWindow {
             SidebarEvent::RemoveProject(path) => self.confirm_remove_workspace(path),
             SidebarEvent::ProjectAction(path, action) => self.handle_project_action(path, action),
             SidebarEvent::Authenticate(method_id) => {
-                self.show_toast("Запуск авторизации ACP…");
+                self.show_toast(i18n::t("shell.toast.starting_acp_auth"));
                 self.backend.authenticate(method_id);
             }
             SidebarEvent::Reconnect => self.reconnect_backend(),

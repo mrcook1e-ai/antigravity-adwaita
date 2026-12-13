@@ -15,6 +15,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+use crate::i18n;
 use crate::state::{
     InboxEntry, SessionSummaryItem, WorkspaceEntry, match_workspace_for_cwd, normalize_dir_path,
 };
@@ -206,7 +207,7 @@ impl Sidebar {
         let (section_row, projects_box) = build_projects_header(&event_handler);
         let other = build_other_section();
         let search_empty_label = gtk::Label::builder()
-            .label("Ничего не найдено")
+            .label(i18n::t("shell.sidebar.search_empty"))
             .halign(gtk::Align::Center)
             .margin_top(24)
             .margin_bottom(12)
@@ -718,7 +719,10 @@ impl Sidebar {
         self.other_section.set_visible(total > 0);
         if total > 0 {
             self.other_header_label
-                .set_label(&format!("Разговоры ({total})"));
+                .set_label(&i18n::tf(
+                    "shell.sidebar.conversations_count",
+                    &[("count", &total.to_string())],
+                ));
             let should_reveal = if !q.is_empty() {
                 true
             } else {
@@ -748,7 +752,7 @@ fn build_header_and_search(
 
     let hide_sb_btn = gtk::Button::builder()
         .icon_name("agy-sidebar-left-symbolic")
-        .tooltip_text("Скрыть боковую панель (Ctrl+B)")
+        .tooltip_text(i18n::t("shell.sidebar.hide_sidebar_tooltip"))
         .focus_on_click(false)
         .css_classes(["flat"])
         .build();
@@ -758,7 +762,7 @@ fn build_header_and_search(
 
     let new_btn = gtk::Button::builder()
         .icon_name("agy-plus-symbolic")
-        .tooltip_text("Новый чат (Ctrl+N)")
+        .tooltip_text(i18n::t("shell.sidebar.new_chat_tooltip"))
         .focus_on_click(false)
         .css_classes(["flat"])
         .build();
@@ -768,7 +772,7 @@ fn build_header_and_search(
 
     let search_toggle_btn = gtk::ToggleButton::builder()
         .icon_name("agy-search-symbolic")
-        .tooltip_text("Поиск по чатам (Ctrl+Shift+F)")
+        .tooltip_text(i18n::t("shell.sidebar.search_toggle_tooltip"))
         .focus_on_click(false)
         .css_classes(["flat"])
         .build();
@@ -776,8 +780,8 @@ fn build_header_and_search(
 
     // Collapsible full-width search bar tucked directly beneath the sidebar header
     let search_entry = gtk::SearchEntry::builder()
-        .placeholder_text("Поиск по чатам…")
-        .tooltip_text("Поиск по чатам (Esc — закрыть)")
+        .placeholder_text(i18n::t("shell.sidebar.search_placeholder"))
+        .tooltip_text(i18n::t("shell.sidebar.search_tooltip"))
         .hexpand(true)
         .width_chars(0)
         .margin_start(10)
@@ -807,7 +811,7 @@ fn build_projects_header(event_handler: &SidebarEventHandler) -> (gtk::Box, gtk:
         .build();
 
     let section_lbl = gtk::Label::builder()
-        .label("Проекты")
+        .label(i18n::t("shell.sidebar.projects"))
         .halign(gtk::Align::Start)
         .hexpand(true)
         .css_classes(["sidebar-section-label"])
@@ -815,7 +819,7 @@ fn build_projects_header(event_handler: &SidebarEventHandler) -> (gtk::Box, gtk:
 
     let add_proj_btn = gtk::Button::builder()
         .icon_name("agy-folder-plus-symbolic")
-        .tooltip_text("Добавить папку проекта")
+        .tooltip_text(i18n::t("shell.sidebar.add_project_tooltip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "sidebar-header-icon-btn"])
         .build();
@@ -858,7 +862,7 @@ fn build_other_section() -> OtherSectionWidgets {
         .valign(gtk::Align::Center)
         .build();
     let header_label = gtk::Label::builder()
-        .label("Разговоры")
+        .label(i18n::t("shell.sidebar.conversations"))
         .halign(gtk::Align::Start)
         .hexpand(true)
         .width_chars(0)
@@ -871,7 +875,7 @@ fn build_other_section() -> OtherSectionWidgets {
 
     let header_btn = gtk::Button::builder()
         .child(&hdr_inner)
-        .tooltip_text("Чаты вне закреплённых проектов (нажмите, чтобы раскрыть)")
+        .tooltip_text(i18n::t("shell.sidebar.conversations_tooltip"))
         .focus_on_click(false)
         .css_classes(["flat", "sidebar-section-toggle"])
         .build();
@@ -886,7 +890,7 @@ fn build_other_section() -> OtherSectionWidgets {
         .css_classes(["navigation-sidebar", "sidebar-other-list"])
         .build();
     let toggle_btn = gtk::Button::builder()
-        .label("Показать ещё")
+        .label(i18n::t("shell.sidebar.show_more"))
         .halign(gtk::Align::Start)
         .focus_on_click(false)
         .visible(false)

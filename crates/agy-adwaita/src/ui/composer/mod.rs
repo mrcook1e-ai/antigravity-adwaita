@@ -14,6 +14,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use serde_json::Value;
 
+use crate::i18n;
 use crate::state::{
     ComposerAttachment, ComposerDraft, ComposerSubmission, MentionCandidate, SendKeyPref,
     SlashCommandItem,
@@ -137,7 +138,7 @@ impl Composer {
         );
         let shell_badge = gtk::Button::builder()
             .child(&shell_badge_inner)
-            .tooltip_text("Режим терминала (нажмите или Esc для выхода)")
+            .tooltip_text(i18n::t("shell.composer.shell_badge_tooltip"))
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
             .margin_top(2)
@@ -158,7 +159,7 @@ impl Composer {
             .build();
 
         let placeholder = gtk::Label::builder()
-            .label("Спросите что угодно… (@ файлы, / команды, ! терминал)")
+            .label(i18n::t("shell.composer.placeholder"))
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
             .margin_top(4)
@@ -305,14 +306,14 @@ impl Composer {
             self.text_view.add_css_class("composer-input-shell");
             self.placeholder.add_css_class("composer-input-shell");
             self.placeholder
-                .set_label("Команда терминала (Enter — выполнить, Esc — выход)…");
+                .set_label(i18n::t("shell.composer.placeholder_shell"));
             self.hide_autocomplete();
         } else {
             self.shell.remove_css_class("composer-shell-bash");
             self.text_view.remove_css_class("composer-input-shell");
             self.placeholder.remove_css_class("composer-input-shell");
             self.placeholder
-                .set_label("Спросите что угодно… (@ файлы, / команды, ! терминал)");
+                .set_label(i18n::t("shell.composer.placeholder"));
         }
         self.apply_action_button_icon();
         self.refresh_button_state();
@@ -396,7 +397,8 @@ impl Composer {
         if creating {
             let spinner = adw::Spinner::new();
             self.action_btn.set_child(Some(&spinner));
-            self.action_btn.set_tooltip_text(Some("Создание сессии…"));
+            self.action_btn
+                .set_tooltip_text(Some(i18n::t("shell.composer.creating_session_tooltip")));
             self.action_btn.set_sensitive(false);
         } else {
             self.apply_action_button_icon();

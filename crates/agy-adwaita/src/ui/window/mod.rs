@@ -26,6 +26,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::Value;
 
+use crate::i18n;
 use crate::runtime::BackendController;
 use crate::state::{
     ComposerDraft, GitRepoInfo, LaunchConfig, LifetimeStats, SessionSummaryItem, SubagentItem,
@@ -209,7 +210,7 @@ impl MainWindow {
         let header = build_header_bar();
         let banner = adw::Banner::builder()
             .revealed(false)
-            .button_label("Переподключить")
+            .button_label(i18n::t("shell.banner.reconnect"))
             .build();
         let stack = gtk::Stack::builder()
             .transition_type(gtk::StackTransitionType::Crossfade)
@@ -622,7 +623,7 @@ impl MainWindow {
                 });
             } else {
                 w.composer.insert_prompt_text(&trimmed, false);
-                w.show_toast("Ответ добавлен в поле ввода");
+                w.show_toast(i18n::t("shell.toast.answer_inserted"));
             }
         });
 
@@ -680,7 +681,7 @@ fn build_initial_window_state(
         creating_session: false,
         preparing_draft: false,
         draft_session: None,
-        connection_summary: "Подключение к ACP…".to_string(),
+        connection_summary: i18n::t("shell.window.connecting").to_string(),
         account: AccountInfo::default(),
         quota: None,
         quota_loading: false,

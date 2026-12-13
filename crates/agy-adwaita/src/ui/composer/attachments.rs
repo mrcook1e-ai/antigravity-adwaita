@@ -6,6 +6,7 @@ use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::{ComposerAttachment, folder_display_name, truncate_chars};
 
 use super::Composer;
@@ -42,15 +43,15 @@ impl Composer {
     pub(super) fn open_attachment_dialog(&self, images_only: bool) {
         let dialog = gtk::FileDialog::builder()
             .title(if images_only {
-                "Прикрепить изображение"
+                i18n::t("shell.composer.attach_image_dialog")
             } else {
-                "Прикрепить файл"
+                i18n::t("shell.composer.attach_file_dialog")
             })
             .modal(true)
             .build();
         if images_only {
             let filter = gtk::FileFilter::new();
-            filter.set_name(Some("Изображения (PNG, JPEG, WebP, GIF)"));
+            filter.set_name(Some(i18n::t("shell.composer.image_filter_name")));
             filter.add_mime_type("image/png");
             filter.add_mime_type("image/jpeg");
             filter.add_mime_type("image/webp");
@@ -96,12 +97,12 @@ impl Composer {
         if let Some(mime) = img_mime {
             const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
             if !self.supports_image.get() {
-                self.emit_toast("Текущий ACP-агент не поддерживает вложения изображений");
+                self.emit_toast(i18n::t("shell.composer.err_images_unsupported"));
                 return;
             }
             match std::fs::metadata(path) {
                 Ok(meta) if meta.len() > MAX_IMAGE_BYTES => {
-                    self.emit_toast("Изображение больше 10 МБ");
+                    self.emit_toast(i18n::t("shell.composer.err_image_too_large"));
                 }
                 Ok(_) => match std::fs::read(path) {
                     Ok(bytes) if bytes.len() <= MAX_IMAGE_BYTES as usize => {
@@ -112,17 +113,23 @@ impl Composer {
                             source_path: Some(path.to_path_buf()),
                         });
                     }
-                    Ok(_) => self.emit_toast("Изображение больше 10 МБ"),
-                    Err(err) => self.emit_toast(&format!("Не удалось прочитать изображение: {err}")),
+                    Ok(_) => self.emit_toast(i18n::t("shell.composer.err_image_too_large")),
+                    Err(err) => self.emit_toast(&i18n::tf(
+                        "shell.composer.err_read_image",
+                        &[("err", &err.to_string())],
+                    )),
                 },
-                Err(err) => self.emit_toast(&format!("Не удалось прочитать изображение: {err}")),
+                Err(err) => self.emit_toast(&i18n::tf(
+                    "shell.composer.err_read_image",
+                    &[("err", &err.to_string())],
+                )),
             }
         } else {
             let already_attached = self.attachments.borrow().iter().any(|att| {
                 matches!(att, ComposerAttachment::File { path: p, .. } if p == path)
             });
             if already_attached {
-                self.emit_toast("Файл уже добавлен в контекст");
+                self.emit_toast(i18n::t("shell.composer.err_already_attached"));
                 return;
             }
             let cwd = self.cwd.borrow();
@@ -209,7 +216,7 @@ impl Composer {
 
             let rm_btn = gtk::Button::builder()
                 .icon_name("agy-x-symbolic")
-                .tooltip_text("Убрать вложение")
+                .tooltip_text(i18n::t("shell.composer.remove_attachment_tooltip"))
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "composer-chip-close"])
                 .build();
@@ -279,7 +286,7 @@ impl Composer {
             return false;
         }
         if !self.supports_image.get() {
-            self.emit_toast("Текущий ACP-агент не поддерживает вложения изображений");
+            self.emit_toast(i18n::t("shell.composer.err_images_unsupported"));
             return true;
         }
         let this = self.clone();
@@ -289,7 +296,10 @@ impl Composer {
                 let bytes = png.to_vec();
                 let count = this.attachments.borrow().len() + 1;
                 this.add_attachment(ComposerAttachment::Image {
-                    name: format!("Снимок {count}.png"),
+                    name: i18n::tf(
+                        "shell.composer.clipboard_image_name",
+                        &[("n", &count.to_string())],
+                    ),
                     mime_type: "image/png".to_string(),
                     bytes,
                     source_path: None,

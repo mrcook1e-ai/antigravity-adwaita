@@ -7,6 +7,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use crate::i18n;
 use crate::state::LifetimeStats;
 use crate::state::SessionSummaryItem;
 
@@ -154,9 +155,10 @@ impl StatsWindow {
         FReset: Fn() + 'static,
         FPrefs: Fn() + 'static,
     {
+        let window_title = i18n::t("shell.stats.title");
         let window = adw::Window::builder()
             .application(app)
-            .title("Лимиты и статистика")
+            .title(window_title)
             .default_width(580)
             .default_height(660)
             .width_request(380)
@@ -166,7 +168,7 @@ impl StatsWindow {
 
         let header = adw::HeaderBar::new();
 
-        let title_widget = adw::WindowTitle::new("Лимиты и статистика", "");
+        let title_widget = adw::WindowTitle::new(window_title, "");
         header.set_title_widget(Some(&title_widget));
 
         let refresh_spinner = adw::Spinner::new();
@@ -174,7 +176,7 @@ impl StatsWindow {
 
         let refresh_btn = gtk::Button::builder()
             .icon_name("agy-refresh-symbolic")
-            .tooltip_text("Обновить лимиты (agy usage)")
+            .tooltip_text(i18n::t("shell.stats.refresh_tooltip"))
             .build();
         let on_refresh_rc = Rc::new(on_refresh_quota);
         let r1 = Rc::clone(&on_refresh_rc);
@@ -199,14 +201,14 @@ impl StatsWindow {
         let info_btn = gtk::MenuButton::builder()
             .icon_name("agy-info-circle-symbolic")
             .popover(&info_popover)
-            .tooltip_text("Как считаются лимиты")
+            .tooltip_text(i18n::t("shell.stats.info_tooltip"))
             .visible(false)
             .css_classes(["flat"])
             .build();
 
         let prefs_btn = gtk::Button::builder()
             .icon_name("agy-settings-symbolic")
-            .tooltip_text("Настройки (Ctrl+,)")
+            .tooltip_text(i18n::t("shell.stats.prefs_tooltip"))
             .css_classes(["flat"])
             .build();
         prefs_btn.connect_clicked(move |_| on_open_preferences());
@@ -242,8 +244,8 @@ impl StatsWindow {
             .orientation(gtk::Orientation::Horizontal)
             .css_classes(["linked"])
             .build();
-        let btn_run = gtk::ToggleButton::with_label("Запуск");
-        let btn_all = gtk::ToggleButton::with_label("Всё время");
+        let btn_run = gtk::ToggleButton::with_label(i18n::t("shell.stats.scope.run"));
+        let btn_all = gtk::ToggleButton::with_label(i18n::t("shell.stats.scope.all_time"));
         btn_all.set_group(Some(&btn_run));
         btn_all.set_active(true);
         scope_box.append(&btn_run);
@@ -251,7 +253,7 @@ impl StatsWindow {
 
         let reset_btn = gtk::Button::builder()
             .icon_name("agy-trash-symbolic")
-            .tooltip_text("Сбросить накопленную статистику")
+            .tooltip_text(i18n::t("shell.stats.reset_tooltip"))
             .css_classes(["flat"])
             .build();
         reset_btn.connect_clicked(move |_| on_reset_lifetime());
@@ -259,15 +261,17 @@ impl StatsWindow {
         breakdown_suffix.append(&scope_box);
         breakdown_suffix.append(&reset_btn);
 
+        let breakdown_title = gtk::glib::markup_escape_text(i18n::t("shell.stats.breakdown.title"));
         let breakdown_group = adw::PreferencesGroup::builder()
-            .title("Токены и кэш")
+            .title(breakdown_title.as_str())
             .header_suffix(&breakdown_suffix)
             .build();
         body.append(&breakdown_group);
 
         // 3. Per-session usage
+        let sessions_title = gtk::glib::markup_escape_text(i18n::t("shell.stats.sessions.title"));
         let sessions_group = adw::PreferencesGroup::builder()
-            .title("Активные сессии")
+            .title(sessions_title.as_str())
             .visible(false)
             .build();
         body.append(&sessions_group);
@@ -312,7 +316,7 @@ impl StatsWindow {
             last_sessions_fp: Rc::new(RefCell::new(None)),
         };
 
-        // Wire Запуск / Всё время toggle
+        // Wire Run / All Time toggle
         let this_ref = this.clone();
         btn_all.connect_toggled(move |btn| {
             let show_all = btn.is_active();

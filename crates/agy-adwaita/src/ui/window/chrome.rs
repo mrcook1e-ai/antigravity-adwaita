@@ -5,6 +5,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use crate::i18n;
 use crate::state::{compact_path, folder_display_name};
 
 pub(super) struct HeaderWidgets {
@@ -41,7 +42,7 @@ pub(super) fn build_header_bar() -> HeaderWidgets {
 
     let show_sidebar_btn = gtk::Button::builder()
         .icon_name("agy-sidebar-left-symbolic")
-        .tooltip_text("Показать боковую панель (Ctrl+B)")
+        .tooltip_text(i18n::t("shell.window.show_sidebar_tooltip"))
         .focus_on_click(false)
         .css_classes(["flat"])
         .build();
@@ -54,7 +55,7 @@ pub(super) fn build_header_bar() -> HeaderWidgets {
         .build();
     back_inner.append(&gtk::Image::from_icon_name("agy-arrow-left-symbolic"));
     let back_to_parent_label = gtk::Label::builder()
-        .label("Родительский чат")
+        .label(i18n::t("shell.window.parent_chat"))
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .max_width_chars(22)
         .css_classes(["caption"])
@@ -62,7 +63,7 @@ pub(super) fn build_header_bar() -> HeaderWidgets {
     back_inner.append(&back_to_parent_label);
     let back_to_parent_btn = gtk::Button::builder()
         .child(&back_inner)
-        .tooltip_text("Вернуться в родительскую сессию")
+        .tooltip_text(i18n::t("shell.window.return_to_parent_tooltip"))
         .focus_on_click(false)
         .visible(false)
         .css_classes(["flat", "parent-back-btn"])
@@ -78,7 +79,7 @@ pub(super) fn build_header_bar() -> HeaderWidgets {
 
     let preview_toggle_btn = gtk::Button::builder()
         .icon_name("agy-sidebar-right-symbolic")
-        .tooltip_text("Рабочая панель: Просмотр, Файлы, Git, Терминал (Ctrl+Shift+I)")
+        .tooltip_text(i18n::t("shell.preview_toggle.tooltip"))
         .focus_on_click(false)
         .css_classes(["flat"])
         .visible(true)

@@ -6,6 +6,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use super::StatsDashboardData;
+use crate::i18n;
 use crate::state::format_tokens;
 
 pub(super) fn render_sessions(
@@ -29,9 +30,12 @@ pub(super) fn render_sessions(
         let cache_str = if s.usage.cumulative_input > 0 {
             let hit = s.usage.cumulative_cached_read as f64 / s.usage.cumulative_input as f64
                 * 100.0;
-            format!("Кэш {hit:.0}%")
+            i18n::tf(
+                "shell.stats.sessions.cache_hit",
+                &[("pct", &format!("{hit:.0}"))],
+            )
         } else {
-            "Без кэша".to_string()
+            i18n::t("shell.stats.sessions.no_cache").to_string()
         };
 
         let ctx_str = if s.usage.context_size > 0 && s.usage.context_used > 0 {

@@ -9,6 +9,7 @@ use gtk::prelude::*;
 use serde_json::Value;
 
 use crate::customizations::CustomizationsInventory;
+use crate::i18n;
 use crate::state::{
     ComposerDraft, ComposerSubmission, MentionCandidate, MentionKind, SessionSummaryItem,
     SlashCommandItem, folder_display_name, normalize_dir_path,
@@ -55,9 +56,9 @@ impl MainWindow {
         // 1. Direct local shell execution (`!cmd`) works even independently of ACP!
         if is_shell_command {
             if !text.trim().is_empty() {
-                self.show_toast(&format!(
-                    "Выполняется: $ {}",
-                    crate::state::truncate_chars(&text, 36)
+                self.show_toast(&i18n::tf(
+                    "shell.toast.running_shell",
+                    &[("cmd", &crate::state::truncate_chars(&text, 36))],
                 ));
                 self.backend.run_shell_command(active_sid, cwd, text);
             }
@@ -72,7 +73,7 @@ impl MainWindow {
         }
 
         if !connected {
-            self.show_toast("ACP-агент не подключён");
+            self.show_toast(i18n::t("shell.toast.acp_not_connected"));
             return;
         }
         if creating {
@@ -100,7 +101,7 @@ impl MainWindow {
                         attachments,
                         shell_mode: false,
                     });
-                    self.show_toast("Подождите, история сессии загружается…");
+                    self.show_toast(i18n::t("shell.toast.session_loading"));
                     return;
                 }
                 if !is_loaded {
@@ -110,12 +111,10 @@ impl MainWindow {
                         shell_mode: false,
                     });
                     if can_reload {
-                        self.show_toast("Сессия выгружена — загружаем повторно…");
+                        self.show_toast(i18n::t("shell.toast.session_reloading"));
                         self.switch_to_session(&sid);
                     } else {
-                        self.show_toast(
-                            "Сессия была отключена и не поддерживает восстановление; создайте новый чат",
-                        );
+                        self.show_toast(i18n::t("shell.toast.session_unresumable"));
                     }
                     return;
                 }
@@ -274,13 +273,13 @@ impl MainWindow {
                 if let Some(sid) = active_sid {
                     let can_fork = self.state.borrow().capabilities.supports_fork();
                     if can_fork {
-                        self.show_toast("Создание ветки чата (fork)…");
+                        self.show_toast(i18n::t("shell.toast.fork_creating"));
                         self.backend.fork_session(sid.to_string(), cwd.to_path_buf());
                     } else {
-                        self.show_toast("Агент не поддерживает session/fork");
+                        self.show_toast(i18n::t("shell.toast.fork_unsupported"));
                     }
                 } else {
-                    self.show_toast("Откройте активный чат, чтобы сделать /fork");
+                    self.show_toast(i18n::t("shell.toast.fork_no_active"));
                 }
                 true
             }
@@ -410,7 +409,7 @@ impl MainWindow {
             mentions.push(MentionCandidate {
                 kind: MentionKind::GitDiff,
                 label: "git-diff".to_string(),
-                subtitle: "Прикрепить текущие изменения git diff".to_string(),
+                subtitle: i18n::t("shell.composer.mention_git_diff_sub").to_string(),
                 icon_name: "agy-edit-symbolic",
                 path: None,
             });
@@ -419,7 +418,7 @@ impl MainWindow {
             mentions.push(MentionCandidate {
                 kind: MentionKind::Rule,
                 label: rule_rel.clone(),
-                subtitle: "Правила проекта".to_string(),
+                subtitle: i18n::t("shell.composer.mention_rules_sub").to_string(),
                 icon_name: "agy-book-symbolic",
                 path: Some(cwd.join(rule_rel)),
             });
@@ -429,7 +428,10 @@ impl MainWindow {
                 mentions.push(MentionCandidate {
                     kind: MentionKind::Skill,
                     label: skill.name.clone(),
-                    subtitle: format!("Навык · {}", skill.description),
+                    subtitle: i18n::tf(
+                        "shell.composer.mention_skill_sub",
+                        &[("desc", &skill.description)],
+                    ),
                     icon_name: "agy-puzzle-symbolic",
                     path: Some(skill.skill_md_path.clone()),
                 });
@@ -471,18 +473,18 @@ impl MainWindow {
             }
         }
         let local_cmds = [
-            ("new", "Начать новый чат"),
-            ("fork", "Ответвить текущий чат (session/fork)"),
-            ("files", "Открыть дерево файлов проекта"),
-            ("git", "Открыть вкладку изменений Git"),
-            ("term", "Открыть встроенный терминал проекта"),
-            ("preview", "Открыть Web Preview (например /preview localhost:5173)"),
-            ("todo", "Открыть план задач (Todo) и субагентов"),
-            ("mcp", "Управление MCP-серверами"),
-            ("skills", "Управление навыками (Skills)"),
-            ("config", "Открыть настройки CLI и приложения"),
-            ("stats", "Открыть лимиты аккаунта и статистику"),
-            ("clear", "Вернуться на стартовый экран нового чата"),
+            ("new", i18n::t("shell.slash.new")),
+            ("fork", i18n::t("shell.slash.fork")),
+            ("files", i18n::t("shell.slash.files")),
+            ("git", i18n::t("shell.slash.git")),
+            ("term", i18n::t("shell.slash.term")),
+            ("preview", i18n::t("shell.slash.preview")),
+            ("todo", i18n::t("shell.slash.todo")),
+            ("mcp", i18n::t("shell.slash.mcp")),
+            ("skills", i18n::t("shell.slash.skills")),
+            ("config", i18n::t("shell.slash.config")),
+            ("stats", i18n::t("shell.slash.stats")),
+            ("clear", i18n::t("shell.slash.clear")),
         ];
         for (name, desc) in local_cmds {
             if seen.insert(name.to_string()) {

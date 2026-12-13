@@ -4,6 +4,7 @@ use gtk::glib;
 use gtk::prelude::*;
 
 use crate::fuzzy::rank_matches;
+use crate::i18n;
 use crate::state::{ComposerAttachment, MentionCandidate, MentionKind, SlashCommandItem, truncate_chars};
 
 use super::Composer;
@@ -42,7 +43,7 @@ pub(super) fn build_autocomplete_popover(parent: &gtk::Box) -> AutocompleteWidge
         .spacing(4)
         .build();
     let header = gtk::Label::builder()
-        .label("Контекст (@)")
+        .label(i18n::t("shell.composer.ac.mention_header"))
         .halign(gtk::Align::Start)
         .css_classes(["caption", "dim-label", "composer-ac-header"])
         .build();
@@ -142,7 +143,7 @@ impl Composer {
                     .cloned()
                     .map(AutocompleteItem::Mention)
                     .collect();
-                (list, "Упомянуть контекст (@)", *start_char)
+                (list, i18n::t("shell.composer.ac.mention_header"), *start_char)
             }
             AutocompleteTrigger::Slash {
                 start_char, query, ..
@@ -153,7 +154,7 @@ impl Composer {
                     .cloned()
                     .map(AutocompleteItem::Slash)
                     .collect();
-                (list, "Команды и навыки (/)", *start_char)
+                (list, i18n::t("shell.composer.ac.slash_header"), *start_char)
             }
         };
 
@@ -263,7 +264,7 @@ impl Composer {
                     let cwd = self.cwd.borrow().clone();
                     self.add_attachment(ComposerAttachment::GitDiff {
                         cwd,
-                        label: "Git diff".to_string(),
+                        label: i18n::t("shell.composer.git_diff_label").to_string(),
                     });
                 }
                 MentionKind::Skill => {

@@ -4,6 +4,7 @@ use std::rc::Rc;
 use gtk4 as gtk;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::InboxEntry;
 
 use super::{SidebarEvent, SidebarEventHandler, emit_sidebar_event};
@@ -40,7 +41,7 @@ pub(super) fn build_inbox() -> InboxWidgets {
     let icon = gtk::Image::from_icon_name("agy-inbox-symbolic");
     icon.add_css_class("sidebar-nav-icon");
     let lbl = gtk::Label::builder()
-        .label("Входящие")
+        .label(i18n::t("shell.inbox.title"))
         .halign(gtk::Align::Start)
         .build();
     let count_label = gtk::Label::builder()
@@ -60,14 +61,14 @@ pub(super) fn build_inbox() -> InboxWidgets {
     let hdr_btn = gtk::Button::builder()
         .child(&hdr_inner)
         .hexpand(true)
-        .tooltip_text("Чаты, которые ждут подтверждения, завершили работу или упали с ошибкой")
+        .tooltip_text(i18n::t("shell.inbox.header_tooltip"))
         .focus_on_click(false)
         .css_classes(["flat", "sidebar-nav-btn"])
         .build();
 
     let clear_btn = gtk::Button::builder()
         .icon_name("agy-clear-all-symbolic")
-        .tooltip_text("Отметить всё прочитанным")
+        .tooltip_text(i18n::t("shell.inbox.mark_all_read_tooltip"))
         .focus_on_click(false)
         .valign(gtk::Align::Center)
         .css_classes(["flat", "circular", "sidebar-header-icon-btn"])
@@ -217,7 +218,7 @@ pub(super) fn set_inbox(
         if entry.kind.is_dismissable() {
             let dismiss_btn = gtk::Button::builder()
                 .icon_name("agy-x-symbolic")
-                .tooltip_text("Убрать из входящих")
+                .tooltip_text(i18n::t("shell.inbox.dismiss_tooltip"))
                 .focus_on_click(false)
                 .valign(gtk::Align::Center)
                 .css_classes(["flat", "circular", "sidebar-inbox-dismiss"])
@@ -233,7 +234,10 @@ pub(super) fn set_inbox(
         let row = gtk::ListBoxRow::builder()
             .child(&row_box)
             .activatable(true)
-            .tooltip_text(format!("Открыть чат «{}»", entry.title))
+            .tooltip_text(i18n::tf(
+                "shell.inbox.open_chat_tooltip",
+                &[("title", &entry.title)],
+            ))
             .build();
         inbox.list.append(&row);
     }

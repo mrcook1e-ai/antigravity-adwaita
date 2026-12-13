@@ -7,6 +7,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use super::StatsDashboardData;
+use crate::i18n;
 use crate::state::{format_number_spaced, format_tokens};
 
 pub(super) fn render_breakdown(
@@ -38,10 +39,17 @@ pub(super) fn render_breakdown(
     let (cache_val, cache_sub, cache_warn) = match stats.cache_hit_percent() {
         Some(pct) => (
             format!("{pct:.1}%"),
-            format!("{} из кэша", format_tokens(stats.cached_read_tokens)),
+            i18n::tf(
+                "shell.stats.breakdown.from_cache",
+                &[("tokens", &format_tokens(stats.cached_read_tokens))],
+            ),
             if pct < 25.0 { Some("kpi-warn") } else { None },
         ),
-        None => ("—".to_string(), "нет данных".to_string(), None),
+        None => (
+            "—".to_string(),
+            i18n::t("shell.stats.breakdown.no_data").to_string(),
+            None,
+        ),
     };
 
     let total_val = if stats.total_tokens > 0 {
@@ -49,7 +57,10 @@ pub(super) fn render_breakdown(
     } else {
         "0".to_string()
     };
-    let total_sub = format!("ходов: {}", stats.turns);
+    let total_sub = i18n::tn(
+        "shell.stats.breakdown.turns",
+        usize::try_from(stats.turns).unwrap_or(usize::MAX),
+    );
 
     let (ctx_val, ctx_sub, ctx_alert) = match data.active_context {
         Some((used, size)) if size > 0 => {
@@ -67,25 +78,44 @@ pub(super) fn render_breakdown(
                 cls,
             )
         }
-        _ => ("—".to_string(), "нет активного чата".to_string(), None),
+        _ => (
+            "—".to_string(),
+            i18n::t("shell.stats.breakdown.no_active_chat").to_string(),
+            None,
+        ),
     };
 
     summary_grid.attach(
-        &make_metric_col("Попадание в кэш", &cache_val, &cache_sub, cache_warn),
+        &make_metric_col(
+            i18n::t("shell.stats.breakdown.cache_hit"),
+            &cache_val,
+            &cache_sub,
+            cache_warn,
+        ),
         0,
         0,
         1,
         1,
     );
     summary_grid.attach(
-        &make_metric_col("Всего токенов", &total_val, &total_sub, None),
+        &make_metric_col(
+            i18n::t("shell.stats.breakdown.total_tokens"),
+            &total_val,
+            &total_sub,
+            None,
+        ),
         1,
         0,
         1,
         1,
     );
     summary_grid.attach(
-        &make_metric_col("Контекст чата", &ctx_val, &ctx_sub, ctx_alert),
+        &make_metric_col(
+            i18n::t("shell.stats.breakdown.chat_context"),
+            &ctx_val,
+            &ctx_sub,
+            ctx_alert,
+        ),
         2,
         0,
         1,
@@ -121,7 +151,7 @@ pub(super) fn render_breakdown(
 
     if sum == 0 {
         let empty = gtk::Label::builder()
-            .label("Отправьте сообщение в чате, чтобы увидеть распределение токенов и кэша.")
+            .label(i18n::t("shell.stats.breakdown.empty_hint"))
             .halign(gtk::Align::Start)
             .xalign(0.0)
             .wrap(true)
@@ -135,11 +165,27 @@ pub(super) fn render_breakdown(
             .build();
 
         let rows = [
-            ("Кэш (чтение)", cached_read, "#2ec27e"),
-            ("Кэш (запись)", cached_write, "#3584e4"),
-            ("Вход (без кэша)", uncached_in, "#9a9996"),
-            ("Ответы", output, "#9141ac"),
-            ("Размышления", thought, "#e5a50a"),
+            (
+                i18n::t("shell.stats.breakdown.cache_read"),
+                cached_read,
+                "#2ec27e",
+            ),
+            (
+                i18n::t("shell.stats.breakdown.cache_write"),
+                cached_write,
+                "#3584e4",
+            ),
+            (
+                i18n::t("shell.stats.breakdown.uncached_input"),
+                uncached_in,
+                "#9a9996",
+            ),
+            (i18n::t("shell.stats.breakdown.output"), output, "#9141ac"),
+            (
+                i18n::t("shell.stats.breakdown.reasoning"),
+                thought,
+                "#e5a50a",
+            ),
         ];
 
         for (label, count, color_hex) in rows {

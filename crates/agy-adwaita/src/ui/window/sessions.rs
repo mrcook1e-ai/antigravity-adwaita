@@ -7,6 +7,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use crate::i18n;
 use crate::state::{
     AcpProfileKind, ComposerDraft, LifetimeStats, SessionStatus, SessionSummaryItem, compact_path,
     build_inbox_entries, composer_draft_key, folder_display_name, format_tokens, inbox_kind_for,
@@ -37,9 +38,9 @@ impl MainWindow {
         }
         self.rebucket_sidebar_sessions();
         self.show_toast(if pinned {
-            "Чат закреплён"
+            i18n::t("shell.toast.chat_pinned")
         } else {
-            "Чат откреплён"
+            i18n::t("shell.toast.chat_unpinned")
         });
     }
 
@@ -53,11 +54,11 @@ impl MainWindow {
             .unwrap_or_default();
 
         let dialog = adw::AlertDialog::builder()
-            .heading("Переименовать чат")
-            .body("Введите новое название для отображения в списке сессий")
+            .heading(i18n::t("shell.dialog.rename_chat.heading"))
+            .body(i18n::t("shell.dialog.rename_chat.body"))
             .build();
-        dialog.add_response("cancel", "Отмена");
-        dialog.add_response("save", "Сохранить");
+        dialog.add_response("cancel", i18n::t("shell.dialog.cancel"));
+        dialog.add_response("save", i18n::t("shell.dialog.save"));
         dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("save"));
         dialog.set_close_response("cancel");
@@ -117,10 +118,10 @@ impl MainWindow {
             (st.capabilities.supports_fork(), cwd)
         };
         if can_fork {
-            self.show_toast("Создание ветки чата (fork)…");
+            self.show_toast(i18n::t("shell.toast.fork_creating"));
             self.backend.fork_session(sid.to_string(), cwd);
         } else {
-            self.show_toast("Активный ACP-агент не поддерживает session/fork");
+            self.show_toast(i18n::t("shell.toast.fork_unsupported"));
         }
     }
 
@@ -661,8 +662,10 @@ impl MainWindow {
         match display {
             Some((text, tip, good)) => {
                 self.usage_pill_label.set_label(&text);
-                self.usage_pill_btn
-                    .set_tooltip_text(Some(&format!("{tip}\n\nНажмите, чтобы открыть статистику")));
+                self.usage_pill_btn.set_tooltip_text(Some(&i18n::tf(
+                    "shell.usage_pill.tooltip",
+                    &[("tip", &tip)],
+                )));
                 if good {
                     self.usage_pill_btn.add_css_class("usage-pill-good");
                 } else {
@@ -778,7 +781,7 @@ impl MainWindow {
         add_row.append(&gtk::Image::from_icon_name("agy-folder-plus-symbolic"));
         add_row.append(
             &gtk::Label::builder()
-                .label("Добавить папку проекта…")
+                .label(i18n::t("shell.sidebar.add_project_ellipsis"))
                 .halign(gtk::Align::Start)
                 .build(),
         );
@@ -813,15 +816,15 @@ impl MainWindow {
                 .collect();
 
             let cache_line = if st.lifetime_stats.total_tokens > 0 {
-                let hit = st
-                    .lifetime_stats
-                    .cache_hit_percent()
-                    .map(|p| format!("Кэш: {p:.0}%"))
-                    .unwrap_or_else(|| "Кэш: —".into());
-                Some(format!(
-                    "{hit}  ·  Токены: {}",
-                    format_tokens(st.lifetime_stats.total_tokens)
-                ))
+                let total_str = format_tokens(st.lifetime_stats.total_tokens);
+                let line = match st.lifetime_stats.cache_hit_percent() {
+                    Some(p) => i18n::tf(
+                        "shell.tray.cache_and_tokens",
+                        &[("pct", &format!("{p:.0}")), ("tokens", &total_str)],
+                    ),
+                    None => i18n::tf("shell.tray.tokens_only", &[("tokens", &total_str)]),
+                };
+                Some(line)
             } else {
                 None
             };
@@ -892,9 +895,7 @@ impl MainWindow {
                 let mut st = self.state.borrow_mut();
                 st.quota = None;
                 st.quota_loading = false;
-                st.quota_error = Some(
-                    "Квоты аккаунта доступны только для профиля Google Antigravity".to_string(),
-                );
+                st.quota_error = Some(i18n::t("shell.window.quotas_antigravity_only").to_string());
             }
             self.sync_stats_and_tray();
             return;
@@ -913,7 +914,7 @@ impl MainWindow {
             self.backend.persist_file(path, bytes);
         }
         self.flush_stats_and_tray_now();
-        self.show_toast("Статистика токенов сброшена");
+        self.show_toast(i18n::t("shell.toast.stats_reset"));
     }
 
     pub(super) fn add_or_select_workspace(&self, path: PathBuf, open_start_screen: bool) {
@@ -983,10 +984,8 @@ impl MainWindow {
         }
 
         if was_added {
-            self.show_toast(&format!(
-                "Проект добавлен: {}",
-                folder_display_name(&norm_cwd)
-            ));
+            let name = folder_display_name(&norm_cwd);
+            self.show_toast(&i18n::tf("shell.toast.project_added", &[("name", &name)]));
         }
     }
 
@@ -1045,9 +1044,7 @@ impl MainWindow {
             self.sync_composer_context_lists();
             self.prepare_draft_session_if_needed();
         }
-        self.show_toast(&format!(
-            "Проект убран из списка: {}",
-            folder_display_name(&norm)
-        ));
+        let name = folder_display_name(&norm);
+        self.show_toast(&i18n::tf("shell.toast.project_removed", &[("name", &name)]));
     }
 }
