@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -25,13 +25,12 @@ const MAX_BACKSCAN_COALESCE: usize = 64;
 #[derive(Default)]
 struct LoadTrackerState {
     active_loads: HashMap<String, u64>,
-    cancelled_gens: HashSet<(String, u64)>,
-    suppress_counts: HashMap<String, usize>,
+    in_flight_gen: HashMap<String, u64>,
     in_flight_locks: HashMap<String, Arc<AsyncMutex<()>>>,
 }
 
-/// Tracks per-session `session/load` generations, cancellation suppression, and per-session
-/// RPC serialization so rapid session switches drop stale updates on the background thread.
+/// Tracks per-session `session/load` generations, active in-flight RPC generation, and per-session
+/// serialization so rapid or out-of-order session switches drop stale updates without starving newer loads.
 #[derive(Clone, Default)]
 pub(super) struct LoadTracker {
     state: Arc<StdMutex<LoadTrackerState>>,
@@ -40,14 +39,7 @@ pub(super) struct LoadTracker {
 impl LoadTracker {
     pub(super) fn register_load(&self, session_id: &str, load_gen: u64) {
         if let Ok(mut st) = self.state.lock() {
-            if let Some(prev_gen) = st.active_loads.insert(session_id.to_string(), load_gen)
-                && prev_gen != load_gen
-                && st
-                    .cancelled_gens
-                    .insert((session_id.to_string(), prev_gen))
-            {
-                *st.suppress_counts.entry(session_id.to_string()).or_insert(0) += 1;
-            }
+            st.active_loads.insert(session_id.to_string(), load_gen);
         }
     }
 
@@ -56,23 +48,12 @@ impl LoadTracker {
             && st.active_loads.get(session_id) == Some(&load_gen)
         {
             st.active_loads.remove(session_id);
-            if st
-                .cancelled_gens
-                .insert((session_id.to_string(), load_gen))
-            {
-                *st.suppress_counts.entry(session_id.to_string()).or_insert(0) += 1;
-            }
         }
     }
 
     pub(super) fn cancel_all(&self) {
         if let Ok(mut st) = self.state.lock() {
-            let active: Vec<(String, u64)> = st.active_loads.drain().collect();
-            for (sid, load_gen) in active {
-                if st.cancelled_gens.insert((sid.clone(), load_gen)) {
-                    *st.suppress_counts.entry(sid).or_insert(0) += 1;
-                }
-            }
+            st.active_loads.clear();
         }
     }
 
@@ -83,11 +64,25 @@ impl LoadTracker {
             .is_some_and(|st| st.active_loads.get(session_id) == Some(&load_gen))
     }
 
+    /// Atomically verifies `load_gen` is still current and marks it in-flight after acquiring
+    /// the session's async mutex. Returns `false` if already superseded/cancelled.
+    pub(super) fn try_begin_in_flight(&self, session_id: &str, load_gen: u64) -> bool {
+        let Ok(mut st) = self.state.lock() else {
+            return false;
+        };
+        if st.active_loads.get(session_id) != Some(&load_gen) {
+            return false;
+        }
+        st.in_flight_gen.insert(session_id.to_string(), load_gen);
+        true
+    }
+
     pub(super) fn should_drop_update(&self, session_id: &str) -> bool {
-        self.state
-            .lock()
-            .ok()
-            .is_some_and(|st| st.suppress_counts.get(session_id).copied().unwrap_or(0) > 0)
+        self.state.lock().ok().is_some_and(|st| {
+            st.in_flight_gen
+                .get(session_id)
+                .is_some_and(|g| st.active_loads.get(session_id) != Some(g))
+        })
     }
 
     pub(super) fn session_lock(&self, session_id: &str) -> Arc<AsyncMutex<()>> {
@@ -101,26 +96,18 @@ impl LoadTracker {
         Arc::new(AsyncMutex::new(()))
     }
 
-    /// Completes a load task for `(session_id, load_gen)`. Returns `true` if still current
-    /// (not cancelled/superseded), or `false` if it was cancelled (and cleans up suppression).
+    /// Completes an in-flight (or skipped) load task for `(session_id, load_gen)`.
+    /// Returns `true` iff this `load_gen` remained the latest active generation for `session_id`.
     pub(super) fn finish_load(&self, session_id: &str, load_gen: u64) -> bool {
         let Ok(mut st) = self.state.lock() else {
             return false;
         };
+        if st.in_flight_gen.get(session_id) == Some(&load_gen) {
+            st.in_flight_gen.remove(session_id);
+        }
         if st.active_loads.get(session_id) == Some(&load_gen) {
             st.active_loads.remove(session_id);
             return true;
-        }
-        if st
-            .cancelled_gens
-            .remove(&(session_id.to_string(), load_gen))
-        {
-            if let Some(cnt) = st.suppress_counts.get_mut(session_id) {
-                *cnt = cnt.saturating_sub(1);
-                if *cnt == 0 {
-                    st.suppress_counts.remove(session_id);
-                }
-            }
         }
         false
     }
@@ -128,6 +115,7 @@ impl LoadTracker {
     pub(super) fn prune_idle_lock(&self, session_id: &str, lock: &Arc<AsyncMutex<()>>) {
         if let Ok(mut st) = self.state.lock()
             && !st.active_loads.contains_key(session_id)
+            && !st.in_flight_gen.contains_key(session_id)
             && Arc::strong_count(lock) <= 2
         {
             st.in_flight_locks.remove(session_id);
@@ -1144,28 +1132,52 @@ mod tests {
 
         let tracker = super::LoadTracker::default();
         tracker.register_load("s1", 1);
+        assert!(tracker.try_begin_in_flight("s1", 1));
         assert!(tracker.is_current("s1", 1));
         assert!(!tracker.should_drop_update("s1"));
 
-        // Superseding load 1 with load 2 cancels generation 1 and activates suppression until finish_load(1).
+        // Superseding in-flight load 1 with load 2 drops stale updates from load 1 immediately.
         tracker.register_load("s1", 2);
         assert!(!tracker.is_current("s1", 1));
         assert!(tracker.is_current("s1", 2));
         assert!(tracker.should_drop_update("s1"));
 
+        // Once load 1 finishes (while holding session lock), suppression clears before load 2 begins RPC.
         assert!(!tracker.finish_load("s1", 1));
+        assert!(!tracker.should_drop_update("s1"));
+        assert!(tracker.try_begin_in_flight("s1", 2));
         assert!(!tracker.should_drop_update("s1"));
         assert!(tracker.finish_load("s1", 2));
 
-        // Direct cancellation followed by finish_load clears suppression cleanly.
+        // Out-of-order 3-load race: gen 2 superseded by gen 3 BEFORE gen 2 acquires session lock;
+        // gen 3 wins lock first and must NOT have its updates dropped while gen 2 is still pending.
+        tracker.register_load("s-ooo", 1);
+        assert!(tracker.try_begin_in_flight("s-ooo", 1));
+        tracker.register_load("s-ooo", 2);
+        tracker.register_load("s-ooo", 3);
+        assert!(tracker.should_drop_update("s-ooo")); // gen 1 in-flight still dropped
+        assert!(!tracker.finish_load("s-ooo", 1));
+        assert!(!tracker.should_drop_update("s-ooo"));
+        // Gen 3 wins lock BEFORE queued gen 2 runs:
+        assert!(tracker.try_begin_in_flight("s-ooo", 3));
+        assert!(!tracker.should_drop_update("s-ooo"));
+        assert!(tracker.finish_load("s-ooo", 3));
+        // Queued gen 2 finally runs: try_begin_in_flight fails cleanly and touches nothing.
+        assert!(!tracker.try_begin_in_flight("s-ooo", 2));
+        assert!(!tracker.should_drop_update("s-ooo"));
+        assert!(!tracker.finish_load("s-ooo", 2));
+
+        // Direct cancellation while in-flight drops updates until finish_load clears in_flight_gen.
         tracker.register_load("s-drop", 7);
+        assert!(tracker.try_begin_in_flight("s-drop", 7));
         tracker.cancel_load("s-drop", 7);
         assert!(tracker.should_drop_update("s-drop"));
         assert!(!tracker.finish_load("s-drop", 7));
         assert!(!tracker.should_drop_update("s-drop"));
 
-        // Event forwarder drops suppressed updates and coalesces active ones into SessionUpdates.
+        // Event forwarder drops in-flight cancelled updates and coalesces active ones into SessionUpdates.
         tracker.register_load("s-cancelled", 10);
+        assert!(tracker.try_begin_in_flight("s-cancelled", 10));
         tracker.cancel_load("s-cancelled", 10);
 
         let rt = tokio::runtime::Builder::new_current_thread()

@@ -29,50 +29,121 @@ async fn yield_to_gtk_main_loop() {
     let _ = rx.recv().await;
 }
 
+fn should_accept_session_update(item: &SessionSummaryItem) -> bool {
+    item.is_loaded || item.is_loading
+}
+
+fn drain_main_tick<F, E>(
+    pending_first: Option<BackendEvent>,
+    deferred_updates: &mut VecDeque<SessionUpdateNotification>,
+    event_rx: &async_channel::Receiver<BackendEvent>,
+    started: Instant,
+    max_events: usize,
+    budget: Duration,
+    mut on_update: F,
+    mut on_other: E,
+) -> usize
+where
+    F: FnMut(SessionUpdateNotification),
+    E: FnMut(BackendEvent),
+{
+    let mut processed = 0usize;
+    let budget_exceeded = |processed: usize| {
+        processed >= max_events
+            || (processed > 0
+                && processed % BUDGET_CHECK_STRIDE == 0
+                && started.elapsed() >= budget)
+    };
+
+    if let Some(first) = pending_first {
+        match first {
+            BackendEvent::SessionUpdates(batch) => {
+                let mut iter = batch.into_iter();
+                while let Some(notif) = iter.next() {
+                    on_update(notif);
+                    processed += 1;
+                    if budget_exceeded(processed) {
+                        deferred_updates.extend(iter);
+                        return processed;
+                    }
+                }
+            }
+            other => {
+                on_other(other);
+                processed += 1;
+                if budget_exceeded(processed) {
+                    return processed;
+                }
+            }
+        }
+    }
+
+    while let Some(notif) = deferred_updates.pop_front() {
+        on_update(notif);
+        processed += 1;
+        if budget_exceeded(processed) {
+            return processed;
+        }
+    }
+
+    while !budget_exceeded(processed) {
+        let Ok(next) = event_rx.try_recv() else {
+            break;
+        };
+        match next {
+            BackendEvent::SessionUpdates(batch) => {
+                let mut iter = batch.into_iter();
+                while let Some(notif) = iter.next() {
+                    on_update(notif);
+                    processed += 1;
+                    if budget_exceeded(processed) {
+                        deferred_updates.extend(iter);
+                        return processed;
+                    }
+                }
+            }
+            other => {
+                on_other(other);
+                processed += 1;
+            }
+        }
+    }
+
+    processed
+}
+
 impl MainWindow {
     pub(super) fn wire_events(&self, event_rx: async_channel::Receiver<BackendEvent>) {
-        let w = self.clone();
+        let w_weak = self.downgrade();
         glib::spawn_future_local(async move {
             let mut deferred_updates: VecDeque<SessionUpdateNotification> = VecDeque::new();
 
             loop {
-                let first_ev = if let Some(upd) = deferred_updates.pop_front() {
-                    Some(BackendEvent::SessionUpdate(upd))
+                let pending_first = if deferred_updates.is_empty() {
+                    let Ok(ev) = event_rx.recv().await else {
+                        break;
+                    };
+                    Some(ev)
                 } else {
-                    event_rx.recv().await.ok()
+                    None
                 };
-                let Some(first) = first_ev else {
+
+                let Some(w) = w_weak.upgrade() else {
                     break;
                 };
 
                 let started = Instant::now();
-                let mut processed = 0usize;
-                w.dispatch_backend_event_budgeted(
-                    first,
-                    started,
-                    &mut processed,
+                drain_main_tick(
+                    pending_first,
                     &mut deferred_updates,
+                    &event_rx,
+                    started,
+                    MAX_EVENTS_PER_MAIN_TICK,
+                    Duration::from_millis(MAX_MAIN_TICK_BUDGET_MS),
+                    |notif| w.handle_session_update_notif(notif),
+                    |other| w.handle_backend_event(other),
                 );
-
-                while deferred_updates.is_empty() && processed < MAX_EVENTS_PER_MAIN_TICK {
-                    if processed > 0
-                        && processed % BUDGET_CHECK_STRIDE == 0
-                        && started.elapsed() >= Duration::from_millis(MAX_MAIN_TICK_BUDGET_MS)
-                    {
-                        break;
-                    }
-                    match event_rx.try_recv() {
-                        Ok(next) => {
-                            w.dispatch_backend_event_budgeted(
-                                next,
-                                started,
-                                &mut processed,
-                                &mut deferred_updates,
-                            );
-                        }
-                        Err(_) => break,
-                    }
-                }
+                drop(w);
 
                 // If more events are still queued, yield one GLib idle turn so GTK4 paints
                 // smoothly and responds to user input/Wayland pings without freezing.
@@ -81,35 +152,6 @@ impl MainWindow {
                 }
             }
         });
-    }
-
-    fn dispatch_backend_event_budgeted(
-        &self,
-        event: BackendEvent,
-        started: Instant,
-        processed: &mut usize,
-        deferred_updates: &mut VecDeque<SessionUpdateNotification>,
-    ) {
-        match event {
-            BackendEvent::SessionUpdates(batch) => {
-                let mut iter = batch.into_iter();
-                while let Some(notif) = iter.next() {
-                    self.handle_session_update_notif(notif);
-                    *processed += 1;
-                    if *processed >= MAX_EVENTS_PER_MAIN_TICK
-                        || (*processed % BUDGET_CHECK_STRIDE == 0
-                            && started.elapsed() >= Duration::from_millis(MAX_MAIN_TICK_BUDGET_MS))
-                    {
-                        deferred_updates.extend(iter);
-                        break;
-                    }
-                }
-            }
-            other => {
-                self.handle_backend_event(other);
-                *processed += 1;
-            }
-        }
     }
 
     fn handle_backend_event(&self, event: BackendEvent) {
@@ -800,9 +842,6 @@ impl MainWindow {
                     self.sync_active_agent_widgets();
                 }
             }
-            BackendEvent::SessionUpdate(notif) => {
-                self.handle_session_update_notif(notif);
-            }
             BackendEvent::SessionUpdates(batch) => {
                 for notif in batch {
                     self.handle_session_update_notif(notif);
@@ -1013,14 +1052,14 @@ impl MainWindow {
 
     fn handle_session_update_notif(&self, notif: SessionUpdateNotification) {
         let sid = notif.session_id;
-        let (known_session, is_replaying) = {
+        let (should_accept, is_replaying) = {
             let st = self.state.borrow();
             match st.sessions.get(&sid) {
-                Some(s) => (true, s.is_loading),
+                Some(s) => (should_accept_session_update(s), s.is_loading),
                 None => (false, false),
             }
         };
-        if !known_session {
+        if !should_accept {
             return;
         }
 
@@ -1140,5 +1179,82 @@ impl MainWindow {
         if let Some(chat_view) = view {
             chat_view.handle_session_update(notif.update);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::time::{Duration, Instant};
+
+    use agy_acp::{ContentBlock, SessionUpdate, SessionUpdateNotification};
+
+    use super::{MAX_EVENTS_PER_MAIN_TICK, drain_main_tick};
+    use crate::runtime::BackendEvent;
+
+    #[test]
+    fn drains_1000_item_session_update_batch_across_two_ticks_without_starvation() {
+        let (_tx, rx) = async_channel::bounded::<BackendEvent>(8);
+        let mut deferred = VecDeque::new();
+        let batch: Vec<SessionUpdateNotification> = (0..1000usize)
+            .map(|i| SessionUpdateNotification {
+                session_id: "s1".to_string(),
+                update: SessionUpdate::AgentMessageChunk {
+                    content: ContentBlock::text(format!("chunk-{i}")),
+                },
+            })
+            .collect();
+
+        let mut seen = Vec::new();
+        let tick1 = drain_main_tick(
+            Some(BackendEvent::SessionUpdates(batch)),
+            &mut deferred,
+            &rx,
+            Instant::now(),
+            MAX_EVENTS_PER_MAIN_TICK,
+            Duration::from_secs(10),
+            |n| seen.push(n),
+            |_| {},
+        );
+        assert_eq!(tick1, MAX_EVENTS_PER_MAIN_TICK);
+        assert_eq!(deferred.len(), 1000 - MAX_EVENTS_PER_MAIN_TICK);
+
+        let tick2 = drain_main_tick(
+            None,
+            &mut deferred,
+            &rx,
+            Instant::now(),
+            MAX_EVENTS_PER_MAIN_TICK,
+            Duration::from_secs(10),
+            |n| seen.push(n),
+            |_| {},
+        );
+        assert_eq!(tick2, 1000 - MAX_EVENTS_PER_MAIN_TICK);
+        assert!(deferred.is_empty());
+        assert_eq!(seen.len(), 1000);
+    }
+
+    #[test]
+    fn unloaded_non_loading_session_rejects_stale_buffered_updates() {
+        use std::path::PathBuf;
+
+        use super::should_accept_session_update;
+        use crate::state::SessionSummaryItem;
+
+        let mut cancelled = SessionSummaryItem::from_history(
+            "cancelled".into(),
+            PathBuf::from("/tmp"),
+            None,
+            None,
+        );
+        // Freshly cancelled or evicted session has !is_loaded && !is_loading.
+        assert!(!should_accept_session_update(&cancelled));
+
+        cancelled.is_loading = true;
+        assert!(should_accept_session_update(&cancelled));
+
+        cancelled.is_loading = false;
+        cancelled.is_loaded = true;
+        assert!(should_accept_session_update(&cancelled));
     }
 }

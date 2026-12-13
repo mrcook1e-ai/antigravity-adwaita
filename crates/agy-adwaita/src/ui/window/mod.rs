@@ -222,7 +222,7 @@ impl MainWindow {
 
         let composer = Composer::new();
         let sidebar = Sidebar::new();
-        let window_cell: Rc<OnceCell<MainWindow>> = Rc::new(OnceCell::new());
+        let window_cell: Rc<OnceCell<WeakMainWindow>> = Rc::new(OnceCell::new());
         let stats_window = build_stats_window(app, &window_cell);
 
         let start_proj = build_start_project_widgets(&active_cwd);
@@ -354,7 +354,7 @@ impl MainWindow {
                 state,
             }),
         };
-        let _ = window_cell.set(this.clone());
+        let _ = window_cell.set(this.downgrade());
 
         // Withdraw desktop notifications automatically when window regains focus
         let app_for_focus = app.clone();
@@ -706,7 +706,7 @@ fn build_initial_window_state(
 
 fn build_stats_window(
     app: &adw::Application,
-    window_cell: &Rc<OnceCell<MainWindow>>,
+    window_cell: &Rc<OnceCell<WeakMainWindow>>,
 ) -> StatsWindow {
     let c_refresh = Rc::clone(window_cell);
     let c_reset = Rc::clone(window_cell);
@@ -714,17 +714,17 @@ fn build_stats_window(
     StatsWindow::new(
         app,
         move || {
-            if let Some(w) = c_refresh.get() {
+            if let Some(w) = c_refresh.get().and_then(WeakMainWindow::upgrade) {
                 w.refresh_quota();
             }
         },
         move || {
-            if let Some(w) = c_reset.get() {
+            if let Some(w) = c_reset.get().and_then(WeakMainWindow::upgrade) {
                 w.reset_lifetime_stats();
             }
         },
         move || {
-            if let Some(w) = c_prefs.get() {
+            if let Some(w) = c_prefs.get().and_then(WeakMainWindow::upgrade) {
                 w.open_preferences();
             }
         },

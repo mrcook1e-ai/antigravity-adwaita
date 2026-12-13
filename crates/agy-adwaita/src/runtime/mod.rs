@@ -306,7 +306,6 @@ pub enum BackendEvent {
     PromptStarted {
         session_id: String,
     },
-    SessionUpdate(SessionUpdateNotification),
     SessionUpdates(Vec<SessionUpdateNotification>),
     PermissionRequested(PermissionRequest),
     PromptFinished {

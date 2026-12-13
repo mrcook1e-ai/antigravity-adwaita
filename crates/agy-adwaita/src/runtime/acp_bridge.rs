@@ -70,7 +70,7 @@ pub(super) async fn backend_loop(
 ) {
     let mut active_client: Option<AcpClient> = None;
     let active_gen = Arc::new(AtomicU64::new(0));
-    let load_tracker = LoadTracker::default();
+    let mut load_tracker = LoadTracker::default();
     let git_coalescer = CwdTaskCoalescer::default();
     let files_coalescer = CwdTaskCoalescer::default();
     let persist_shutdown = Arc::new(AtomicU64::new(0));
@@ -81,6 +81,7 @@ pub(super) async fn backend_loop(
             BackendCommand::Connect(cfg) => {
                 let next_gen = active_gen.fetch_add(1, Ordering::AcqRel) + 1;
                 load_tracker.cancel_all();
+                load_tracker = LoadTracker::default();
                 if let Some(old) = active_client.take() {
                     let _ = old.shutdown().await;
                 }
@@ -899,7 +900,7 @@ pub(super) async fn backend_loop(
                     let _session_guard = lock.lock().await;
 
                     if active_gen_ref.load(Ordering::Acquire) != conn_gen
-                        || !tracker.is_current(&session_id, load_gen)
+                        || !tracker.try_begin_in_flight(&session_id, load_gen)
                     {
                         let _ = tracker.finish_load(&session_id, load_gen);
                         drop(_session_guard);
