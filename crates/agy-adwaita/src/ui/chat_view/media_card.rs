@@ -940,7 +940,10 @@ mod tests {
         assert!(cache.ends_with("agy-adwaita/media"));
         assert!(!cache.starts_with("/tmp/agy-adwaita-media"));
 
-        let test_dir = std::env::temp_dir().join("agy-adwaita-media-prune-test");
+        let test_dir = std::env::temp_dir().join(format!(
+            "agy-adwaita-media-prune-test-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&test_dir);
         std::fs::create_dir_all(&test_dir).expect("create test dir");
 
