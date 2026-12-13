@@ -1,0 +1,26 @@
+<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <filter id="sq_shadow_m" x="0" y="0" width="128" height="128" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="2.6"/>
+    </filter>
+    <linearGradient id="sq_bg_m" x1="64" y1="8" x2="64" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#25272d"/>
+      <stop offset="100%" stop-color="#121317"/>
+    </linearGradient>
+    <linearGradient id="sq_rim_m" x1="64" y1="8" x2="64" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.35"/>
+    </linearGradient>
+    <linearGradient id="glyph_m" x1="90" y1="28" x2="90" y2="152" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#cfd6e3"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="9.5" width="112" height="112" rx="26" ry="26" fill="#000000" opacity="0.28" filter="url(#sq_shadow_m)"/>
+  <rect x="8" y="8" width="112" height="112" rx="26" ry="26" fill="url(#sq_bg_m)"/>
+  <g transform="translate(13.6 12.8) scale(0.56)">
+    <path d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z" fill="url(#glyph_m)"/>
+  </g>
+  <rect x="8.75" y="8.75" width="110.5" height="110.5" rx="25.25" ry="25.25" fill="none" stroke="url(#sq_rim_m)" stroke-width="1.5"/>
+</svg>

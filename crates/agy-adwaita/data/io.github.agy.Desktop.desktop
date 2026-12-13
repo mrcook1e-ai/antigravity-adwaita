@@ -1,12 +1,13 @@
 [Desktop Entry]
 Name=Agy Desktop
 GenericName=AI Coding Assistant
-Comment=Нативный GTK4 / Libadwaita клиент для Google Antigravity (agy acp) и ACP-агентов
+Comment=Native GTK4 / Libadwaita client for Google Antigravity (agy acp) and ACP agents
+Comment[ru]=Нативный GTK4 / Libadwaita клиент для Google Antigravity (agy acp) и ACP-агентов
 Exec=agy-adwaita %F
-Icon=io.github.agy.Desktop
+Icon=io.github.agy.Desktop-dark
 Terminal=false
 Type=Application
-Categories=Development;IDE;Utility;
+Categories=Development;IDE;
 Keywords=AI;Antigravity;ACP;OpenCode;Coding;Assistant;
 StartupNotify=true
 StartupWMClass=io.github.agy.Desktop

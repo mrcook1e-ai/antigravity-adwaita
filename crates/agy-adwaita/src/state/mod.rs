@@ -30,9 +30,9 @@ pub use session::{
 };
 #[allow(unused_imports)]
 pub use settings::{
-    AcpProfileKind, AgentModePolicy, AgyCliSettings, AppSettings, ChatWidthPref, ColorSchemePref,
-    EffortPolicy, LaunchConfig, ModelProviderPolicy, QuotaPollPref, RightModuleId,
-    RightPaneLayout, RightPaneMode, SandboxMode, SendKeyPref, ToolPermissionPolicy,
+    AcpProfileKind, AgentModePolicy, AgyCliSettings, AppIconPref, AppSettings, ChatWidthPref,
+    ColorSchemePref, EffortPolicy, LaunchConfig, ModelProviderPolicy, QuotaPollPref,
+    RightModuleId, RightPaneLayout, RightPaneMode, SandboxMode, SendKeyPref, ToolPermissionPolicy,
     default_wire_log_path, detect_default_proxy_config, format_comma_list, parse_cli_path_arg,
     parse_comma_list,
 };

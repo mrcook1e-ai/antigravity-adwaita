@@ -2779,6 +2779,19 @@ label.inbox-kind-done {
     font-weight: 600;
 }
 
+.pref-icon-section {
+    padding: 12px 14px 12px 14px;
+}
+
+.pref-icon-btn {
+    padding: 10px 6px 8px 6px;
+}
+
+.pref-icon-img {
+    min-width: 48px;
+    min-height: 48px;
+}
+
 .pref-config-path {
     font-family: monospace;
     font-size: 0.86em;

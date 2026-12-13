@@ -1,12 +1,17 @@
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use gtk4 as gtk;
+use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
+
+use crate::state::{AppIconPref, write_bytes_atomic};
 
 pub const APP_ID: &str = "io.github.agy.Desktop";
 pub const ICON_RESOURCE_PREFIX: &str = "/io/github/agy/Desktop/icons";
 
 static GRESOURCE_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/agy-adwaita.gresource"));
+static DEFAULT_DESKTOP_ENTRY: &str = include_str!("../data/io.github.agy.Desktop.desktop");
 static RESOURCE_REGISTERED: OnceLock<()> = OnceLock::new();
 
 /// Complete set of bundled Tabler outline symbolic icons embedded in the binary.
@@ -159,6 +164,112 @@ pub fn setup_icons() {
     }
 }
 
+/// Applies the selected application icon to GTK windows immediately (no disk I/O).
+pub fn apply_app_icon_gtk(pref: AppIconPref) {
+    let icon_name = pref.icon_name();
+    gtk::Window::set_default_icon_name(icon_name);
+
+    let toplevels = gtk::Window::toplevels();
+    let count = toplevels.n_items();
+    for idx in 0..count {
+        if let Some(obj) = toplevels.item(idx)
+            && let Ok(win) = obj.downcast::<gtk::Window>()
+        {
+            win.set_icon_name(Some(icon_name));
+        }
+    }
+}
+
+/// Applies the selected application icon live to GTK windows and updates the user XDG
+/// `.desktop` override on a background thread so GNOME Applications and Dash switch immediately.
+pub fn apply_app_icon(pref: AppIconPref) {
+    apply_app_icon_gtk(pref);
+
+    let icon_name = pref.icon_name();
+    let res_path = format!("{ICON_RESOURCE_PREFIX}/scalable/apps/{icon_name}.svg");
+    let svg_bytes = gio::resources_lookup_data(&res_path, gio::ResourceLookupFlags::NONE)
+        .ok()
+        .map(|b| b.to_vec());
+
+    let _ = std::thread::Builder::new()
+        .name("agy-icon-sync".into())
+        .spawn(move || {
+            if let Err(err) = sync_user_desktop_icon(pref, svg_bytes.as_deref()) {
+                tracing::warn!(%err, icon = icon_name, "failed to sync user desktop app icon");
+            }
+        });
+}
+
+fn user_data_home() -> Option<PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+        && !xdg.trim().is_empty()
+    {
+        return Some(PathBuf::from(xdg));
+    }
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))
+}
+
+pub(crate) fn rewrite_desktop_icon_line(content: &str, icon_name: &str) -> String {
+    let mut out = String::with_capacity(content.len() + icon_name.len() + 16);
+    let mut replaced = false;
+    for line in content.lines() {
+        if !replaced && line.starts_with("Icon=") {
+            out.push_str("Icon=");
+            out.push_str(icon_name);
+            out.push('\n');
+            replaced = true;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if !replaced {
+        out.push_str("Icon=");
+        out.push_str(icon_name);
+        out.push('\n');
+    }
+    out
+}
+
+fn sync_user_desktop_icon(pref: AppIconPref, svg_bytes: Option<&[u8]>) -> std::io::Result<()> {
+    let Some(data_home) = user_data_home() else {
+        return Ok(());
+    };
+    let icon_name = pref.icon_name();
+
+    // Ensure the chosen icon SVG is discoverable in hicolor even when running outside RPM.
+    let system_icon = Path::new("/usr/share/icons/hicolor/scalable/apps")
+        .join(format!("{icon_name}.svg"));
+    if !system_icon.is_file()
+        && let Some(bytes) = svg_bytes
+    {
+        let user_icon_dir = data_home.join("icons/hicolor/scalable/apps");
+        let user_icon = user_icon_dir.join(format!("{icon_name}.svg"));
+        write_bytes_atomic(&user_icon, bytes)?;
+        let _ = std::process::Command::new("gtk-update-icon-cache")
+            .args(["-q", "-f", "-t"])
+            .arg(data_home.join("icons/hicolor"))
+            .status();
+    }
+
+    let system_desktop = Path::new("/usr/share/applications").join(format!("{APP_ID}.desktop"));
+    let user_desktop = data_home.join("applications").join(format!("{APP_ID}.desktop"));
+
+    if pref == AppIconPref::default() && system_desktop.is_file() {
+        match std::fs::remove_file(&user_desktop) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        return Ok(());
+    }
+
+    let base = std::fs::read_to_string(&system_desktop)
+        .unwrap_or_else(|_| DEFAULT_DESKTOP_ENTRY.to_string());
+    let updated = rewrite_desktop_icon_line(&base, icon_name);
+    write_bytes_atomic(&user_desktop, updated.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -218,10 +329,20 @@ mod tests {
     fn bundled_gresource_contains_app_and_all_symbolic_icons() {
         register_resources();
 
-        let app_icon_path = format!("{ICON_RESOURCE_PREFIX}/scalable/apps/{APP_ID}.svg");
-        let app_bytes = gio::resources_lookup_data(&app_icon_path, gio::ResourceLookupFlags::NONE)
-            .expect("bundled app icon must exist in GResource");
-        assert!(!app_bytes.is_empty());
+        let default_app_path = format!("{ICON_RESOURCE_PREFIX}/scalable/apps/{APP_ID}.svg");
+        assert!(
+            !gio::resources_lookup_data(&default_app_path, gio::ResourceLookupFlags::NONE)
+                .expect("default APP_ID icon must exist in GResource")
+                .is_empty()
+        );
+        for variant in AppIconPref::ALL {
+            let icon_name = variant.icon_name();
+            let app_icon_path = format!("{ICON_RESOURCE_PREFIX}/scalable/apps/{icon_name}.svg");
+            let app_bytes =
+                gio::resources_lookup_data(&app_icon_path, gio::ResourceLookupFlags::NONE)
+                    .unwrap_or_else(|e| panic!("bundled app icon {app_icon_path} missing: {e}"));
+            assert!(!app_bytes.is_empty());
+        }
 
         let app_sym_path = format!("{ICON_RESOURCE_PREFIX}/symbolic/apps/{APP_ID}-symbolic.svg");
         let app_sym_bytes =
@@ -304,5 +425,18 @@ mod tests {
             unused.is_empty(),
             "Found unused bundled SVG icons in BUNDLED_SYMBOLIC_ICONS: {unused:?}"
         );
+    }
+
+    #[test]
+    fn rewrite_desktop_icon_line_replaces_or_appends_icon_key() {
+        let base = "[Desktop Entry]\nName=Agy Desktop\nIcon=io.github.agy.Desktop\nExec=agy-adwaita %F\n";
+        let updated = rewrite_desktop_icon_line(base, "io.github.agy.Desktop-light");
+        assert!(updated.contains("Icon=io.github.agy.Desktop-light\n"));
+        assert!(!updated.contains("Icon=io.github.agy.Desktop\n"));
+        assert!(updated.contains("Exec=agy-adwaita %F\n"));
+
+        let missing = "[Desktop Entry]\nName=Agy Desktop\n";
+        let appended = rewrite_desktop_icon_line(missing, "io.github.agy.Desktop-mono");
+        assert!(appended.ends_with("Icon=io.github.agy.Desktop-mono\n"));
     }
 }

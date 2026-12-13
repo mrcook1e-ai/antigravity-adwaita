@@ -5,7 +5,8 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use crate::state::{AppSettings, ChatWidthPref, ColorSchemePref, SendKeyPref};
+use crate::icons::{ICON_RESOURCE_PREFIX, apply_app_icon};
+use crate::state::{AppIconPref, AppSettings, ChatWidthPref, ColorSchemePref, SendKeyPref};
 
 use super::apply_color_scheme;
 use super::helpers::{PreferencesContext, add_row_icon, build_segmented_toggle};
@@ -196,6 +197,101 @@ fn build_theme_selector_row(
         .build()
 }
 
+fn build_app_icon_selector_row(
+    initial: AppIconPref,
+    ctx: &Rc<PreferencesContext>,
+) -> gtk::ListBoxRow {
+    let outer = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .css_classes(["pref-icon-section"])
+        .build();
+
+    let header = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .build();
+    header.append(
+        &gtk::Label::builder()
+            .label("Иконка приложения")
+            .halign(gtk::Align::Start)
+            .css_classes(["heading"])
+            .build(),
+    );
+    header.append(
+        &gtk::Label::builder()
+            .label("Обновляет значок окна и ярлык в меню приложений GNOME")
+            .halign(gtk::Align::Start)
+            .wrap(true)
+            .css_classes(["dim-label", "caption"])
+            .build(),
+    );
+    outer.append(&header);
+
+    let grid = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(10)
+        .homogeneous(true)
+        .build();
+
+    let mut group_head: Option<gtk::ToggleButton> = None;
+    for variant in AppIconPref::ALL {
+        let inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .halign(gtk::Align::Center)
+            .build();
+
+        let res_path = format!(
+            "{ICON_RESOURCE_PREFIX}/scalable/apps/{}.svg",
+            variant.icon_name()
+        );
+        let img = gtk::Image::from_resource(&res_path);
+        img.set_pixel_size(48);
+        img.add_css_class("pref-icon-img");
+        inner.append(&img);
+
+        inner.append(
+            &gtk::Label::builder()
+                .label(variant.label())
+                .halign(gtk::Align::Center)
+                .css_classes(["pref-theme-label"])
+                .build(),
+        );
+
+        let btn = gtk::ToggleButton::builder()
+            .child(&inner)
+            .active(variant == initial)
+            .tooltip_text(variant.tooltip())
+            .focus_on_click(false)
+            .css_classes(["pref-theme-btn", "pref-icon-btn"])
+            .build();
+        if let Some(ref head) = group_head {
+            btn.set_group(Some(head));
+        } else {
+            group_head = Some(btn.clone());
+        }
+
+        let ctx_c = Rc::clone(ctx);
+        btn.connect_toggled(move |b| {
+            if b.is_active() {
+                apply_app_icon(variant);
+                ctx_c.emit_live(|s| s.app_icon = variant);
+            }
+        });
+
+        grid.append(&btn);
+    }
+
+    outer.append(&grid);
+
+    gtk::ListBoxRow::builder()
+        .activatable(false)
+        .selectable(false)
+        .child(&outer)
+        .build()
+}
+
 fn chat_width_subtitle(pref: ChatWidthPref) -> &'static str {
     match pref {
         ChatWidthPref::Compact => "Ширина колонки сообщений: 680 px",
@@ -228,6 +324,7 @@ pub(super) fn build_interface_page(
         .build();
 
     theme_group.add(&build_theme_selector_row(current.color_scheme, ctx));
+    theme_group.add(&build_app_icon_selector_row(current.app_icon, ctx));
 
     let width_row = adw::ActionRow::builder()
         .title("Ширина ленты чата")

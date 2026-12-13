@@ -55,6 +55,53 @@ impl SandboxMode {
     }
 }
 
+/// Application desktop/window icon style preference.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppIconPref {
+    #[default]
+    DarkSquircle,
+    LightSquircle,
+    MonoSquircle,
+    Bare,
+}
+
+impl AppIconPref {
+    pub const ALL: [Self; 4] = [
+        Self::DarkSquircle,
+        Self::LightSquircle,
+        Self::MonoSquircle,
+        Self::Bare,
+    ];
+
+    pub fn icon_name(self) -> &'static str {
+        match self {
+            Self::DarkSquircle => "io.github.agy.Desktop-dark",
+            Self::LightSquircle => "io.github.agy.Desktop-light",
+            Self::MonoSquircle => "io.github.agy.Desktop-mono",
+            Self::Bare => "io.github.agy.Desktop-bare",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DarkSquircle => "Тёмная",
+            Self::LightSquircle => "Светлая",
+            Self::MonoSquircle => "Монохром",
+            Self::Bare => "Без рамки",
+        }
+    }
+
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            Self::DarkSquircle => "Тёмный macOS / Colloid квадратик с цветным логотипом",
+            Self::LightSquircle => "Светлый macOS / Colloid квадратик с цветным логотипом",
+            Self::MonoSquircle => "Тёмный квадратик с монохромным логотипом",
+            Self::Bare => "Оригинальный логотип Antigravity без подложки",
+        }
+    }
+}
+
 /// Application color scheme preference.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -241,6 +288,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub color_scheme: ColorSchemePref,
     #[serde(default)]
+    pub app_icon: AppIconPref,
+    #[serde(default)]
     pub chat_width: ChatWidthPref,
     #[serde(default = "default_true")]
     pub smooth_streaming: bool,
@@ -333,6 +382,7 @@ impl Default for AppSettings {
             agent_name: None,
             proxy: detect_default_proxy_config(),
             color_scheme: ColorSchemePref::System,
+            app_icon: AppIconPref::DarkSquircle,
             chat_width: ChatWidthPref::Standard,
             smooth_streaming: true,
             show_thinking: true,

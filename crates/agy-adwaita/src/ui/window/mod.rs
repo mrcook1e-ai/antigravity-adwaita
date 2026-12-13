@@ -170,6 +170,7 @@ impl Deref for MainWindow {
 impl MainWindow {
     pub fn build(app: &adw::Application, mut config: LaunchConfig) -> Self {
         apply_color_scheme(config.settings.color_scheme);
+        crate::icons::apply_app_icon_gtk(config.settings.app_icon);
 
         let workspaces = WorkspaceStore::load(&config.initial_cwd, config.explicit_cwd);
         let active_cwd = workspaces.active_path(&config.initial_cwd);

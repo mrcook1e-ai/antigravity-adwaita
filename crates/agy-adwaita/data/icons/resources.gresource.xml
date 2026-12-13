@@ -2,6 +2,10 @@
 <gresources>
   <gresource prefix="/io/github/agy/Desktop/icons/scalable/apps">
     <file alias="io.github.agy.Desktop.svg" preprocess="xml-stripblanks">hicolor/scalable/apps/io.github.agy.Desktop.svg</file>
+    <file alias="io.github.agy.Desktop-dark.svg" preprocess="xml-stripblanks">hicolor/scalable/apps/io.github.agy.Desktop-dark.svg</file>
+    <file alias="io.github.agy.Desktop-light.svg" preprocess="xml-stripblanks">hicolor/scalable/apps/io.github.agy.Desktop-light.svg</file>
+    <file alias="io.github.agy.Desktop-mono.svg" preprocess="xml-stripblanks">hicolor/scalable/apps/io.github.agy.Desktop-mono.svg</file>
+    <file alias="io.github.agy.Desktop-bare.svg" preprocess="xml-stripblanks">hicolor/scalable/apps/io.github.agy.Desktop-bare.svg</file>
   </gresource>
   <gresource prefix="/io/github/agy/Desktop/icons/symbolic/apps">
     <file alias="io.github.agy.Desktop-symbolic.svg" preprocess="xml-stripblanks">hicolor/symbolic/apps/io.github.agy.Desktop-symbolic.svg</file>

@@ -4,9 +4,20 @@
   <metadata_license>MIT</metadata_license>
   <project_license>MIT OR Apache-2.0</project_license>
   <name>Agy Desktop</name>
-  <summary>Нативный GTK4 / Libadwaita клиент для Google Antigravity и ACP-агентов</summary>
+  <summary>Native GTK4 / Libadwaita client for Google Antigravity and ACP agents</summary>
+  <summary xml:lang="ru">Нативный GTK4 / Libadwaita клиент для Google Antigravity и ACP-агентов</summary>
+  <developer id="io.github.agy">
+    <name>Agy Desktop Contributors</name>
+  </developer>
+  <url type="homepage">https://github.com/mrcook1e/agy-adwaita</url>
   <description>
     <p>
+      Fast native Linux desktop application built with Rust, GTK4, and Libadwaita for
+      Google Antigravity (agy acp), OpenCode, and other ACP-compatible coding agents.
+      Features streaming Markdown, thinking blocks, interactive diffs, Swarm and subagent
+      monitoring, a command palette, Git review, and an integrated VTE4 terminal.
+    </p>
+    <p xml:lang="ru">
       Быстрое нативное Linux-приложение на Rust, GTK4 и Libadwaita для работы с
       Google Antigravity (agy acp), OpenCode и другими ACP-совместимыми агентами.
       Поддерживает стриминг Markdown, блоки рассуждений, интерактивные диффы,
@@ -17,5 +28,8 @@
   <provides>
     <binary>agy-adwaita</binary>
   </provides>
+  <releases>
+    <release version="0.3.0" date="2026-12-13"/>
+  </releases>
   <content_rating type="oars-1.1" />
 </component>
