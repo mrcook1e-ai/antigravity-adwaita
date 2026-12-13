@@ -30,7 +30,7 @@
   "shell.composer.git_branch_create_placeholder": "Новая ветка…",
   "shell.composer.git_branch_create_tooltip": "Создать и переключить ветку (git checkout -b)",
   "shell.composer.git_branch_tooltip": "Переключить или создать ветку Git",
-  "shell.composer.git_branch_unborn": "{branch} (новый)",
+  "shell.composer.git_branch_unborn": "{branch} (новая)",
   "shell.composer.git_clean": "чисто",
   "shell.composer.git_dirty.few": "• {n} изм.",
   "shell.composer.git_dirty.many": "• {n} изм.",
