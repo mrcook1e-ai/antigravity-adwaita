@@ -70,7 +70,7 @@ enum TurnArchive {
 impl TurnArchive {
     fn push_live(&mut self, update: SessionUpdate) {
         if let Self::Recorded(acc) = self {
-            acc.push(update);
+            acc.push_compacted(update);
         }
     }
 
@@ -86,6 +86,7 @@ pub(super) struct MountedTurn {
     pub(super) root: gtk::Box,
     pub(super) anchor_widget: Option<glib::WeakRef<gtk::Widget>>,
     pub(super) tool_call_ids: Vec<String>,
+    swarm_cards: Vec<InlineSwarmCard>,
     archive: TurnArchive,
     pub(super) finalized: bool,
 }
@@ -830,6 +831,7 @@ impl ChatView {
             (std::mem::take(&mut st.last_turn_markdown), swarm_flush)
         };
 
+        let mut swarm_cards = Vec::new();
         if let Some((sc, mut subs, title)) = swarm_flush {
             for sa in &mut subs {
                 if sa.status.is_active() {
@@ -839,6 +841,7 @@ impl ChatView {
             if !subs.is_empty() {
                 sc.render(&subs, title.as_deref(), true);
             }
+            swarm_cards.push(sc);
         }
         if !tail_md.is_empty() {
             self.append_turn_meta_row(&turn_box, tail_md, None);
@@ -884,6 +887,7 @@ impl ChatView {
             root: turn_box,
             anchor_widget,
             tool_call_ids,
+            swarm_cards,
             archive: TurnArchive::Snapshot(turn_updates),
             finalized: true,
         }
@@ -929,22 +933,23 @@ impl ChatView {
         let start = Instant::now();
         let mut prepended_anchors: Vec<(gtk::Widget, String)> = Vec::new();
         let mut finished_older_batch = false;
+        let mut anchor_installed_this_tick = false;
 
         loop {
-            let (is_older, next_turn) = {
+            let next_turn = {
                 let mut st = self.state.borrow_mut();
                 if st.replay_gen != replay_gen {
                     return false;
                 }
                 if let Some(t) = st.pending_visible_turns.pop() {
-                    (false, Some(t))
+                    Some(t)
                 } else if let Some(t) = st.pending_older_batch.pop() {
                     if st.pending_older_batch.is_empty() {
                         finished_older_batch = true;
                     }
-                    (true, Some(t))
+                    Some(t)
                 } else {
-                    (false, None)
+                    None
                 }
             };
 
@@ -952,8 +957,9 @@ impl ChatView {
                 break;
             };
 
-            if is_older && !self.shared.sticky_to_bottom.get() {
+            if !anchor_installed_this_tick && !self.shared.sticky_to_bottom.get() {
                 self.install_scroll_anchor();
+                anchor_installed_this_tick = true;
             }
 
             let mounted = self.mount_single_replay_turn(turn_updates, true);
@@ -975,16 +981,21 @@ impl ChatView {
             self.timeline.prepend_turns(prepended_anchors);
         }
 
-        let remaining = {
+        let (remaining, can_clear_loading) = {
             let st = self.state.borrow();
             if st.replay_gen != replay_gen {
                 return false;
             }
-            !st.pending_visible_turns.is_empty() || !st.pending_older_batch.is_empty()
+            let rem = !st.pending_visible_turns.is_empty() || !st.pending_older_batch.is_empty();
+            let clear = should_clear_loading_older(
+                st.pending_older_batch.is_empty(),
+                st.scroll_anchor_source.is_some(),
+            );
+            (rem, clear)
         };
 
         if finished_older_batch || !remaining {
-            if self.state.borrow().pending_older_batch.is_empty() {
+            if can_clear_loading {
                 self.shared.loading_older.set(false);
             }
             self.refresh_load_older_banner();
@@ -1031,6 +1042,7 @@ impl ChatView {
 
         let done_flag = Rc::new(Cell::new(false));
         let prog = Rc::clone(&self.shared.programmatic_scroll);
+        let sticky_flag = Rc::clone(&self.shared.sticky_to_bottom);
         let loading_flag = Rc::clone(&self.shared.loading_older);
         let state_weak = Rc::downgrade(&self.state);
         let done_ref = Rc::clone(&done_flag);
@@ -1039,13 +1051,15 @@ impl ChatView {
                 return;
             }
             let new_upper = adj.upper();
-            if new_upper > old_upper + 0.5 {
+            if new_upper > old_upper + 0.5 || sticky_flag.get() {
                 done_ref.set(true);
-                let delta = new_upper - old_upper;
-                let max_val = (new_upper - adj.page_size()).max(0.0);
-                prog.set(true);
-                adj.set_value((old_val + delta).min(max_val));
-                prog.set(false);
+                if new_upper > old_upper + 0.5 && !sticky_flag.get() {
+                    let delta = new_upper - old_upper;
+                    let max_val = (new_upper - adj.page_size()).max(0.0);
+                    prog.set(true);
+                    adj.set_value((old_val + delta).min(max_val));
+                    prog.set(false);
+                }
                 if let Some(st_rc) = state_weak.upgrade()
                     && let Ok(mut st) = st_rc.try_borrow_mut()
                 {
@@ -1067,6 +1081,7 @@ impl ChatView {
         if !done_flag.get() {
             let vadj_weak = vadj.downgrade();
             let prog_t = Rc::clone(&self.shared.programmatic_scroll);
+            let sticky_t = Rc::clone(&self.shared.sticky_to_bottom);
             let loading_t = Rc::clone(&self.shared.loading_older);
             let state_weak_t = Rc::downgrade(&self.state);
             let done_t = Rc::clone(&done_flag);
@@ -1074,7 +1089,7 @@ impl ChatView {
                 if !done_t.replace(true) {
                     if let Some(adj) = vadj_weak.upgrade() {
                         let new_upper = adj.upper();
-                        if new_upper > old_upper + 0.5 {
+                        if new_upper > old_upper + 0.5 && !sticky_t.get() {
                             let delta = new_upper - old_upper;
                             let max_val = (new_upper - adj.page_size()).max(0.0);
                             prog_t.set(true);
@@ -1153,7 +1168,8 @@ impl ChatView {
         if !batch.is_empty() {
             self.state.borrow_mut().pending_older_batch = batch;
             self.schedule_chunk_mount(replay_gen);
-        } else {
+        } else if should_clear_loading_older(true, self.state.borrow().scroll_anchor_source.is_some())
+        {
             self.shared.loading_older.set(false);
         }
         self.refresh_load_older_banner();
@@ -1238,6 +1254,7 @@ impl ChatView {
             root: turn_box.clone(),
             anchor_widget: None,
             tool_call_ids: Vec::new(),
+            swarm_cards: Vec::new(),
             archive: TurnArchive::Recorded(ReplayAccumulator::new()),
             finalized: false,
         });
@@ -1256,6 +1273,7 @@ impl ChatView {
             root: turn_box.clone(),
             anchor_widget: anchor_widget.map(|w| w.downgrade()),
             tool_call_ids: Vec::new(),
+            swarm_cards: Vec::new(),
             archive: TurnArchive::Recorded(ReplayAccumulator::new()),
             finalized: false,
         });
@@ -1856,6 +1874,10 @@ pub(super) fn should_prune_mounted_turns(
     (mounted_len - budget).min(mounted_len.saturating_sub(1))
 }
 
+fn should_clear_loading_older(pending_older_empty: bool, has_pending_anchor: bool) -> bool {
+    pending_older_empty && !has_pending_anchor
+}
+
 fn insert_preview_item(
     items: &mut Vec<PreviewItem>,
     item: PreviewItem,
@@ -2072,5 +2094,15 @@ mod tests {
         assert_eq!(mounted.back().copied(), Some(99));
         assert_eq!(archived.first().copied(), Some(0));
         assert_eq!(archived.last().copied(), Some(69));
+    }
+
+    #[test]
+    fn loading_older_stays_locked_while_scroll_anchor_or_batch_is_pending() {
+        use super::should_clear_loading_older;
+
+        assert!(!should_clear_loading_older(false, false));
+        assert!(!should_clear_loading_older(true, true));
+        assert!(!should_clear_loading_older(false, true));
+        assert!(should_clear_loading_older(true, false));
     }
 }

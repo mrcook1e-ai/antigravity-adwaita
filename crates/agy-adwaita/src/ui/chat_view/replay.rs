@@ -4,8 +4,8 @@ use agy_acp::{ContentBlock, SessionUpdate, ToolKind};
 
 use super::subagent_parser::{extract_todos_from_tool_call, is_subagent_tool_call};
 use super::tool_cards::{
-    compact_tool_call_info, compact_tool_call_update_info, merge_tool_call_update,
-    merge_tool_call_update_into_update,
+    compact_tool_call_info, compact_tool_call_update_info,
+    merge_tool_call_update_into_update_with_mode, merge_tool_call_update_owned,
 };
 
 /// Maximum number of most-recent turns rendered immediately when opening a large historical chat.
@@ -57,8 +57,17 @@ impl ReplayAccumulator {
         std::mem::take(&mut self.updates)
     }
 
-    /// Pushes `update`, returning `true` if this event started a new user turn.
+    /// Pushes `update` for replay/archive, compacting oversized tool payloads once.
     pub(super) fn push(&mut self, update: SessionUpdate) -> bool {
+        self.push_inner(update, true)
+    }
+
+    /// Pushes an already-compacted `update` (live turn archive path) without re-traversing payloads.
+    pub(super) fn push_compacted(&mut self, update: SessionUpdate) -> bool {
+        self.push_inner(update, false)
+    }
+
+    fn push_inner(&mut self, update: SessionUpdate, compact: bool) -> bool {
         match update {
             SessionUpdate::AvailableCommandsUpdate { .. }
             | SessionUpdate::CurrentModeUpdate { .. }
@@ -153,7 +162,11 @@ impl ReplayAccumulator {
             }
 
             SessionUpdate::ToolCall(info) => {
-                let compacted = compact_tool_call_info(&info);
+                let compacted = if compact {
+                    compact_tool_call_info(&info)
+                } else {
+                    info
+                };
                 if let Some(&prev_idx) = self.tool_call_idx.get(&compacted.tool_call_id)
                     && prev_idx >= self.current_turn_start
                     && let Some(SessionUpdate::ToolCall(existing)) = self.updates.get_mut(prev_idx)
@@ -186,7 +199,7 @@ impl ReplayAccumulator {
                         && let Some(SessionUpdate::ToolCallUpdate(prev_upd)) =
                             self.updates.get_mut(upd_idx)
                     {
-                        merge_tool_call_update_into_update(prev_upd, upd);
+                        merge_tool_call_update_into_update_with_mode(prev_upd, upd, compact);
                         return false;
                     }
                 }
@@ -213,12 +226,16 @@ impl ReplayAccumulator {
                     let crossed_plan = (is_todo_call || is_todo_upd)
                         && self.last_plan_idx.is_some_and(|p| p > tc_idx);
                     if !is_subagent && !crossed_plan {
-                        merge_tool_call_update(info, &upd);
+                        merge_tool_call_update_owned(info, upd, compact);
                         return false;
                     }
                 }
 
-                let compacted = compact_tool_call_update_info(&upd);
+                let compacted = if compact {
+                    compact_tool_call_update_info(&upd)
+                } else {
+                    upd
+                };
                 let idx = self.updates.len();
                 self.tool_update_idx
                     .insert(compacted.tool_call_id.clone(), idx);
@@ -324,7 +341,7 @@ pub(super) fn coalesce_replay_update(buf: &mut Vec<SessionUpdate>, update: Sessi
                         if prev_upd.tool_call_id == upd.tool_call_id =>
                     {
                         if !(is_todo_upd && saw_plan) {
-                            merge_tool_call_update_into_update(prev_upd, upd);
+                            merge_tool_call_update_into_update_with_mode(prev_upd, upd, true);
                             return;
                         }
                         break;
@@ -348,7 +365,7 @@ pub(super) fn coalesce_replay_update(buf: &mut Vec<SessionUpdate>, update: Sessi
                             extract_todos_from_tool_call(&info.title, info.raw_input.as_ref())
                                 .is_some();
                         if !is_subagent && !((is_todo_call || is_todo_upd) && saw_plan) {
-                            merge_tool_call_update(info, &upd);
+                            merge_tool_call_update_owned(info, upd, true);
                             return;
                         }
                         break;
@@ -731,5 +748,44 @@ mod tests {
             panic!("expected ToolCall");
         };
         assert_eq!(info.status, Some(ToolCallStatus::Completed));
+    }
+
+    #[test]
+    fn push_compacted_coalesces_live_tool_updates_in_place() {
+        use agy_acp::{ToolCallContent, ToolCallInfo, ToolCallStatus, ToolCallUpdateInfo, ToolKind};
+
+        let mut acc = ReplayAccumulator::new();
+        acc.push_compacted(SessionUpdate::ToolCall(ToolCallInfo {
+            tool_call_id: "live-1".into(),
+            title: "Run tests".into(),
+            kind: Some(ToolKind::Execute),
+            status: Some(ToolCallStatus::InProgress),
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: None,
+            raw_output: None,
+            extra: Default::default(),
+        }));
+        acc.push_compacted(SessionUpdate::ToolCallUpdate(ToolCallUpdateInfo {
+            tool_call_id: "live-1".into(),
+            title: None,
+            kind: None,
+            status: Some(ToolCallStatus::Completed),
+            content: Some(vec![ToolCallContent::Content {
+                content: ContentBlock::text("ok"),
+            }]),
+            locations: None,
+            raw_input: None,
+            raw_output: None,
+            extra: Default::default(),
+        }));
+
+        let updates = acc.take_updates();
+        assert_eq!(updates.len(), 1);
+        let SessionUpdate::ToolCall(info) = &updates[0] else {
+            panic!("expected coalesced ToolCall");
+        };
+        assert_eq!(info.status, Some(ToolCallStatus::Completed));
+        assert_eq!(info.content.len(), 1);
     }
 }

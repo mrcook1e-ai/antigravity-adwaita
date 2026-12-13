@@ -885,6 +885,12 @@ impl ChatView {
         target_box.append(card.widget());
         let mut st = self.state.borrow_mut();
         st.active_swarm_card = Some(card.clone());
+        if !st.replaying
+            && !st.loading_archived_batch
+            && let Some(turn) = st.mounted_turns.back_mut()
+        {
+            turn.swarm_cards.push(card.clone());
+        }
         card
     }
 

@@ -1323,9 +1323,65 @@ pub(super) fn merge_tool_call_update(info: &mut ToolCallInfo, update: &ToolCallU
     }
 }
 
-pub(super) fn merge_tool_call_update_into_update(
+pub(super) fn merge_tool_call_update_owned(
+    info: &mut ToolCallInfo,
+    update: ToolCallUpdateInfo,
+    compact: bool,
+) {
+    if let Some(kind) = update.kind {
+        info.kind = Some(kind);
+    }
+    if let Some(title) = update.title {
+        let trimmed = title.trim();
+        if !trimmed.is_empty()
+            && (!matches!(info.kind, Some(ToolKind::Execute)) || info.title.trim().is_empty())
+        {
+            info.title = title;
+        }
+    }
+    if let Some(status) = update.status {
+        info.status = Some(status);
+    }
+    if let Some(content) = update.content
+        && !content.is_empty()
+    {
+        info.content = if compact {
+            compact_tool_call_content(&content)
+        } else {
+            content
+        };
+    }
+    if let Some(locations) = update.locations
+        && !locations.is_empty()
+    {
+        info.locations = locations;
+    }
+    if let Some(raw_input) = update.raw_input {
+        info.raw_input = Some(if compact {
+            compact_json_value(&raw_input)
+        } else {
+            raw_input
+        });
+    }
+    if let Some(raw_output) = update.raw_output
+        && (!raw_output.is_null() || info.raw_output.is_none())
+    {
+        info.raw_output = Some(if compact {
+            compact_json_value(&raw_output)
+        } else {
+            raw_output
+        });
+    }
+    for (k, v) in update.extra {
+        let val = if compact { compact_json_value(&v) } else { v };
+        info.extra.insert(k, val);
+    }
+}
+
+pub(super) fn merge_tool_call_update_into_update_with_mode(
     target: &mut ToolCallUpdateInfo,
     update: ToolCallUpdateInfo,
+    compact: bool,
 ) {
     if let Some(kind) = update.kind {
         target.kind = Some(kind);
@@ -1348,7 +1404,11 @@ pub(super) fn merge_tool_call_update_into_update(
     if let Some(content) = update.content
         && !content.is_empty()
     {
-        target.content = Some(compact_tool_call_content(&content));
+        target.content = Some(if compact {
+            compact_tool_call_content(&content)
+        } else {
+            content
+        });
     }
     if let Some(locations) = update.locations
         && !locations.is_empty()
@@ -1356,15 +1416,24 @@ pub(super) fn merge_tool_call_update_into_update(
         target.locations = Some(locations);
     }
     if let Some(raw_input) = update.raw_input {
-        target.raw_input = Some(compact_json_value(&raw_input));
+        target.raw_input = Some(if compact {
+            compact_json_value(&raw_input)
+        } else {
+            raw_input
+        });
     }
     if let Some(raw_output) = update.raw_output
         && (!raw_output.is_null() || target.raw_output.is_none())
     {
-        target.raw_output = Some(compact_json_value(&raw_output));
+        target.raw_output = Some(if compact {
+            compact_json_value(&raw_output)
+        } else {
+            raw_output
+        });
     }
     for (k, v) in update.extra {
-        target.extra.insert(k, compact_json_value(&v));
+        let val = if compact { compact_json_value(&v) } else { v };
+        target.extra.insert(k, val);
     }
 }
 
