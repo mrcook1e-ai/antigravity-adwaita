@@ -4,7 +4,7 @@
   "common.acp.err.cli_spawn": "无法运行 {cmd}：{err}",
   "common.acp.err.cli_timeout": "{cmd} 执行超时",
   "common.acp.err.create_session_failed": "无法创建会话：{err}",
-  "common.acp.err.custom_cmd_missing": "请在“首选项”中指定自定义 ACP 配置的启动命令",
+  "common.acp.err.custom_cmd_missing": "请在“偏好设置”中指定自定义 ACP 配置的启动命令",
   "common.acp.err.dangling_escape": "ACP 命令中存在未完成的 `\\` 转义",
   "common.acp.err.empty_cmd": "ACP 命令为空",
   "common.acp.err.exit_code": "退出码 {code}",
