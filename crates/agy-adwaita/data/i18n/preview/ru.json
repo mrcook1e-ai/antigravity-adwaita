@@ -437,7 +437,7 @@
   "preview.transcript.open_chat_acp": "Открыть чат (ACP)",
   "preview.transcript.plan_updated": "Обновлён план: {done}/{total} выполнено",
   "preview.transcript.prompt_label": "Запрос",
-  "preview.transcript.reasoning_step": "Размышления · шаг {n}",
+  "preview.transcript.reasoning_step": "Рассуждения · шаг {n}",
   "preview.transcript.refresh_tip": "Обновить транскрипт",
   "preview.transcript.show_full_output_tip": "Показать полный вывод шага",
   "preview.transcript.show_tool_args_tip": "Показать параметры вызова",

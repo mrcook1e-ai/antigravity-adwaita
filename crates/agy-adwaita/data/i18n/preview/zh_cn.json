@@ -255,7 +255,7 @@
   "preview.media.svg_rasterize_err": "无法栅格化 SVG",
   "preview.media.svg_too_large_desc": "大小 {size} KB（限制 {limit} KB）。",
   "preview.media.svg_too_large_title": "SVG 文件过大",
-  "preview.media.svg_visual": "视觉",
+  "preview.media.svg_visual": "视图",
   "preview.media.svg_visual_tip": "带缩放和背景切换的 SVG 预览",
   "preview.media.svg_xml_err_footer": "XML 错误 · {err}",
   "preview.media.svg_xml_hint": "SVG XML 源码 (Ctrl+S 保存)",
