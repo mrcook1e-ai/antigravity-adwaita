@@ -85,9 +85,9 @@ impl MainWindow {
         });
     }
 
-    fn finalize_window_shutdown(&self) {
+    pub(super) fn finalize_window_shutdown(&self) {
         self.state.borrow_mut().shutting_down = true;
-        self.cancel_reconnect_timer();
+        self.cancel_all_timers();
         self.persist_window_state();
         self.backend.shutdown();
         self.app.quit();
@@ -388,8 +388,12 @@ impl MainWindow {
                     w_plug.backend.toggle_plugin_cli(name, enabled);
                 }),
                 on_customizations_changed: Box::new(move || {
-                    let w_ctx = w_cust.clone();
-                    glib::idle_add_local_once(move || w_ctx.sync_composer_context_lists());
+                    let w_ctx = w_cust.downgrade();
+                    glib::idle_add_local_once(move || {
+                        if let Some(w) = w_ctx.upgrade() {
+                            w.refresh_composer_context_lists();
+                        }
+                    });
                 }),
                 on_toast: Box::new(move |msg| w_toast.show_toast(&msg)),
             },
@@ -424,7 +428,7 @@ impl MainWindow {
             st.config.settings.window_height = preserved_win_h;
             st.config.settings.window_maximized = preserved_win_max;
             st.config.settings.last_active_session_id = preserved_last_sid;
-            let save_res = st.config.settings.save();
+            let settings_snap = st.config.settings.snapshot_for_persist();
             let views: Vec<ChatView> = if chat_prefs_changed {
                 st.chat_views.values().cloned().collect()
             } else {
@@ -436,12 +440,11 @@ impl MainWindow {
                 dirs_changed,
                 chat_prefs_changed,
                 views,
-                save_res,
+                settings_snap,
             )
         };
-        if let Err(err) = save_res {
-            tracing::warn!(%err, "failed to save live app settings");
-            self.show_toast(&format!("Не удалось сохранить настройки: {err}"));
+        if let Some((path, bytes)) = save_res {
+            self.backend.persist_file(path, bytes);
         }
 
         self.composer.set_send_key(new_settings.send_key);
@@ -492,11 +495,19 @@ impl MainWindow {
     }
 
     fn restore_hidden_sessions(&self) -> usize {
-        let (restored, can_list) = {
+        let (restored, can_list, ws_snap) = {
             let mut st = self.state.borrow_mut();
-            let restored = st.workspaces.clear_hidden_sessions();
-            (restored, st.connected && st.capabilities.supports_list())
+            let restored = st.workspaces.clear_hidden_sessions_in_memory();
+            let snap = if restored > 0 {
+                st.workspaces.snapshot_for_persist()
+            } else {
+                None
+            };
+            (restored, st.connected && st.capabilities.supports_list(), snap)
         };
+        if let Some((path, bytes)) = ws_snap {
+            self.backend.persist_file(path, bytes);
+        }
         if can_list {
             self.backend.list_sessions(None);
         }
@@ -531,18 +542,37 @@ impl MainWindow {
         let maximized = self.window.is_maximized();
         let (width, height) = (self.window.width(), self.window.height());
         let right_layout = self.preview_pane.current_layout();
-        let mut st = self.state.borrow_mut();
-        st.config.settings.window_maximized = maximized;
-        if !maximized && width >= 380 && height >= 380 {
-            st.config.settings.window_width = Some(width);
-            st.config.settings.window_height = Some(height);
-        }
-        let preserved_width = st.config.settings.right_pane.width_fraction_x1000;
-        st.config.settings.right_pane = right_layout;
-        st.config.settings.right_pane.width_fraction_x1000 = preserved_width;
-        st.config.settings.last_active_session_id = st.active_session_id.clone();
-        if let Err(err) = st.config.settings.save() {
+        let (settings_snap, workspaces_snap, stats_snap) = {
+            let mut st = self.state.borrow_mut();
+            st.config.settings.window_maximized = maximized;
+            if !maximized && width >= 380 && height >= 380 {
+                st.config.settings.window_width = Some(width);
+                st.config.settings.window_height = Some(height);
+            }
+            let preserved_width = st.config.settings.right_pane.width_fraction_x1000;
+            st.config.settings.right_pane = right_layout;
+            st.config.settings.right_pane.width_fraction_x1000 = preserved_width;
+            st.config.settings.last_active_session_id = st.active_session_id.clone();
+            (
+                st.config.settings.snapshot_for_persist(),
+                st.workspaces.snapshot_for_persist(),
+                st.lifetime_stats.snapshot_for_persist(),
+            )
+        };
+        if let Some((path, bytes)) = settings_snap
+            && let Err(err) = self.backend.persist_file_sync(&path, &bytes)
+        {
             tracing::warn!(%err, "failed to persist window state");
+        }
+        if let Some((path, bytes)) = workspaces_snap
+            && let Err(err) = self.backend.persist_file_sync(&path, &bytes)
+        {
+            tracing::warn!(%err, "failed to persist workspaces on shutdown");
+        }
+        if let Some((path, bytes)) = stats_snap
+            && let Err(err) = self.backend.persist_file_sync(&path, &bytes)
+        {
+            tracing::warn!(%err, "failed to persist stats on shutdown");
         }
     }
 
@@ -579,13 +609,13 @@ impl MainWindow {
                     "{base_reason} · Повтор через {delay_secs}с ({attempt}/{max_attempts})"
                 ));
                 self.banner.set_button_label(Some("Переподключить сейчас"));
-                let w = self.clone();
+                let w_weak = self.downgrade();
                 let win_weak = self.window.downgrade();
                 let id = glib::timeout_add_local_once(Duration::from_secs(delay_secs), move || {
-                    *w.reconnect_timer.borrow_mut() = None;
-                    if win_weak.upgrade().is_none() {
+                    let (Some(_win), Some(w)) = (win_weak.upgrade(), w_weak.upgrade()) else {
                         return;
-                    }
+                    };
+                    *w.reconnect_timer.borrow_mut() = None;
                     let cfg = {
                         let st = w.state.borrow();
                         if st.shutting_down || st.connected {

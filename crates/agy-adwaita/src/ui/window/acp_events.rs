@@ -1,7 +1,8 @@
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use agy_acp::SessionUpdate;
+use agy_acp::{SessionUpdate, SessionUpdateNotification};
 use gtk4 as gtk;
 use gtk::glib;
 use gtk::prelude::*;
@@ -9,16 +10,16 @@ use gtk::prelude::*;
 use crate::runtime::BackendEvent;
 use crate::state::{
     AcpProfileKind, PreviewItem, PreviewObjectKind, SessionStatus, SessionSummaryItem,
-    compact_path, folder_display_name, normalize_dir_path,
+    compact_path, folder_display_name, inbox_kind_for, normalize_dir_path,
 };
 use crate::ui::chat_view::ChatView;
 use crate::ui::sidebar::ConnectionState;
 
 use super::{DraftSession, MainWindow, QUOTA_POST_TURN_DEBOUNCE_SECS};
 
-const MAX_EVENTS_PER_MAIN_TICK: usize = 4096;
+const MAX_EVENTS_PER_MAIN_TICK: usize = 512;
 const MAX_MAIN_TICK_BUDGET_MS: u64 = 12;
-const BUDGET_CHECK_STRIDE: usize = 32;
+const BUDGET_CHECK_STRIDE: usize = 8;
 
 async fn yield_to_gtk_main_loop() {
     let (tx, rx) = async_channel::bounded::<()>(1);
@@ -32,21 +33,42 @@ impl MainWindow {
     pub(super) fn wire_events(&self, event_rx: async_channel::Receiver<BackendEvent>) {
         let w = self.clone();
         glib::spawn_future_local(async move {
-            while let Ok(first) = event_rx.recv().await {
-                let started = Instant::now();
-                w.handle_backend_event(first);
-                let mut processed = 1usize;
+            let mut deferred_updates: VecDeque<SessionUpdateNotification> = VecDeque::new();
 
-                while processed < MAX_EVENTS_PER_MAIN_TICK {
-                    if processed % BUDGET_CHECK_STRIDE == 0
+            loop {
+                let first_ev = if let Some(upd) = deferred_updates.pop_front() {
+                    Some(BackendEvent::SessionUpdate(upd))
+                } else {
+                    event_rx.recv().await.ok()
+                };
+                let Some(first) = first_ev else {
+                    break;
+                };
+
+                let started = Instant::now();
+                let mut processed = 0usize;
+                w.dispatch_backend_event_budgeted(
+                    first,
+                    started,
+                    &mut processed,
+                    &mut deferred_updates,
+                );
+
+                while deferred_updates.is_empty() && processed < MAX_EVENTS_PER_MAIN_TICK {
+                    if processed > 0
+                        && processed % BUDGET_CHECK_STRIDE == 0
                         && started.elapsed() >= Duration::from_millis(MAX_MAIN_TICK_BUDGET_MS)
                     {
                         break;
                     }
                     match event_rx.try_recv() {
                         Ok(next) => {
-                            w.handle_backend_event(next);
-                            processed += 1;
+                            w.dispatch_backend_event_budgeted(
+                                next,
+                                started,
+                                &mut processed,
+                                &mut deferred_updates,
+                            );
                         }
                         Err(_) => break,
                     }
@@ -54,11 +76,40 @@ impl MainWindow {
 
                 // If more events are still queued, yield one GLib idle turn so GTK4 paints
                 // smoothly and responds to user input/Wayland pings without freezing.
-                if !event_rx.is_empty() {
+                if !deferred_updates.is_empty() || !event_rx.is_empty() {
                     yield_to_gtk_main_loop().await;
                 }
             }
         });
+    }
+
+    fn dispatch_backend_event_budgeted(
+        &self,
+        event: BackendEvent,
+        started: Instant,
+        processed: &mut usize,
+        deferred_updates: &mut VecDeque<SessionUpdateNotification>,
+    ) {
+        match event {
+            BackendEvent::SessionUpdates(batch) => {
+                let mut iter = batch.into_iter();
+                while let Some(notif) = iter.next() {
+                    self.handle_session_update_notif(notif);
+                    *processed += 1;
+                    if *processed >= MAX_EVENTS_PER_MAIN_TICK
+                        || (*processed % BUDGET_CHECK_STRIDE == 0
+                            && started.elapsed() >= Duration::from_millis(MAX_MAIN_TICK_BUDGET_MS))
+                    {
+                        deferred_updates.extend(iter);
+                        break;
+                    }
+                }
+            }
+            other => {
+                self.handle_backend_event(other);
+                *processed += 1;
+            }
+        }
     }
 
     fn handle_backend_event(&self, event: BackendEvent) {
@@ -419,10 +470,12 @@ impl MainWindow {
                 };
                 if let Some(chat_view) = view {
                     let comp = self.composer.clone();
-                    let w = self.clone();
+                    let w_weak = self.downgrade();
                     chat_view.append_local_shell_output(&command, &output, failed, move |att| {
                         comp.add_attachment(att);
-                        w.show_toast("Вывод команды прикреплён к контексту");
+                        if let Some(w) = w_weak.upgrade() {
+                            w.show_toast("Вывод команды прикреплён к контексту");
+                        }
                     });
                 } else {
                     let item = PreviewItem {
@@ -480,7 +533,7 @@ impl MainWindow {
             }
             BackendEvent::QuotaLoading => {
                 self.state.borrow_mut().quota_loading = true;
-                self.sync_stats_and_tray();
+                self.schedule_stats_and_tray_sync();
             }
             BackendEvent::QuotaUpdated(snapshot) => {
                 let applicable = {
@@ -585,12 +638,17 @@ impl MainWindow {
             }
             BackendEvent::SessionLoaded {
                 session_id,
+                load_gen,
                 modes,
                 config_options,
                 account_hint,
             } => {
                 let (is_active, view, updated_item) = {
                     let mut st = self.state.borrow_mut();
+                    if st.session_load_gens.get(&session_id).copied() != Some(load_gen) {
+                        return;
+                    }
+                    st.session_load_gens.remove(&session_id);
                     st.account.merge_from(&account_hint);
                     let updated = if let Some(item) = st.sessions.get_mut(&session_id) {
                         item.is_loaded = true;
@@ -621,17 +679,26 @@ impl MainWindow {
                     self.sync_active_composer_controls();
                     self.sync_active_usage_pill();
                     self.sync_active_agent_widgets();
-                    let w_ctx = self.clone();
-                    glib::idle_add_local_once(move || w_ctx.sync_composer_context_lists());
+                    let w_ctx = self.downgrade();
+                    glib::idle_add_local_once(move || {
+                        if let Some(w) = w_ctx.upgrade() {
+                            w.sync_composer_context_lists();
+                        }
+                    });
                 }
-                self.sync_stats_and_tray();
+                self.schedule_stats_and_tray_sync();
             }
             BackendEvent::SessionLoadError {
                 session_id,
+                load_gen,
                 message,
             } => {
                 let view = {
                     let mut st = self.state.borrow_mut();
+                    if st.session_load_gens.get(&session_id).copied() != Some(load_gen) {
+                        return;
+                    }
+                    st.session_load_gens.remove(&session_id);
                     if let Some(item) = st.sessions.get_mut(&session_id) {
                         item.is_loading = false;
                         item.is_loaded = false;
@@ -734,107 +801,11 @@ impl MainWindow {
                 }
             }
             BackendEvent::SessionUpdate(notif) => {
-                let sid = notif.session_id.clone();
-                let is_replaying = self
-                    .state
-                    .borrow()
-                    .sessions
-                    .get(&sid)
-                    .is_some_and(|s| s.is_loading);
-
-                match &notif.update {
-                    SessionUpdate::SessionInfoUpdate {
-                        title: Some(ai_title),
-                        ..
-                    } => {
-                        let trimmed = ai_title.trim();
-                        if !trimmed.is_empty() {
-                            let (updated_item, is_active) = {
-                                let mut st = self.state.borrow_mut();
-                                let is_active =
-                                    st.active_session_id.as_deref() == Some(sid.as_str());
-                                let item = st.sessions.get_mut(&sid).map(|it| {
-                                    it.title = trimmed.to_string();
-                                    it.has_custom_title = true;
-                                    it.clone()
-                                });
-                                (item, is_active)
-                            };
-                            if let Some(item) = updated_item {
-                                self.sidebar.update_session(&item);
-                                if is_active {
-                                    self.header_title_label.set_label(&item.title);
-                                }
-                                self.sync_inbox();
-                            }
-                        }
-                    }
-                    SessionUpdate::UsageUpdate { used, size, .. } => {
-                        let is_active = {
-                            let mut st = self.state.borrow_mut();
-                            if let Some(item) = st.sessions.get_mut(&sid) {
-                                item.usage.record_context(*used, *size);
-                            }
-                            st.active_session_id.as_deref() == Some(sid.as_str())
-                        };
-                        if !is_replaying {
-                            if is_active {
-                                self.sync_active_usage_pill();
-                            }
-                            self.sync_stats_and_tray();
-                        }
-                    }
-                    SessionUpdate::CurrentModeUpdate { current_mode_id } => {
-                        let is_active = {
-                            let mut st = self.state.borrow_mut();
-                            if let Some(item) = st.sessions.get_mut(&sid)
-                                && let Some(m) = item.modes.as_mut()
-                            {
-                                m.current_mode_id = current_mode_id.clone();
-                            }
-                            st.active_session_id.as_deref() == Some(sid.as_str())
-                        };
-                        if is_active && !is_replaying {
-                            self.sync_active_composer_controls();
-                        }
-                    }
-                    SessionUpdate::ConfigOptionUpdate { config_options } => {
-                        let is_active = {
-                            let mut st = self.state.borrow_mut();
-                            if let Some(item) = st.sessions.get_mut(&sid) {
-                                item.config_options = config_options.clone();
-                            }
-                            st.active_session_id.as_deref() == Some(sid.as_str())
-                        };
-                        if is_active && !is_replaying {
-                            self.sync_active_composer_controls();
-                        }
-                    }
-                    SessionUpdate::AvailableCommandsUpdate { available_commands } => {
-                        self.state.borrow_mut().available_commands = available_commands.clone();
-                        if !is_replaying {
-                            self.sync_composer_context_lists();
-                        }
-                    }
-                    _ => {}
-                }
-
-                if !is_replaying {
-                    let next_status = match &notif.update {
-                        SessionUpdate::AgentThoughtChunk { .. } => Some(SessionStatus::Thinking),
-                        SessionUpdate::AgentMessageChunk { .. }
-                        | SessionUpdate::ToolCall(_)
-                        | SessionUpdate::ToolCallUpdate(_) => Some(SessionStatus::Streaming),
-                        _ => None,
-                    };
-                    if let Some(status) = next_status {
-                        self.set_session_status(&sid, status, false);
-                    }
-                }
-
-                let view = self.state.borrow().chat_views.get(&sid).cloned();
-                if let Some(chat_view) = view {
-                    chat_view.handle_session_update(notif.update);
+                self.handle_session_update_notif(notif);
+            }
+            BackendEvent::SessionUpdates(batch) => {
+                for notif in batch {
+                    self.handle_session_update_notif(notif);
                 }
             }
             BackendEvent::PermissionRequested(req) => {
@@ -843,10 +814,12 @@ impl MainWindow {
 
                 let view = self.state.borrow().chat_views.get(&sid).cloned();
                 if let Some(chat_view) = view {
-                    let w = self.clone();
+                    let w_weak = self.downgrade();
                     let sid_done = sid.clone();
                     chat_view.append_permission_request(req, move || {
-                        w.set_session_status(&sid_done, SessionStatus::Streaming, false);
+                        if let Some(w) = w_weak.upgrade() {
+                            w.set_session_status(&sid_done, SessionStatus::Streaming, false);
+                        }
                     });
                 } else {
                     let _ = req.cancel();
@@ -873,7 +846,7 @@ impl MainWindow {
                 stop_reason,
                 usage,
             } => {
-                let (is_active, cwd, should_refresh_quota) = {
+                let (is_active, cwd, should_refresh_quota, stats_snap) = {
                     let mut st = self.state.borrow_mut();
                     let cwd = st.sessions.get(&session_id).map(|s| s.cwd.clone());
                     if let Some(item) = st.sessions.get_mut(&session_id) {
@@ -882,16 +855,13 @@ impl MainWindow {
                             item.usage.record_turn_usage(u.clone());
                         }
                     }
-                    if let Some(u) = &usage {
+                    let stats_snap = if let Some(u) = &usage {
                         st.run_stats.record(u);
                         st.lifetime_stats.record(u);
-                        if let Err(err) = st.lifetime_stats.save() {
-                            tracing::warn!(
-                                error = %err,
-                                "Failed to persist lifetime_stats to stats.json"
-                            );
-                        }
-                    }
+                        st.lifetime_stats.snapshot_for_persist()
+                    } else {
+                        None
+                    };
                     let supports_quota = st.config.use_mock
                         || st.config.settings.acp_profile == AcpProfileKind::Antigravity;
                     let should_refresh = supports_quota
@@ -905,8 +875,12 @@ impl MainWindow {
                         st.active_session_id.as_deref() == Some(&session_id),
                         cwd,
                         should_refresh,
+                        stats_snap,
                     )
                 };
+                if let Some((path, bytes)) = stats_snap {
+                    self.backend.persist_file(path, bytes);
+                }
                 self.set_session_status(&session_id, SessionStatus::Idle, !is_active);
 
                 let view = self.state.borrow().chat_views.get(&session_id).cloned();
@@ -918,7 +892,7 @@ impl MainWindow {
                     self.sync_active_usage_pill();
                     self.sync_active_agent_widgets();
                 }
-                self.sync_stats_and_tray();
+                self.flush_stats_and_tray_now();
                 if should_refresh_quota {
                     self.refresh_quota();
                 }
@@ -970,10 +944,12 @@ impl MainWindow {
                 };
                 if let Some(chat_view) = view {
                     if auth_required && !auth_methods.is_empty() {
-                        let w_auth = self.clone();
+                        let w_auth = self.downgrade();
                         chat_view.append_auth_error(&display, &auth_methods, move |method_id| {
-                            w_auth.show_toast("Запуск авторизации ACP…");
-                            w_auth.backend.authenticate(method_id);
+                            if let Some(w) = w_auth.upgrade() {
+                                w.show_toast("Запуск авторизации ACP…");
+                                w.backend.authenticate(method_id);
+                            }
                         });
                     } else {
                         chat_view.append_error(&display);
@@ -991,6 +967,7 @@ impl MainWindow {
                     st.creating_session = false;
                     st.preparing_draft = false;
                     st.draft_session = None;
+                    st.session_load_gens.clear();
                     st.connection_summary = format!("Отключено: {reason}");
                     let mut updated = Vec::new();
                     for item in st.sessions.values_mut() {
@@ -1028,9 +1005,140 @@ impl MainWindow {
                 };
                 self.sidebar
                     .set_connection_state(ConnectionState::Disconnected, Some(&tip));
-                self.sync_stats_and_tray();
+                self.flush_stats_and_tray_now();
                 self.schedule_auto_reconnect(&reason);
             }
+        }
+    }
+
+    fn handle_session_update_notif(&self, notif: SessionUpdateNotification) {
+        let sid = notif.session_id;
+        let (known_session, is_replaying) = {
+            let st = self.state.borrow();
+            match st.sessions.get(&sid) {
+                Some(s) => (true, s.is_loading),
+                None => (false, false),
+            }
+        };
+        if !known_session {
+            return;
+        }
+
+        match &notif.update {
+            SessionUpdate::SessionInfoUpdate {
+                title: Some(ai_title),
+                ..
+            } => {
+                let trimmed = ai_title.trim();
+                if !trimmed.is_empty() {
+                    let (updated_item, is_active, in_inbox) = {
+                        let mut st = self.state.borrow_mut();
+                        let is_active = st.active_session_id.as_deref() == Some(sid.as_str());
+                        let item = st.sessions.get_mut(&sid).and_then(|it| {
+                            if it.title == trimmed && it.has_custom_title {
+                                return None;
+                            }
+                            it.title = trimmed.to_string();
+                            it.has_custom_title = true;
+                            Some((it.clone(), inbox_kind_for(it, is_active).is_some()))
+                        });
+                        match item {
+                            Some((it, in_inbox)) => (Some(it), is_active, in_inbox),
+                            None => (None, is_active, false),
+                        }
+                    };
+                    if let Some(item) = updated_item {
+                        self.sidebar.update_session(&item);
+                        if is_active {
+                            self.header_title_label.set_label(&item.title);
+                        }
+                        if in_inbox {
+                            self.sync_inbox();
+                        }
+                    }
+                }
+            }
+            SessionUpdate::UsageUpdate { used, size, .. } => {
+                let is_active = {
+                    let mut st = self.state.borrow_mut();
+                    if let Some(item) = st.sessions.get_mut(&sid) {
+                        item.usage.record_context(*used, *size);
+                    }
+                    st.active_session_id.as_deref() == Some(sid.as_str())
+                };
+                if !is_replaying {
+                    if is_active {
+                        self.sync_active_usage_pill();
+                    }
+                    self.schedule_stats_and_tray_sync();
+                }
+            }
+            SessionUpdate::CurrentModeUpdate { current_mode_id } => {
+                let should_sync = {
+                    let mut st = self.state.borrow_mut();
+                    let mut changed = false;
+                    if let Some(item) = st.sessions.get_mut(&sid)
+                        && let Some(m) = item.modes.as_mut()
+                        && m.current_mode_id != *current_mode_id
+                    {
+                        m.current_mode_id = current_mode_id.clone();
+                        changed = true;
+                    }
+                    changed && !is_replaying && st.active_session_id.as_deref() == Some(sid.as_str())
+                };
+                if should_sync {
+                    self.sync_active_composer_controls();
+                }
+            }
+            SessionUpdate::ConfigOptionUpdate { config_options } => {
+                let should_sync = {
+                    let mut st = self.state.borrow_mut();
+                    let mut changed = false;
+                    if let Some(item) = st.sessions.get_mut(&sid)
+                        && item.config_options != *config_options
+                    {
+                        item.config_options = config_options.clone();
+                        changed = true;
+                    }
+                    changed && !is_replaying && st.active_session_id.as_deref() == Some(sid.as_str())
+                };
+                if should_sync {
+                    self.sync_active_composer_controls();
+                }
+            }
+            SessionUpdate::AvailableCommandsUpdate { available_commands } => {
+                let changed = {
+                    let mut st = self.state.borrow_mut();
+                    if st.available_commands != *available_commands {
+                        st.available_commands = available_commands.clone();
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed && !is_replaying {
+                    self.sync_composer_context_lists();
+                }
+            }
+            _ => {}
+        }
+
+        if !is_replaying {
+            let next_status = match &notif.update {
+                SessionUpdate::AgentThoughtChunk { .. } => Some(SessionStatus::Thinking),
+                SessionUpdate::AgentMessageChunk { .. }
+                | SessionUpdate::ToolCall(_)
+                | SessionUpdate::ToolCallUpdate(_) => Some(SessionStatus::Streaming),
+                _ => None,
+            };
+            if let Some(status) = next_status {
+                self.set_session_status(&sid, status, false);
+            }
+        }
+
+        let view = self.state.borrow().chat_views.get(&sid).cloned();
+        if let Some(chat_view) = view {
+            chat_view.handle_session_update(notif.update);
         }
     }
 }

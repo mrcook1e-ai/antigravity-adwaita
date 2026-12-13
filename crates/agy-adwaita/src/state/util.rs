@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
+
+static ATOMIC_TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Returns `~/.config/agy-adwaita` (respecting `XDG_CONFIG_HOME`).
 pub(super) fn app_config_dir() -> Option<PathBuf> {
@@ -45,19 +48,38 @@ pub(super) fn app_cache_dir() -> PathBuf {
         .join("agy-adwaita")
 }
 
-/// Atomically writes `value` as pretty JSON to `path` via a sibling `.json.tmp` file.
+/// Atomically writes raw `bytes` to `path` via a unique sibling `.tmp` file.
+pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let seq = ATOMIC_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("state.json");
+    let tmp = path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"));
+    if let Err(err) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Atomically writes `value` as pretty JSON to `path` via a unique sibling `.tmp` file.
 pub(super) fn write_json_atomic<T: Serialize + ?Sized>(
     path: &Path,
     value: &T,
 ) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    let content = serde_json::to_string_pretty(value).map_err(std::io::Error::other)?;
-    std::fs::write(&tmp, content)?;
-    std::fs::rename(tmp, path)?;
-    Ok(())
+    let content = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    write_bytes_atomic(path, &content)
 }
 
 /// Expands a leading `~` or `~/` against `$HOME` if set.
@@ -246,5 +268,45 @@ mod tests {
         assert_eq!(format_relative_delta(300), "5м");
         assert_eq!(format_relative_delta(7_200), "2ч");
         assert_eq!(format_relative_delta(86_400 * 3), "3д");
+    }
+
+    #[test]
+    fn write_bytes_atomic_is_safe_under_concurrent_writes() {
+        let dir = std::env::temp_dir().join(format!(
+            "agy_atomic_bytes_test_{}_{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("config.json");
+
+        std::thread::scope(|s| {
+            for tid in 0..8usize {
+                let p = &target;
+                s.spawn(move || {
+                    for iter in 0..40usize {
+                        let payload = format!(r#"{{"thread":{tid},"iter":{iter}}}"#);
+                        super::write_bytes_atomic(p, payload.as_bytes()).unwrap();
+                    }
+                });
+            }
+        });
+
+        let final_raw = std::fs::read_to_string(&target).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&final_raw).unwrap();
+        assert_eq!(parsed.get("iter").and_then(|v| v.as_u64()), Some(39));
+
+        // Ensure no leftover sibling `.tmp` files remain after completion.
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

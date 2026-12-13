@@ -1,20 +1,381 @@
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use agy_acp::mock::{MockServerConfig, run_mock_server};
 use agy_acp::{
     AccountInfo, AcpClient, AcpEvent, AgentCommand, AgyLaunchOptions, ContentBlock,
-    InitializeParams, SessionPromptParams, TransportConfig, rpc_codes,
+    InitializeParams, SessionPromptParams, SessionUpdate, SessionUpdateNotification,
+    ToolCallUpdateInfo, TransportConfig, rpc_codes,
 };
 use tokio::io::BufReader;
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tracing::debug;
 
 use crate::state::{AcpProfileKind, ComposerAttachment, LaunchConfig};
 
 use super::BackendEvent;
 use super::git::run_git;
+
+const MAX_FORWARD_COALESCE_BATCH: usize = 1024;
+const MAX_BACKSCAN_COALESCE: usize = 64;
+
+#[derive(Default)]
+struct LoadTrackerState {
+    active_loads: HashMap<String, u64>,
+    cancelled_gens: HashSet<(String, u64)>,
+    suppress_counts: HashMap<String, usize>,
+    in_flight_locks: HashMap<String, Arc<AsyncMutex<()>>>,
+}
+
+/// Tracks per-session `session/load` generations, cancellation suppression, and per-session
+/// RPC serialization so rapid session switches drop stale updates on the background thread.
+#[derive(Clone, Default)]
+pub(super) struct LoadTracker {
+    state: Arc<StdMutex<LoadTrackerState>>,
+}
+
+impl LoadTracker {
+    pub(super) fn register_load(&self, session_id: &str, load_gen: u64) {
+        if let Ok(mut st) = self.state.lock() {
+            if let Some(prev_gen) = st.active_loads.insert(session_id.to_string(), load_gen)
+                && prev_gen != load_gen
+                && st
+                    .cancelled_gens
+                    .insert((session_id.to_string(), prev_gen))
+            {
+                *st.suppress_counts.entry(session_id.to_string()).or_insert(0) += 1;
+            }
+        }
+    }
+
+    pub(super) fn cancel_load(&self, session_id: &str, load_gen: u64) {
+        if let Ok(mut st) = self.state.lock()
+            && st.active_loads.get(session_id) == Some(&load_gen)
+        {
+            st.active_loads.remove(session_id);
+            if st
+                .cancelled_gens
+                .insert((session_id.to_string(), load_gen))
+            {
+                *st.suppress_counts.entry(session_id.to_string()).or_insert(0) += 1;
+            }
+        }
+    }
+
+    pub(super) fn cancel_all(&self) {
+        if let Ok(mut st) = self.state.lock() {
+            let active: Vec<(String, u64)> = st.active_loads.drain().collect();
+            for (sid, load_gen) in active {
+                if st.cancelled_gens.insert((sid.clone(), load_gen)) {
+                    *st.suppress_counts.entry(sid).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+
+    pub(super) fn is_current(&self, session_id: &str, load_gen: u64) -> bool {
+        self.state
+            .lock()
+            .ok()
+            .is_some_and(|st| st.active_loads.get(session_id) == Some(&load_gen))
+    }
+
+    pub(super) fn should_drop_update(&self, session_id: &str) -> bool {
+        self.state
+            .lock()
+            .ok()
+            .is_some_and(|st| st.suppress_counts.get(session_id).copied().unwrap_or(0) > 0)
+    }
+
+    pub(super) fn session_lock(&self, session_id: &str) -> Arc<AsyncMutex<()>> {
+        if let Ok(mut st) = self.state.lock() {
+            return Arc::clone(
+                st.in_flight_locks
+                    .entry(session_id.to_string())
+                    .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+            );
+        }
+        Arc::new(AsyncMutex::new(()))
+    }
+
+    /// Completes a load task for `(session_id, load_gen)`. Returns `true` if still current
+    /// (not cancelled/superseded), or `false` if it was cancelled (and cleans up suppression).
+    pub(super) fn finish_load(&self, session_id: &str, load_gen: u64) -> bool {
+        let Ok(mut st) = self.state.lock() else {
+            return false;
+        };
+        if st.active_loads.get(session_id) == Some(&load_gen) {
+            st.active_loads.remove(session_id);
+            return true;
+        }
+        if st
+            .cancelled_gens
+            .remove(&(session_id.to_string(), load_gen))
+        {
+            if let Some(cnt) = st.suppress_counts.get_mut(session_id) {
+                *cnt = cnt.saturating_sub(1);
+                if *cnt == 0 {
+                    st.suppress_counts.remove(session_id);
+                }
+            }
+        }
+        false
+    }
+
+    pub(super) fn prune_idle_lock(&self, session_id: &str, lock: &Arc<AsyncMutex<()>>) {
+        if let Ok(mut st) = self.state.lock()
+            && !st.active_loads.contains_key(session_id)
+            && Arc::strong_count(lock) <= 2
+        {
+            st.in_flight_locks.remove(session_id);
+        }
+    }
+}
+
+fn merge_tool_update_in_place(dst: &mut ToolCallUpdateInfo, src: ToolCallUpdateInfo) {
+    if let Some(title) = src.title {
+        dst.title = Some(title);
+    }
+    if let Some(kind) = src.kind {
+        dst.kind = Some(kind);
+    }
+    if let Some(status) = src.status {
+        dst.status = Some(status);
+    }
+    if let Some(content) = src.content {
+        dst.content = Some(content);
+    }
+    if let Some(locations) = src.locations {
+        dst.locations = Some(locations);
+    }
+    if let Some(raw_input) = src.raw_input {
+        dst.raw_input = Some(raw_input);
+    }
+    if let Some(raw_output) = src.raw_output {
+        dst.raw_output = Some(raw_output);
+    }
+    for (k, v) in src.extra {
+        dst.extra.insert(k, v);
+    }
+}
+
+pub(crate) fn coalesce_session_update(
+    batch: &mut Vec<SessionUpdateNotification>,
+    notif: SessionUpdateNotification,
+) {
+    let sid = &notif.session_id;
+    match notif.update {
+        SessionUpdate::AgentMessageChunk {
+            content:
+                ContentBlock::Text {
+                    text,
+                    annotations: None,
+                    meta: None,
+                },
+        } => {
+            if let Some(last) = batch.last_mut()
+                && last.session_id == *sid
+                && let SessionUpdate::AgentMessageChunk {
+                    content:
+                        ContentBlock::Text {
+                            text: prev,
+                            annotations: None,
+                            meta: None,
+                        },
+                } = &mut last.update
+            {
+                prev.push_str(&text);
+                return;
+            }
+            batch.push(SessionUpdateNotification {
+                session_id: notif.session_id,
+                update: SessionUpdate::AgentMessageChunk {
+                    content: ContentBlock::text(text),
+                },
+            });
+        }
+        SessionUpdate::AgentThoughtChunk {
+            content:
+                ContentBlock::Text {
+                    text,
+                    annotations: None,
+                    meta: None,
+                },
+        } => {
+            if let Some(last) = batch.last_mut()
+                && last.session_id == *sid
+                && let SessionUpdate::AgentThoughtChunk {
+                    content:
+                        ContentBlock::Text {
+                            text: prev,
+                            annotations: None,
+                            meta: None,
+                        },
+                } = &mut last.update
+            {
+                prev.push_str(&text);
+                return;
+            }
+            batch.push(SessionUpdateNotification {
+                session_id: notif.session_id,
+                update: SessionUpdate::AgentThoughtChunk {
+                    content: ContentBlock::text(text),
+                },
+            });
+        }
+        SessionUpdate::UserMessageChunk {
+            content:
+                ContentBlock::Text {
+                    text,
+                    annotations: None,
+                    meta: None,
+                },
+        } => {
+            if let Some(last) = batch.last_mut()
+                && last.session_id == *sid
+                && let SessionUpdate::UserMessageChunk {
+                    content:
+                        ContentBlock::Text {
+                            text: prev,
+                            annotations: None,
+                            meta: None,
+                        },
+                } = &mut last.update
+            {
+                prev.push_str(&text);
+                return;
+            }
+            batch.push(SessionUpdateNotification {
+                session_id: notif.session_id,
+                update: SessionUpdate::UserMessageChunk {
+                    content: ContentBlock::text(text),
+                },
+            });
+        }
+        SessionUpdate::Plan { entries } => {
+            if let Some(last) = batch.last_mut()
+                && last.session_id == *sid
+                && let SessionUpdate::Plan { entries: prev } = &mut last.update
+            {
+                *prev = entries;
+                return;
+            }
+            batch.push(SessionUpdateNotification {
+                session_id: notif.session_id,
+                update: SessionUpdate::Plan { entries },
+            });
+        }
+        SessionUpdate::UsageUpdate {
+            used,
+            size,
+            cost,
+            raw,
+        } => {
+            for item in batch.iter_mut().rev().take(MAX_BACKSCAN_COALESCE) {
+                if item.session_id == *sid
+                    && let SessionUpdate::UsageUpdate {
+                        used: u,
+                        size: s,
+                        cost: c,
+                        raw: r,
+                    } = &mut item.update
+                {
+                    *u = used;
+                    *s = size;
+                    *c = cost;
+                    *r = raw;
+                    return;
+                }
+            }
+            batch.push(SessionUpdateNotification {
+                session_id: notif.session_id,
+                update: SessionUpdate::UsageUpdate {
+                    used,
+                    size,
+                    cost,
+                    raw,
+                },
+            });
+        }
+        SessionUpdate::AvailableCommandsUpdate { available_commands } => {
+            for item in batch.iter_mut().rev().take(MAX_BACKSCAN_COALESCE) {
+                if item.session_id == *sid
+                    && let SessionUpdate::AvailableCommandsUpdate {
+                        available_commands: prev,
+                    } = &mut item.update
+                {
+                    *prev = available_commands;
+                    return;
+                }
+            }
+            batch.push(SessionUpdateNotification {
+                session_id: notif.session_id,
+                update: SessionUpdate::AvailableCommandsUpdate { available_commands },
+            });
+        }
+        SessionUpdate::CurrentModeUpdate { current_mode_id } => {
+            for item in batch.iter_mut().rev().take(MAX_BACKSCAN_COALESCE) {
+                if item.session_id == *sid
+                    && let SessionUpdate::CurrentModeUpdate {
+                        current_mode_id: prev,
+                    } = &mut item.update
+                {
+                    *prev = current_mode_id;
+                    return;
+                }
+            }
+            batch.push(SessionUpdateNotification {
+                session_id: notif.session_id,
+                update: SessionUpdate::CurrentModeUpdate { current_mode_id },
+            });
+        }
+        SessionUpdate::ConfigOptionUpdate { config_options } => {
+            for item in batch.iter_mut().rev().take(MAX_BACKSCAN_COALESCE) {
+                if item.session_id == *sid
+                    && let SessionUpdate::ConfigOptionUpdate {
+                        config_options: prev,
+                    } = &mut item.update
+                {
+                    *prev = config_options;
+                    return;
+                }
+            }
+            batch.push(SessionUpdateNotification {
+                session_id: notif.session_id,
+                update: SessionUpdate::ConfigOptionUpdate { config_options },
+            });
+        }
+        SessionUpdate::ToolCallUpdate(upd) => {
+            for item in batch.iter_mut().rev().take(MAX_BACKSCAN_COALESCE) {
+                if item.session_id != *sid {
+                    continue;
+                }
+                if matches!(item.update, SessionUpdate::UserMessageChunk { .. }) {
+                    break;
+                }
+                if let SessionUpdate::ToolCallUpdate(prev) = &mut item.update
+                    && prev.tool_call_id == upd.tool_call_id
+                {
+                    merge_tool_update_in_place(prev, upd);
+                    return;
+                }
+            }
+            batch.push(SessionUpdateNotification {
+                session_id: notif.session_id,
+                update: SessionUpdate::ToolCallUpdate(upd),
+            });
+        }
+        other => {
+            batch.push(SessionUpdateNotification {
+                session_id: notif.session_id,
+                update: other,
+            });
+        }
+    }
+}
 
 async fn build_prompt_blocks(
     text: String,
@@ -157,7 +518,12 @@ pub(super) async fn run_prompt_turn(
     text: String,
     attachments: Vec<ComposerAttachment>,
     tx: async_channel::Sender<BackendEvent>,
+    connection_gen: u64,
+    active_gen: Arc<AtomicU64>,
 ) {
+    if active_gen.load(Ordering::Acquire) != connection_gen {
+        return;
+    }
     let _ = tx
         .send(BackendEvent::PromptStarted {
             session_id: session_id.clone(),
@@ -180,6 +546,10 @@ pub(super) async fn run_prompt_turn(
             meta: None,
         })
         .await;
+
+    if active_gen.load(Ordering::Acquire) != connection_gen {
+        return;
+    }
 
     match res {
         Ok(res) => {
@@ -292,6 +662,7 @@ pub(super) async fn connect_agent(
     event_tx: async_channel::Sender<BackendEvent>,
     connection_gen: u64,
     active_gen: Arc<AtomicU64>,
+    load_tracker: LoadTracker,
 ) -> Result<(AcpClient, BackendEvent), String> {
     let wire_log_path = cfg.wire_log_path.clone().or_else(|| {
         if cfg.settings.wire_log_enabled {
@@ -305,7 +676,7 @@ pub(super) async fn connect_agent(
         wire_log_path,
     };
 
-    let (client, mut acp_events, resolved_proxy) = if cfg.use_mock {
+    let (client, acp_events, resolved_proxy) = if cfg.use_mock {
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (client_read, client_write) = tokio::io::split(client_io);
         let (server_read, server_write) = tokio::io::split(server_io);
@@ -394,75 +765,17 @@ pub(super) async fn connect_agent(
     };
 
     let forward_tx = event_tx.clone();
+    let gen_for_fwd = Arc::clone(&active_gen);
+    let tracker_for_fwd = load_tracker;
     tokio::spawn(async move {
-        let mut reported_exit = false;
-        while let Some(ev) = acp_events.recv().await {
-            match ev {
-                AcpEvent::SessionUpdate(notif) => {
-                    if forward_tx
-                        .send(BackendEvent::SessionUpdate(notif))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                AcpEvent::PermissionRequest(req) => {
-                    if forward_tx
-                        .send(BackendEvent::PermissionRequested(req))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                AcpEvent::FlushBarrier(barrier) => {
-                    barrier.complete();
-                }
-                AcpEvent::ProcessExited {
-                    status,
-                    stderr_tail,
-                } => {
-                    reported_exit = true;
-                    if active_gen.load(Ordering::Acquire) == connection_gen {
-                        let reason = match status {
-                            Some(st) => format!(
-                                "Процесс агента завершился (code={:?}, signal={:?})",
-                                st.code, st.signal
-                            ),
-                            None => "Процесс агента завершился".to_string(),
-                        };
-                        let _ = forward_tx
-                            .send(BackendEvent::Disconnected {
-                                reason,
-                                stderr_tail,
-                            })
-                            .await;
-                    }
-                }
-                AcpEvent::TransportClosed => {
-                    if !reported_exit && active_gen.load(Ordering::Acquire) == connection_gen {
-                        let _ = forward_tx
-                            .send(BackendEvent::Disconnected {
-                                reason: "Соединение ACP закрыто".to_string(),
-                                stderr_tail: String::new(),
-                            })
-                            .await;
-                    }
-                    break;
-                }
-                AcpEvent::OtherNotification(_) => {}
-                AcpEvent::OtherRequest(req) => {
-                    let method = req.method.clone();
-                    debug!(method = %method, "Returning METHOD_NOT_FOUND for unsupported ACP request");
-                    let _ = req.respond_err(
-                        rpc_codes::METHOD_NOT_FOUND,
-                        format!("Method not implemented by agy-adwaita client: {method}"),
-                        None,
-                    );
-                }
-            }
-        }
+        run_event_forwarder(
+            acp_events,
+            forward_tx,
+            connection_gen,
+            gen_for_fwd,
+            tracker_for_fwd,
+        )
+        .await;
     });
 
     let init = client
@@ -507,6 +820,123 @@ pub(super) async fn connect_agent(
     };
 
     Ok((client, connected_ev))
+}
+
+pub(super) async fn run_event_forwarder(
+    mut acp_events: mpsc::Receiver<AcpEvent>,
+    forward_tx: async_channel::Sender<BackendEvent>,
+    connection_gen: u64,
+    active_gen: Arc<AtomicU64>,
+    load_tracker: LoadTracker,
+) {
+    let mut reported_exit = false;
+    let mut batch: Vec<SessionUpdateNotification> = Vec::new();
+
+    let flush_batch = |batch: &mut Vec<SessionUpdateNotification>,
+                       tx: &async_channel::Sender<BackendEvent>| {
+        let items = std::mem::take(batch);
+        let tx = tx.clone();
+        async move {
+            if items.is_empty() {
+                return true;
+            }
+            tx.send(BackendEvent::SessionUpdates(items)).await.is_ok()
+        }
+    };
+
+    'outer: while let Some(first) = acp_events.recv().await {
+        let mut current = Some(first);
+        let mut raw_seen = 0usize;
+
+        while let Some(ev) = current.take() {
+            raw_seen += 1;
+            match ev {
+                AcpEvent::SessionUpdate(notif) => {
+                    if !load_tracker.should_drop_update(&notif.session_id) {
+                        coalesce_session_update(&mut batch, notif);
+                    }
+                }
+                AcpEvent::PermissionRequest(req) => {
+                    if !flush_batch(&mut batch, &forward_tx).await {
+                        break 'outer;
+                    }
+                    if forward_tx
+                        .send(BackendEvent::PermissionRequested(req))
+                        .await
+                        .is_err()
+                    {
+                        break 'outer;
+                    }
+                    break;
+                }
+                AcpEvent::FlushBarrier(barrier) => {
+                    if !flush_batch(&mut batch, &forward_tx).await {
+                        barrier.complete();
+                        break 'outer;
+                    }
+                    barrier.complete();
+                    break;
+                }
+                AcpEvent::ProcessExited {
+                    status,
+                    stderr_tail,
+                } => {
+                    if !flush_batch(&mut batch, &forward_tx).await {
+                        break 'outer;
+                    }
+                    reported_exit = true;
+                    if active_gen.load(Ordering::Acquire) == connection_gen {
+                        let reason = match status {
+                            Some(st) => format!(
+                                "Процесс агента завершился (code={:?}, signal={:?})",
+                                st.code, st.signal
+                            ),
+                            None => "Процесс агента завершился".to_string(),
+                        };
+                        let _ = forward_tx
+                            .send(BackendEvent::Disconnected {
+                                reason,
+                                stderr_tail,
+                            })
+                            .await;
+                    }
+                }
+                AcpEvent::TransportClosed => {
+                    let _ = flush_batch(&mut batch, &forward_tx).await;
+                    if !reported_exit && active_gen.load(Ordering::Acquire) == connection_gen {
+                        let _ = forward_tx
+                            .send(BackendEvent::Disconnected {
+                                reason: "Соединение ACP закрыто".to_string(),
+                                stderr_tail: String::new(),
+                            })
+                            .await;
+                    }
+                    break 'outer;
+                }
+                AcpEvent::OtherNotification(_) => {}
+                AcpEvent::OtherRequest(req) => {
+                    let method = req.method.clone();
+                    debug!(method = %method, "Returning METHOD_NOT_FOUND for unsupported ACP request");
+                    let _ = req.respond_err(
+                        rpc_codes::METHOD_NOT_FOUND,
+                        format!("Method not implemented by agy-adwaita client: {method}"),
+                        None,
+                    );
+                }
+            }
+
+            if raw_seen >= MAX_FORWARD_COALESCE_BATCH {
+                break;
+            }
+            if let Ok(next) = acp_events.try_recv() {
+                current = Some(next);
+            }
+        }
+
+        if !flush_batch(&mut batch, &forward_tx).await {
+            break;
+        }
+    }
 }
 
 fn default_acp_log_file() -> Option<PathBuf> {
@@ -555,5 +985,262 @@ mod tests {
         assert!(parse_shell_command("agent 'unclosed").is_err());
         assert!(parse_shell_command(r#"agent "unclosed"#).is_err());
         assert!(parse_shell_command(r"agent --arg\").is_err());
+    }
+
+    #[test]
+    fn coalesces_high_volume_streaming_and_preserves_turn_boundaries() {
+        use agy_acp::{
+            AcpEvent, ContentBlock, PlanEntry, PlanEntryStatus, SessionUpdate,
+            SessionUpdateNotification, ToolCallInfo, ToolCallStatus, ToolCallUpdateInfo, ToolKind,
+        };
+        use serde_json::Map;
+
+        let mut batch = Vec::new();
+        for i in 0..10_000usize {
+            let sid = "sess-huge".to_string();
+            let update = match i % 200 {
+                198 => SessionUpdate::UsageUpdate {
+                    used: i as u64,
+                    size: 200_000,
+                    cost: None,
+                    raw: serde_json::json!({ "turn": i }),
+                },
+                199 => SessionUpdate::Plan {
+                    entries: vec![PlanEntry {
+                        content: format!("step {i}"),
+                        priority: None,
+                        status: PlanEntryStatus::InProgress,
+                        extra: Map::new(),
+                    }],
+                },
+                _ => SessionUpdate::AgentMessageChunk {
+                    content: ContentBlock::text("x"),
+                },
+            };
+            super::coalesce_session_update(&mut batch, SessionUpdateNotification { session_id: sid, update });
+        }
+
+        // Burst of 10,000 updates collapses to <= 200 entries with bounded backscan deduplication.
+        assert!(
+            batch.len() <= 200,
+            "expected massive compaction, got {} entries",
+            batch.len()
+        );
+
+        // Cross a turn boundary and merge consecutive ToolCallUpdates on one id.
+        super::coalesce_session_update(
+            &mut batch,
+            SessionUpdateNotification {
+                session_id: "sess-huge".into(),
+                update: SessionUpdate::UserMessageChunk {
+                    content: ContentBlock::text("next turn"),
+                },
+            },
+        );
+        super::coalesce_session_update(
+            &mut batch,
+            SessionUpdateNotification {
+                session_id: "sess-huge".into(),
+                update: SessionUpdate::ToolCall(ToolCallInfo {
+                    tool_call_id: "tc-1".into(),
+                    title: "Read".into(),
+                    kind: Some(ToolKind::Read),
+                    status: Some(ToolCallStatus::InProgress),
+                    content: Vec::new(),
+                    locations: Vec::new(),
+                    raw_input: None,
+                    raw_output: None,
+                    extra: Map::new(),
+                }),
+            },
+        );
+        super::coalesce_session_update(
+            &mut batch,
+            SessionUpdateNotification {
+                session_id: "sess-huge".into(),
+                update: SessionUpdate::ToolCallUpdate(ToolCallUpdateInfo {
+                    tool_call_id: "tc-1".into(),
+                    title: Some("Read Cargo.toml".into()),
+                    kind: None,
+                    status: Some(ToolCallStatus::InProgress),
+                    content: None,
+                    locations: None,
+                    raw_input: None,
+                    raw_output: None,
+                    extra: Map::new(),
+                }),
+            },
+        );
+        super::coalesce_session_update(
+            &mut batch,
+            SessionUpdateNotification {
+                session_id: "sess-huge".into(),
+                update: SessionUpdate::ToolCallUpdate(ToolCallUpdateInfo {
+                    tool_call_id: "tc-1".into(),
+                    title: None,
+                    kind: None,
+                    status: Some(ToolCallStatus::Completed),
+                    content: None,
+                    locations: None,
+                    raw_input: None,
+                    raw_output: Some(serde_json::json!({ "ok": true })),
+                    extra: Map::new(),
+                }),
+            },
+        );
+        super::coalesce_session_update(
+            &mut batch,
+            SessionUpdateNotification {
+                session_id: "sess-huge".into(),
+                update: SessionUpdate::AgentMessageChunk {
+                    content: ContentBlock::text("after tool"),
+                },
+            },
+        );
+
+        let text_chunks: usize = batch
+            .iter()
+            .filter_map(|n| match &n.update {
+                SessionUpdate::AgentMessageChunk {
+                    content: ContentBlock::Text { text, .. },
+                } => Some(text.len()),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(text_chunks, 9900 + "after tool".len());
+
+        // UsageUpdate bursts stay strongly bounded/deduplicated inside the coalescing window.
+        let usage_count = batch
+            .iter()
+            .filter(|n| matches!(n.update, SessionUpdate::UsageUpdate { .. }))
+            .count();
+        assert!(
+            usage_count <= 2,
+            "expected UsageUpdate backscan coalescing, got {usage_count}"
+        );
+
+        let tool_update_count = batch
+            .iter()
+            .filter(|n| matches!(n.update, SessionUpdate::ToolCallUpdate(_)))
+            .count();
+        assert_eq!(tool_update_count, 1);
+        assert!(batch.iter().any(|n| matches!(
+            &n.update,
+            SessionUpdate::ToolCallUpdate(info)
+                if info.title.as_deref() == Some("Read Cargo.toml")
+                    && info.status == Some(ToolCallStatus::Completed)
+                    && info.raw_output.is_some()
+        )));
+        let _ = std::any::type_name::<AcpEvent>();
+    }
+
+    #[test]
+    fn load_tracker_cancellation_and_event_forwarder_filtering() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicU64;
+
+        use agy_acp::{AcpEvent, ContentBlock, SessionUpdate, SessionUpdateNotification};
+        use tokio::sync::mpsc;
+
+        let tracker = super::LoadTracker::default();
+        tracker.register_load("s1", 1);
+        assert!(tracker.is_current("s1", 1));
+        assert!(!tracker.should_drop_update("s1"));
+
+        // Superseding load 1 with load 2 cancels generation 1 and activates suppression until finish_load(1).
+        tracker.register_load("s1", 2);
+        assert!(!tracker.is_current("s1", 1));
+        assert!(tracker.is_current("s1", 2));
+        assert!(tracker.should_drop_update("s1"));
+
+        assert!(!tracker.finish_load("s1", 1));
+        assert!(!tracker.should_drop_update("s1"));
+        assert!(tracker.finish_load("s1", 2));
+
+        // Direct cancellation followed by finish_load clears suppression cleanly.
+        tracker.register_load("s-drop", 7);
+        tracker.cancel_load("s-drop", 7);
+        assert!(tracker.should_drop_update("s-drop"));
+        assert!(!tracker.finish_load("s-drop", 7));
+        assert!(!tracker.should_drop_update("s-drop"));
+
+        // Event forwarder drops suppressed updates and coalesces active ones into SessionUpdates.
+        tracker.register_load("s-cancelled", 10);
+        tracker.cancel_load("s-cancelled", 10);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (acp_tx, acp_rx) = mpsc::channel(32);
+            let (fwd_tx, fwd_rx) = async_channel::bounded(16);
+            let active_gen = Arc::new(AtomicU64::new(1));
+
+            let fwd = tokio::spawn(super::run_event_forwarder(
+                acp_rx,
+                fwd_tx,
+                1,
+                active_gen,
+                tracker.clone(),
+            ));
+
+            for part in ["hel", "lo "] {
+                acp_tx
+                    .send(AcpEvent::SessionUpdate(SessionUpdateNotification {
+                        session_id: "s-cancelled".into(),
+                        update: SessionUpdate::AgentMessageChunk {
+                            content: ContentBlock::text("stale"),
+                        },
+                    }))
+                    .await
+                    .unwrap();
+                acp_tx
+                    .send(AcpEvent::SessionUpdate(SessionUpdateNotification {
+                        session_id: "s-live".into(),
+                        update: SessionUpdate::AgentMessageChunk {
+                            content: ContentBlock::text(part),
+                        },
+                    }))
+                    .await
+                    .unwrap();
+            }
+            acp_tx
+                .send(AcpEvent::SessionUpdate(SessionUpdateNotification {
+                    session_id: "s-live".into(),
+                    update: SessionUpdate::AgentMessageChunk {
+                        content: ContentBlock::text("world"),
+                    },
+                }))
+                .await
+                .unwrap();
+            acp_tx.send(AcpEvent::TransportClosed).await.unwrap();
+            drop(acp_tx);
+
+            let mut received_texts = Vec::new();
+            let mut saw_disconnected = false;
+            while let Ok(ev) = fwd_rx.recv().await {
+                match ev {
+                    crate::runtime::BackendEvent::SessionUpdates(items) => {
+                        for item in items {
+                            assert_ne!(item.session_id, "s-cancelled");
+                            if let SessionUpdate::AgentMessageChunk {
+                                content: ContentBlock::Text { text, .. },
+                            } = item.update
+                            {
+                                received_texts.push(text);
+                            }
+                        }
+                    }
+                    crate::runtime::BackendEvent::Disconnected { .. } => {
+                        saw_disconnected = true;
+                    }
+                    _ => {}
+                }
+            }
+            fwd.await.unwrap();
+            assert_eq!(received_texts.concat(), "hello world");
+            assert!(saw_disconnected);
+        });
     }
 }

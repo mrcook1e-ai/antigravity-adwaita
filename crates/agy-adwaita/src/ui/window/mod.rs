@@ -9,8 +9,9 @@ mod sessions;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, VecDeque};
+use std::ops::Deref;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use agy_acp::{
@@ -45,6 +46,8 @@ use self::chrome::{
 
 const QUOTA_POST_TURN_DEBOUNCE_SECS: u64 = 60;
 const RECONNECT_BACKOFF_SECS: &[u64] = &[1, 2, 4, 8, 15];
+const STATS_SYNC_DEBOUNCE_MS: u64 = 250;
+const PREVIEW_SYNC_DEBOUNCE_MS: u64 = 100;
 
 struct DraftSession {
     session_id: String,
@@ -53,7 +56,7 @@ struct DraftSession {
     config_options: Vec<SessionConfigOption>,
 }
 
-struct WindowState {
+pub(super) struct WindowState {
     config: LaunchConfig,
     workspaces: WorkspaceStore,
     cwd: PathBuf,
@@ -89,6 +92,50 @@ struct WindowState {
     sessions: HashMap<String, SessionSummaryItem>,
     chat_views: HashMap<String, ChatView>,
     chat_view_lru: VecDeque<String>,
+    next_load_gen: u64,
+    session_load_gens: HashMap<String, u64>,
+}
+
+#[doc(hidden)]
+pub struct MainWindowInner {
+    pub(super) app: adw::Application,
+    pub(super) window: adw::ApplicationWindow,
+    pub(super) split_view: adw::OverlaySplitView,
+    pub(super) right_split: adw::OverlaySplitView,
+    pub(super) toast_overlay: adw::ToastOverlay,
+    pub(super) banner: adw::Banner,
+    pub(super) back_to_parent_btn: gtk::Button,
+    pub(super) back_to_parent_label: gtk::Label,
+    pub(super) header_title_label: gtk::Label,
+    pub(super) usage_pill_btn: gtk::Button,
+    pub(super) usage_pill_label: gtk::Label,
+    pub(super) preview_toggle_btn: gtk::Button,
+    pub(super) top_spacer: gtk::Box,
+    pub(super) bottom_spacer: gtk::Box,
+    pub(super) start_project_clamp: adw::Clamp,
+    pub(super) start_project_btn: gtk::Button,
+    pub(super) start_project_label: gtk::Label,
+    pub(super) start_project_popover: gtk::Popover,
+    pub(super) start_project_list: gtk::Box,
+    pub(super) todo_strip_clamp: adw::Clamp,
+    pub(super) todo_strip_label: gtk::Label,
+    pub(super) todo_strip_chevron: gtk::Image,
+    pub(super) todo_strip_revealer: gtk::Revealer,
+    pub(super) todo_strip_list: gtk::Box,
+    pub(super) last_todo_strip_fp: RefCell<Option<(bool, Vec<TodoItem>)>>,
+    pub(super) stack: gtk::Stack,
+    pub(super) sidebar: Sidebar,
+    pub(super) preview_pane: PreviewPane,
+    pub(super) composer: Composer,
+    pub(super) stats_window: StatsWindow,
+    pub(super) tray: RefCell<Option<TrayIndicator>>,
+    pub(super) quota_timer: RefCell<Option<glib::SourceId>>,
+    pub(super) reconnect_timer: RefCell<Option<glib::SourceId>>,
+    pub(super) stats_sync_timer: RefCell<Option<glib::SourceId>>,
+    pub(super) preview_sync_timer: RefCell<Option<glib::SourceId>>,
+    pub(super) code_line_numbers: Rc<Cell<bool>>,
+    pub(super) backend: BackendController,
+    pub(super) state: RefCell<WindowState>,
 }
 
 /// Pure flat Antigravity App-inspired main window:
@@ -98,41 +145,26 @@ struct WindowState {
 /// - Native `adw::PreferencesDialog` (`Ctrl+,`), standalone `StatsWindow` (`Ctrl+Shift+U`), and GNOME Shell Tray.
 #[derive(Clone)]
 pub struct MainWindow {
-    app: adw::Application,
-    window: adw::ApplicationWindow,
-    split_view: adw::OverlaySplitView,
-    right_split: adw::OverlaySplitView,
-    toast_overlay: adw::ToastOverlay,
-    banner: adw::Banner,
-    back_to_parent_btn: gtk::Button,
-    back_to_parent_label: gtk::Label,
-    header_title_label: gtk::Label,
-    usage_pill_btn: gtk::Button,
-    usage_pill_label: gtk::Label,
-    preview_toggle_btn: gtk::Button,
-    top_spacer: gtk::Box,
-    bottom_spacer: gtk::Box,
-    start_project_clamp: adw::Clamp,
-    start_project_btn: gtk::Button,
-    start_project_label: gtk::Label,
-    start_project_popover: gtk::Popover,
-    start_project_list: gtk::Box,
-    todo_strip_clamp: adw::Clamp,
-    todo_strip_label: gtk::Label,
-    todo_strip_chevron: gtk::Image,
-    todo_strip_revealer: gtk::Revealer,
-    todo_strip_list: gtk::Box,
-    stack: gtk::Stack,
-    sidebar: Sidebar,
-    preview_pane: PreviewPane,
-    composer: Composer,
-    stats_window: StatsWindow,
-    tray: Rc<RefCell<Option<TrayIndicator>>>,
-    quota_timer: Rc<RefCell<Option<glib::SourceId>>>,
-    reconnect_timer: Rc<RefCell<Option<glib::SourceId>>>,
-    code_line_numbers: Rc<Cell<bool>>,
-    backend: BackendController,
-    state: Rc<RefCell<WindowState>>,
+    inner: Rc<MainWindowInner>,
+}
+
+#[derive(Clone)]
+pub(super) struct WeakMainWindow {
+    inner: Weak<MainWindowInner>,
+}
+
+impl WeakMainWindow {
+    pub(super) fn upgrade(&self) -> Option<MainWindow> {
+        self.inner.upgrade().map(|inner| MainWindow { inner })
+    }
+}
+
+impl Deref for MainWindow {
+    type Target = MainWindowInner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
 }
 
 impl MainWindow {
@@ -281,41 +313,46 @@ impl MainWindow {
         composer.set_send_key(initial_send_key);
 
         let this = Self {
-            app: app.clone(),
-            window,
-            split_view,
-            right_split,
-            toast_overlay,
-            banner,
-            back_to_parent_btn: header.back_to_parent_btn,
-            back_to_parent_label: header.back_to_parent_label,
-            header_title_label: header.header_title_label,
-            usage_pill_btn: header.usage_pill_btn,
-            usage_pill_label: header.usage_pill_label,
-            preview_toggle_btn: header.preview_toggle_btn,
-            top_spacer,
-            bottom_spacer,
-            start_project_clamp: start_proj.clamp,
-            start_project_btn: start_proj.btn,
-            start_project_label: start_proj.label,
-            start_project_popover: start_proj.popover,
-            start_project_list: start_proj.list,
-            todo_strip_clamp: todo_strip.clamp,
-            todo_strip_label: todo_strip.label,
-            todo_strip_chevron: todo_strip.chevron,
-            todo_strip_revealer: todo_strip.revealer,
-            todo_strip_list: todo_strip.list,
-            stack,
-            sidebar,
-            preview_pane,
-            composer,
-            stats_window,
-            tray: Rc::new(RefCell::new(None)),
-            quota_timer: Rc::new(RefCell::new(None)),
-            reconnect_timer: Rc::new(RefCell::new(None)),
-            code_line_numbers,
-            backend,
-            state,
+            inner: Rc::new(MainWindowInner {
+                app: app.clone(),
+                window,
+                split_view,
+                right_split,
+                toast_overlay,
+                banner,
+                back_to_parent_btn: header.back_to_parent_btn,
+                back_to_parent_label: header.back_to_parent_label,
+                header_title_label: header.header_title_label,
+                usage_pill_btn: header.usage_pill_btn,
+                usage_pill_label: header.usage_pill_label,
+                preview_toggle_btn: header.preview_toggle_btn,
+                top_spacer,
+                bottom_spacer,
+                start_project_clamp: start_proj.clamp,
+                start_project_btn: start_proj.btn,
+                start_project_label: start_proj.label,
+                start_project_popover: start_proj.popover,
+                start_project_list: start_proj.list,
+                todo_strip_clamp: todo_strip.clamp,
+                todo_strip_label: todo_strip.label,
+                todo_strip_chevron: todo_strip.chevron,
+                todo_strip_revealer: todo_strip.revealer,
+                todo_strip_list: todo_strip.list,
+                last_todo_strip_fp: RefCell::new(None),
+                stack,
+                sidebar,
+                preview_pane,
+                composer,
+                stats_window,
+                tray: RefCell::new(None),
+                quota_timer: RefCell::new(None),
+                reconnect_timer: RefCell::new(None),
+                stats_sync_timer: RefCell::new(None),
+                preview_sync_timer: RefCell::new(None),
+                code_line_numbers,
+                backend,
+                state,
+            }),
         };
         let _ = window_cell.set(this.clone());
 
@@ -376,6 +413,12 @@ impl MainWindow {
         }
     }
 
+    pub(super) fn downgrade(&self) -> WeakMainWindow {
+        WeakMainWindow {
+            inner: Rc::downgrade(&self.inner),
+        }
+    }
+
     pub fn present(&self) {
         self.window.present();
         self.composer.focus_input();
@@ -385,17 +428,16 @@ impl MainWindow {
         if self.tray.borrow().is_some() {
             return;
         }
-        let w = self.clone();
-        let tray = TrayIndicator::start(move |action| match action {
-            TrayAction::OpenStats => w.open_stats_window(),
-            TrayAction::RefreshQuota => w.refresh_quota(),
-            TrayAction::OpenMain => w.present(),
-            TrayAction::Quit => {
-                w.state.borrow_mut().shutting_down = true;
-                w.cancel_reconnect_timer();
-                w.persist_window_state();
-                w.backend.shutdown();
-                w.app.quit();
+        let w_weak = self.downgrade();
+        let tray = TrayIndicator::start(move |action| {
+            let Some(w) = w_weak.upgrade() else {
+                return;
+            };
+            match action {
+                TrayAction::OpenStats => w.open_stats_window(),
+                TrayAction::RefreshQuota => w.refresh_quota(),
+                TrayAction::OpenMain => w.present(),
+                TrayAction::Quit => w.finalize_window_shutdown(),
             }
         });
         *self.tray.borrow_mut() = tray;
@@ -405,6 +447,19 @@ impl MainWindow {
         *self.tray.borrow_mut() = None;
     }
 
+    pub(super) fn cancel_all_timers(&self) {
+        if let Some(old_id) = self.quota_timer.borrow_mut().take() {
+            old_id.remove();
+        }
+        self.cancel_reconnect_timer();
+        if let Some(old_id) = self.stats_sync_timer.borrow_mut().take() {
+            old_id.remove();
+        }
+        if let Some(old_id) = self.preview_sync_timer.borrow_mut().take() {
+            old_id.remove();
+        }
+    }
+
     fn reschedule_quota_timer(&self, interval_secs: Option<u64>) {
         if let Some(old_id) = self.quota_timer.borrow_mut().take() {
             old_id.remove();
@@ -412,16 +467,65 @@ impl MainWindow {
         let Some(secs) = interval_secs else {
             return;
         };
-        let w = self.clone();
+        let w_weak = self.downgrade();
         let win_weak = self.window.downgrade();
         let id = glib::timeout_add_local(Duration::from_secs(secs), move || {
-            if win_weak.upgrade().is_none() {
+            let (Some(_win), Some(w)) = (win_weak.upgrade(), w_weak.upgrade()) else {
+                return glib::ControlFlow::Break;
+            };
+            if w.state.borrow().shutting_down {
+                *w.quota_timer.borrow_mut() = None;
                 return glib::ControlFlow::Break;
             }
             w.refresh_quota();
             glib::ControlFlow::Continue
         });
         *self.quota_timer.borrow_mut() = Some(id);
+    }
+
+    pub(super) fn schedule_stats_and_tray_sync(&self) {
+        if self.stats_sync_timer.borrow().is_some() {
+            return;
+        }
+        let w_weak = self.downgrade();
+        let id = glib::timeout_add_local_once(
+            Duration::from_millis(STATS_SYNC_DEBOUNCE_MS),
+            move || {
+                if let Some(w) = w_weak.upgrade() {
+                    *w.stats_sync_timer.borrow_mut() = None;
+                    if !w.state.borrow().shutting_down {
+                        w.sync_stats_and_tray();
+                    }
+                }
+            },
+        );
+        *self.stats_sync_timer.borrow_mut() = Some(id);
+    }
+
+    pub(super) fn flush_stats_and_tray_now(&self) {
+        if let Some(id) = self.stats_sync_timer.borrow_mut().take() {
+            id.remove();
+        }
+        self.sync_stats_and_tray();
+    }
+
+    pub(super) fn schedule_active_preview_pane_sync(&self) {
+        if self.preview_sync_timer.borrow().is_some() {
+            return;
+        }
+        let w_weak = self.downgrade();
+        let id = glib::timeout_add_local_once(
+            Duration::from_millis(PREVIEW_SYNC_DEBOUNCE_MS),
+            move || {
+                if let Some(w) = w_weak.upgrade() {
+                    *w.preview_sync_timer.borrow_mut() = None;
+                    if !w.state.borrow().shutting_down {
+                        w.sync_active_preview_pane();
+                    }
+                }
+            },
+        );
+        *self.preview_sync_timer.borrow_mut() = Some(id);
     }
 
     fn create_chat_view(&self, session_id: String, session_cwd: PathBuf) -> ChatView {
@@ -433,55 +537,75 @@ impl MainWindow {
                 st.config.settings.show_thinking,
             )
         };
-        let w_obj = self.clone();
-        let on_objects_changed: Rc<dyn Fn()> = Rc::new(move || w_obj.sync_active_preview_pane());
+        let w_obj = self.downgrade();
+        let sid_obj = session_id.clone();
+        let on_objects_changed: Rc<dyn Fn()> = Rc::new(move || {
+            let Some(w) = w_obj.upgrade() else {
+                return;
+            };
+            let is_active = w.state.borrow().active_session_id.as_deref() == Some(sid_obj.as_str());
+            if is_active {
+                w.schedule_active_preview_pane_sync();
+            }
+        });
 
-        let w_todo = self.clone();
+        let w_todo = self.downgrade();
         let sid_todo = session_id.clone();
         let on_todos_changed: Rc<dyn Fn(Vec<TodoItem>)> = Rc::new(move |todos| {
+            let Some(w) = w_todo.upgrade() else {
+                return;
+            };
             let is_active = {
-                let mut st = w_todo.state.borrow_mut();
+                let mut st = w.state.borrow_mut();
                 if let Some(item) = st.sessions.get_mut(&sid_todo) {
                     item.todos = todos;
                 }
                 st.active_session_id.as_deref() == Some(sid_todo.as_str())
             };
             if is_active {
-                w_todo.sync_active_agent_widgets();
+                w.sync_active_agent_widgets();
             }
         });
 
-        let w_sub = self.clone();
+        let w_sub = self.downgrade();
         let sid_sub = session_id.clone();
         let on_subagents_changed: Rc<dyn Fn(Vec<SubagentItem>)> = Rc::new(move |subagents| {
+            let Some(w) = w_sub.upgrade() else {
+                return;
+            };
             let is_active = {
-                let mut st = w_sub.state.borrow_mut();
+                let mut st = w.state.borrow_mut();
                 if let Some(item) = st.sessions.get_mut(&sid_sub) {
                     item.subagents = subagents;
                 }
                 st.active_session_id.as_deref() == Some(sid_sub.as_str())
             };
             if is_active {
-                w_sub.sync_active_agent_widgets();
+                w.sync_active_agent_widgets();
             }
         });
 
-        let w_open = self.clone();
+        let w_open = self.downgrade();
         let parent_sid = session_id.clone();
         let cwd_for_sub = session_cwd.clone();
         let on_open_subagent: Rc<dyn Fn(String, String)> = Rc::new(move |child_sid, role| {
-            w_open.open_subagent_session(child_sid, parent_sid.clone(), role, cwd_for_sub.clone());
+            if let Some(w) = w_open.upgrade() {
+                w.open_subagent_session(child_sid, parent_sid.clone(), role, cwd_for_sub.clone());
+            }
         });
 
-        let w_ans = self.clone();
+        let w_ans = self.downgrade();
         let sid_ans = session_id.clone();
         let on_send_answer: Rc<dyn Fn(String)> = Rc::new(move |answer| {
+            let Some(w) = w_ans.upgrade() else {
+                return;
+            };
             let trimmed = answer.trim().to_string();
             if trimmed.is_empty() {
                 return;
             }
             let (is_active, is_busy) = {
-                let st = w_ans.state.borrow();
+                let st = w.state.borrow();
                 let is_active = st.active_session_id.as_deref() == Some(sid_ans.as_str());
                 let is_busy = st
                     .sessions
@@ -490,14 +614,14 @@ impl MainWindow {
                 (is_active, is_busy)
             };
             if is_active && !is_busy {
-                w_ans.submit_user_prompt(crate::state::ComposerSubmission {
+                w.submit_user_prompt(crate::state::ComposerSubmission {
                     text: trimmed,
                     attachments: Vec::new(),
                     is_shell_command: false,
                 });
             } else {
-                w_ans.composer.insert_prompt_text(&trimmed, false);
-                w_ans.show_toast("Ответ добавлен в поле ввода");
+                w.composer.insert_prompt_text(&trimmed, false);
+                w.show_toast("Ответ добавлен в поле ввода");
             }
         });
 
@@ -537,9 +661,9 @@ fn build_initial_window_state(
     workspaces: WorkspaceStore,
     active_cwd: PathBuf,
     pending_restore_session_id: Option<String>,
-) -> Rc<RefCell<WindowState>> {
+) -> RefCell<WindowState> {
     let active_draft_key = composer_draft_key(None, &active_cwd);
-    Rc::new(RefCell::new(WindowState {
+    RefCell::new(WindowState {
         cwd: active_cwd,
         workspaces,
         git_info_by_cwd: HashMap::new(),
@@ -575,7 +699,9 @@ fn build_initial_window_state(
         sessions: HashMap::new(),
         chat_views: HashMap::new(),
         chat_view_lru: VecDeque::new(),
-    }))
+        next_load_gen: 1,
+        session_load_gens: HashMap::new(),
+    })
 }
 
 fn build_stats_window(

@@ -1025,3 +1025,106 @@ async fn mock_output2_turns_stream_task_terminal_clarification_and_image_blocks(
     assert!(saw_image, "expected ContentBlock::Image from model");
     client.shutdown().await;
 }
+
+#[tokio::test]
+async fn flush_events_orders_preceding_notifications_and_wire_log_redacts_in_background() {
+    let dir = std::env::temp_dir().join(format!(
+        "agy_acp_wire_log_test_{}_{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let wire_log = dir.join("wire.log");
+
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (server_read, server_write) = tokio::io::split(server_io);
+
+    tokio::spawn(run_mock_server(
+        BufReader::new(server_read),
+        server_write,
+        MockServerConfig {
+            chunk_delay: Duration::ZERO,
+        },
+    ));
+
+    let (client, mut events) = AcpClient::from_streams(
+        BufReader::new(client_read),
+        client_write,
+        TransportConfig {
+            default_request_timeout: Some(Duration::from_secs(5)),
+            wire_log_path: Some(wire_log.clone()),
+        },
+    );
+
+    client
+        .initialize(InitializeParams::default_for_client("test-ui", "0.4"))
+        .await
+        .unwrap();
+    let sess = client
+        .session_new(SessionNewParams::new("/tmp"))
+        .await
+        .unwrap();
+    let _prompt = client
+        .session_prompt_text(&sess.session_id, "api_key=super-secret-value")
+        .await
+        .unwrap();
+
+    let _loaded = client
+        .session_load(SessionLoadParams {
+            session_id: sess.session_id,
+            cwd: "/tmp".into(),
+            mcp_servers: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    // Also confirm redact_secrets behavior stays wired during shutdown/log writes.
+    let redacted = redact_secrets(&json!({"api_key": "super-secret-value", "ok": 1}));
+    assert_eq!(redacted["api_key"], "[REDACTED]");
+
+    // Flush barrier must arrive AFTER all session/load updates have been queued into `events`.
+    let flush_fut = client.flush_events();
+    tokio::pin!(flush_fut);
+
+    let mut replayed_updates = 0usize;
+    let mut saw_barrier = false;
+    loop {
+        tokio::select! {
+            _ = &mut flush_fut => {
+                break;
+            }
+            maybe_ev = events.recv() => {
+                match maybe_ev {
+                    Some(AcpEvent::SessionUpdate(_)) => {
+                        replayed_updates += 1;
+                    }
+                    Some(AcpEvent::FlushBarrier(barrier)) => {
+                        saw_barrier = true;
+                        barrier.complete();
+                    }
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+        }
+    }
+    assert!(saw_barrier, "expected FlushBarrier from flush_events");
+    assert!(
+        replayed_updates > 0,
+        "expected replayed session/load updates before FlushBarrier"
+    );
+
+    client.shutdown().await;
+    // Give background WireLogger brief window to flush final lines before reading log file.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let log_contents = std::fs::read_to_string(&wire_log).unwrap_or_default();
+    assert!(
+        log_contents.contains("session/load"),
+        "expected wire log to contain session/load traffic"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

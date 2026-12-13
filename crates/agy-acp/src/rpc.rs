@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 use tokio::fs::OpenOptions;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufWriter};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tracing::{debug, trace, warn};
 
@@ -14,6 +14,8 @@ use crate::error::{AcpError, Result, rpc_codes};
 use crate::protocol::{JsonRpcErrorObject, RequestId};
 
 const INCOMING_CHANNEL_CAPACITY: usize = 2048;
+const WIRE_LOG_CHANNEL_CAPACITY: usize = 2048;
+const WIRE_LOG_FLUSH_BATCH: usize = 64;
 const READER_LINE_SHRINK_THRESHOLD: usize = 256 * 1024;
 const READER_LINE_SHRINK_TARGET: usize = 64 * 1024;
 
@@ -144,23 +146,30 @@ fn send_payload_blocking_free(
     wire_logger: &Option<Arc<WireLogger>>,
     payload: Value,
 ) -> Result<()> {
-    if let Some(logger) = wire_logger {
-        logger.log_async("out", &payload);
-    }
     let line = serde_json::to_string(&payload)?;
+    if let Some(logger) = wire_logger {
+        logger.log_owned("out", payload);
+    }
     tx.send(OutboundFrame::Line(line))
         .map_err(|_| AcpError::TransportClosed)
 }
 
-/// Optional async NDJSON wire logger with secret key redaction.
+#[derive(Debug)]
+struct WireLogEntry {
+    ts_ms: u64,
+    dir: &'static str,
+    payload: Value,
+}
+
+/// Optional async NDJSON wire logger with bounded channel, buffered I/O, and secret key redaction.
 #[derive(Debug)]
 struct WireLogger {
-    tx: mpsc::UnboundedSender<String>,
+    tx: mpsc::Sender<WireLogEntry>,
 }
 
 impl WireLogger {
     fn spawn(path: PathBuf) -> Self {
-        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let (tx, mut rx) = mpsc::channel::<WireLogEntry>(WIRE_LOG_CHANNEL_CAPACITY);
         tokio::spawn(async move {
             if let Some(parent) = path.parent() {
                 let _ = tokio::fs::create_dir_all(parent).await;
@@ -170,35 +179,92 @@ impl WireLogger {
                 .append(true)
                 .open(&path)
                 .await;
-            let Ok(mut file) = file else {
+            let Ok(file) = file else {
                 warn!(path = %path.display(), "Failed to open ACP wire log file");
                 return;
             };
-            while let Some(line) = rx.recv().await {
-                if file.write_all(line.as_bytes()).await.is_err()
-                    || file.write_all(b"\n").await.is_err()
-                {
+            let mut writer = BufWriter::with_capacity(32 * 1024, file);
+            let mut buf = Vec::<u8>::with_capacity(1024);
+
+            while let Some(first) = rx.recv().await {
+                if !write_wire_entry(&mut writer, &mut buf, first).await {
                     break;
                 }
-                let _ = file.flush().await;
+                let mut written = 1usize;
+                while written < WIRE_LOG_FLUSH_BATCH {
+                    match rx.try_recv() {
+                        Ok(next) => {
+                            if !write_wire_entry(&mut writer, &mut buf, next).await {
+                                let _ = writer.flush().await;
+                                return;
+                            }
+                            written += 1;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if writer.flush().await.is_err() {
+                    break;
+                }
             }
+            let _ = writer.flush().await;
         });
         Self { tx }
     }
 
-    fn log_async(&self, dir: &str, payload: &Value) {
+    fn log_owned(&self, dir: &'static str, payload: Value) {
         let ts_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        let redacted = redact_secrets(payload);
-        if let Ok(line) = serde_json::to_string(&json!({
-            "ts_ms": ts_ms,
-            "dir": dir,
-            "payload": redacted,
-        })) {
-            let _ = self.tx.send(line);
+        let _ = self.tx.try_send(WireLogEntry { ts_ms, dir, payload });
+    }
+
+    fn log_cloned(&self, dir: &'static str, payload: &Value) {
+        self.log_owned(dir, payload.clone());
+    }
+}
+
+async fn write_wire_entry<W: AsyncWrite + Unpin>(
+    writer: &mut BufWriter<W>,
+    buf: &mut Vec<u8>,
+    mut entry: WireLogEntry,
+) -> bool {
+    redact_secrets_in_place(&mut entry.payload);
+    buf.clear();
+    if serde_json::to_writer(
+        &mut *buf,
+        &json!({
+            "ts_ms": entry.ts_ms,
+            "dir": entry.dir,
+            "payload": entry.payload,
+        }),
+    )
+    .is_ok()
+    {
+        buf.push(b'\n');
+        return writer.write_all(buf).await.is_ok();
+    }
+    true
+}
+
+fn redact_secrets_in_place(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if is_secret_key(k) && v.is_string() {
+                    *v = Value::String("[REDACTED]".into());
+                } else {
+                    redact_secrets_in_place(v);
+                }
+            }
         }
+        Value::Array(arr) => {
+            for v in arr.iter_mut() {
+                redact_secrets_in_place(v);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -345,7 +411,7 @@ impl JsonRpcTransport {
         }
 
         if let Some(logger) = &self.wire_logger {
-            logger.log_async("out", &payload);
+            logger.log_owned("out", payload);
         }
 
         if self.outbound_tx.send(OutboundFrame::Line(line)).is_err() {
@@ -384,10 +450,10 @@ impl JsonRpcTransport {
             "method": method,
             "params": params,
         });
-        if let Some(logger) = &self.wire_logger {
-            logger.log_async("out", &payload);
-        }
         let line = serde_json::to_string(&payload)?;
+        if let Some(logger) = &self.wire_logger {
+            logger.log_owned("out", payload);
+        }
         self.outbound_tx
             .send(OutboundFrame::Line(line))
             .map_err(|_| AcpError::TransportClosed)
@@ -467,7 +533,7 @@ async fn reader_task<R>(
                     }
                 };
                 if let Some(logger) = &wire_logger {
-                    logger.log_async("in", &parsed);
+                    logger.log_cloned("in", &parsed);
                 }
                 dispatch_incoming(parsed, &pending, &outbound_tx, &req_tx, &notif_tx, &wire_logger)
                     .await;
@@ -496,11 +562,19 @@ async fn dispatch_incoming(
         return;
     };
 
-    let method = obj.get("method").and_then(Value::as_str).map(str::to_string);
-    let id = obj
-        .get("id")
-        .filter(|v| !v.is_null())
-        .and_then(|v| serde_json::from_value::<RequestId>(v.clone()).ok());
+    let method = if matches!(obj.get("method"), Some(Value::String(_))) {
+        match obj.remove("method") {
+            Some(Value::String(s)) => Some(s),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let id = obj.get("id").filter(|v| !v.is_null()).and_then(|v| match v {
+        Value::Number(n) => n.as_i64().map(RequestId::Number),
+        Value::String(s) => Some(RequestId::String(s.clone())),
+        _ => None,
+    });
 
     match (method, id) {
         // Response to a Client -> Agent request

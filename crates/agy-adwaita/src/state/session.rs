@@ -157,11 +157,18 @@ impl LifetimeStats {
         serde_json::from_str(&raw).unwrap_or_default()
     }
 
+    #[allow(dead_code)]
     pub fn save(&self) -> std::io::Result<()> {
         let Some(path) = Self::stats_path() else {
             return Ok(());
         };
         write_json_atomic(&path, self)
+    }
+
+    pub(crate) fn snapshot_for_persist(&self) -> Option<(PathBuf, Vec<u8>)> {
+        let path = Self::stats_path()?;
+        let bytes = serde_json::to_vec_pretty(self).ok()?;
+        Some((path, bytes))
     }
 
     pub fn record(&mut self, u: &TokenUsage) {

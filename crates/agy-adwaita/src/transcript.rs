@@ -1,11 +1,12 @@
 //! Local Antigravity transcript (`transcript.jsonl`) and Swarm plan (`swarm/plan.json`) reader.
 //! Implemented by the `swarm-transcripts` track.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
@@ -17,10 +18,13 @@ const MAX_TRANSCRIPT_LINE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TRANSCRIPT_TOOL_RESULT_CHARS: usize = 16 * 1024;
 const MAX_TRANSCRIPT_ENTRY_TEXT_BYTES: usize = 64 * 1024;
 const MAX_TRANSCRIPT_ENTRIES: usize = 2000;
+const TRANSCRIPT_DRAIN_SLOP: usize = 256;
 const MAX_PENDING_SPAWNS: usize = 16;
 const MAX_PENDING_SPAWN_GENERIC_STEPS: u8 = 16;
 const MAX_UNWRAP_JSON_STR_BYTES: usize = 64 * 1024;
 const MAX_SUMMARY_CACHE_ENTRIES: usize = 64;
+const TRANSCRIPT_BUF_READER_BYTES: usize = 64 * 1024;
+const MAX_ARGS_PREVIEW_SERIALIZE_BYTES: usize = 8 * 1024;
 
 /// Returns `~/.gemini/antigravity-cli/brain` if `$HOME` is set.
 pub fn brain_root_dir() -> Option<PathBuf> {
@@ -252,8 +256,9 @@ impl TranscriptSummary {
 
 #[derive(Default)]
 struct SummaryCache {
-    entries: HashMap<PathBuf, TranscriptSummary>,
+    entries: HashMap<PathBuf, Arc<TranscriptSummary>>,
     order: VecDeque<PathBuf>,
+    path_locks: HashMap<PathBuf, Weak<Mutex<()>>>,
 }
 
 impl SummaryCache {
@@ -265,8 +270,19 @@ impl SummaryCache {
         while self.order.len() > MAX_SUMMARY_CACHE_ENTRIES {
             if let Some(oldest) = self.order.pop_front() {
                 self.entries.remove(&oldest);
+                self.path_locks.remove(&oldest);
             }
         }
+    }
+
+    fn path_lock(&mut self, path: &Path) -> Arc<Mutex<()>> {
+        if let Some(existing) = self.path_locks.get(path).and_then(Weak::upgrade) {
+            return existing;
+        }
+        let lock = Arc::new(Mutex::new(()));
+        self.path_locks
+            .insert(path.to_path_buf(), Arc::downgrade(&lock));
+        lock
     }
 }
 
@@ -469,6 +485,7 @@ pub fn parse_transcript_jsonl(raw: &str) -> ParsedTranscript {
             }
         }
     }
+    trim_transcript_entries(&mut parsed);
     parsed.byte_offset = offset as u64;
     parsed
 }
@@ -623,7 +640,7 @@ fn read_transcript_append_file(path: &Path, parsed: &mut ParsedTranscript) -> st
     let mut file = File::open(path)?;
     file.seek(SeekFrom::Start(parsed.byte_offset))?;
 
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::with_capacity(TRANSCRIPT_BUF_READER_BYTES, file);
     let mut buf = Vec::new();
     let mut cursor = ParseCursor::new();
     let prev_entries = parsed.entries.len();
@@ -673,6 +690,7 @@ fn read_transcript_append_file(path: &Path, parsed: &mut ParsedTranscript) -> st
         }
     }
 
+    trim_transcript_entries(parsed);
     parsed.byte_offset = current_offset;
     Ok(parsed.entries.len() != prev_entries
         || parsed.dropped_entries != prev_dropped
@@ -693,6 +711,13 @@ pub fn read_transcript_summary_cached_in(
     base_dir: &Path,
     conversation_id: &str,
 ) -> Option<TranscriptSummary> {
+    read_transcript_summary_arc_cached_in(base_dir, conversation_id).map(|arc| (*arc).clone())
+}
+
+fn read_transcript_summary_arc_cached_in(
+    base_dir: &Path,
+    conversation_id: &str,
+) -> Option<Arc<TranscriptSummary>> {
     let path = transcript_path_in(base_dir, conversation_id)?;
     let meta = std::fs::metadata(&path).ok()?;
     let file_len = meta.len();
@@ -702,29 +727,52 @@ pub fn read_transcript_summary_cached_in(
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_nanos());
 
-    if let Ok(mut guard) = summary_cache().lock()
-        && let Some(cached) = guard.entries.get(&path)
-        && cached.last_file_len == file_len
-        && cached.last_modified_ns == modified_ns
-    {
-        let out = cached.clone();
-        guard.touch(&path);
-        return Some(out);
-    }
+    let path_lock = {
+        let mut guard = summary_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cached) = guard.entries.get(&path)
+            && cached.last_file_len == file_len
+            && cached.last_modified_ns == modified_ns
+        {
+            let out = Arc::clone(cached);
+            guard.touch(&path);
+            return Some(out);
+        }
+        guard.path_lock(&path)
+    };
 
-    let mut summary = summary_cache()
+    let _parse_guard = path_lock
         .lock()
-        .ok()
-        .and_then(|g| g.entries.get(&path).cloned())
-        .unwrap_or_default();
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let mut summary = {
+        let mut guard = summary_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cached) = guard.entries.get(&path)
+            && cached.last_file_len == file_len
+            && cached.last_modified_ns == modified_ns
+        {
+            let out = Arc::clone(cached);
+            guard.touch(&path);
+            return Some(out);
+        }
+        guard
+            .entries
+            .get(&path)
+            .map(|arc| (**arc).clone())
+            .unwrap_or_default()
+    };
 
     read_transcript_summary_append_file(&path, file_len, modified_ns, &mut summary).ok()?;
 
+    let out = Arc::new(summary);
     if let Ok(mut guard) = summary_cache().lock() {
-        guard.entries.insert(path.clone(), summary.clone());
+        guard.entries.insert(path.clone(), Arc::clone(&out));
         guard.touch(&path);
     }
-    Some(summary)
+    Some(out)
 }
 
 fn read_transcript_summary_append_file(
@@ -744,7 +792,7 @@ fn read_transcript_summary_append_file(
     let mut file = File::open(path)?;
     file.seek(SeekFrom::Start(summary.byte_offset))?;
 
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::with_capacity(TRANSCRIPT_BUF_READER_BYTES, file);
     let mut buf = Vec::new();
     let mut current_offset = summary.byte_offset;
     let mut parsed_sink = ParsedTranscript {
@@ -833,7 +881,7 @@ pub fn discover_child_conversation_id_in(
     if key.is_empty() {
         return None;
     }
-    let summary = read_transcript_summary_cached_in(base_dir, parent_session_id)?;
+    let summary = read_transcript_summary_arc_cached_in(base_dir, parent_session_id)?;
     if let Some(exact) = summary.discovered_children.get(key) {
         return Some(exact.clone());
     }
@@ -861,12 +909,23 @@ fn cap_transcript_text(text: String) -> String {
     )
 }
 
-fn push_transcript_entry(parsed: &mut ParsedTranscript, entry: TranscriptEntry) {
-    parsed.entries.push(entry);
+fn trim_transcript_entries(parsed: &mut ParsedTranscript) {
     if parsed.entries.len() > MAX_TRANSCRIPT_ENTRIES {
         let excess = parsed.entries.len() - MAX_TRANSCRIPT_ENTRIES;
         parsed.entries.drain(..excess);
         parsed.dropped_entries += excess;
+    }
+}
+
+fn push_transcript_entry(parsed: &mut ParsedTranscript, entry: TranscriptEntry) {
+    parsed.entries.push(entry);
+    trim_transcript_entries(parsed);
+}
+
+fn push_transcript_entry_batched(parsed: &mut ParsedTranscript, entry: TranscriptEntry) {
+    parsed.entries.push(entry);
+    if parsed.entries.len() > MAX_TRANSCRIPT_ENTRIES + TRANSCRIPT_DRAIN_SLOP {
+        trim_transcript_entries(parsed);
     }
 }
 
@@ -917,7 +976,7 @@ fn process_raw_line_inner(
             let clean = unwrap_user_request(raw_text);
             if !clean.is_empty() {
                 if collect_entries {
-                    push_transcript_entry(
+                    push_transcript_entry_batched(
                         parsed,
                         TranscriptEntry {
                             step_index: raw.step_index,
@@ -951,7 +1010,7 @@ fn process_raw_line_inner(
             .filter(|s| !s.is_empty())
         {
             if collect_entries {
-                push_transcript_entry(
+                push_transcript_entry_batched(
                     parsed,
                     TranscriptEntry {
                         step_index: raw.step_index,
@@ -969,16 +1028,24 @@ fn process_raw_line_inner(
 
         let mut last_tool_activity: Option<String> = None;
         if let Some(tool_calls) = raw.tool_calls {
-            for tc in tool_calls {
+            let tool_count = tool_calls.len();
+            for (idx, tc) in tool_calls.into_iter().enumerate() {
                 parsed.total_tool_calls += 1;
+                let steps_tool = is_steps_tool(&tc.name);
+                let spawn_tool = is_spawn_tool_name(&tc.name);
+                let is_last = idx + 1 == tool_count;
+                let needs_unwrap = collect_entries || steps_tool || spawn_tool || is_last;
+                if !needs_unwrap {
+                    continue;
+                }
                 let unwrapped_args = unwrap_json_value(&tc.args, 0);
 
-                if is_steps_tool(&tc.name)
+                if steps_tool
                     && let Some(steps) = extract_steps_from_args(&unwrapped_args)
                 {
                     parsed.latest_steps = steps.clone();
                     if collect_entries {
-                        push_transcript_entry(
+                        push_transcript_entry_batched(
                             parsed,
                             TranscriptEntry {
                                 step_index: raw.step_index,
@@ -993,7 +1060,9 @@ fn process_raw_line_inner(
                     continue;
                 }
 
-                if let Some(spawn_target) = extract_spawn_target(&tc.name, &unwrapped_args) {
+                if spawn_tool
+                    && let Some(spawn_target) = extract_spawn_target(&tc.name, &unwrapped_args)
+                {
                     if cursor.pending_spawns.len() >= MAX_PENDING_SPAWNS {
                         cursor.pending_spawns.remove(0);
                     }
@@ -1004,24 +1073,27 @@ fn process_raw_line_inner(
                     });
                 }
 
-                let (summary, activity) = format_tool_summary_and_activity(&tc.name, &unwrapped_args);
-                last_tool_activity = Some(activity);
-                if collect_entries {
-                    let args_preview = format_args_preview(&unwrapped_args);
-                    push_transcript_entry(
-                        parsed,
-                        TranscriptEntry {
-                            step_index: raw.step_index,
-                            created_at: raw.created_at.clone(),
-                            model: raw.model.clone(),
-                            status: raw.status.clone(),
-                            kind: TranscriptEntryKind::ToolCall {
-                                name: tc.name,
-                                summary,
-                                args_preview,
+                if collect_entries || is_last {
+                    let (summary, activity) =
+                        format_tool_summary_and_activity(&tc.name, &unwrapped_args);
+                    last_tool_activity = Some(activity);
+                    if collect_entries {
+                        let args_preview = format_args_preview(&unwrapped_args);
+                        push_transcript_entry_batched(
+                            parsed,
+                            TranscriptEntry {
+                                step_index: raw.step_index,
+                                created_at: raw.created_at.clone(),
+                                model: raw.model.clone(),
+                                status: raw.status.clone(),
+                                kind: TranscriptEntryKind::ToolCall {
+                                    name: tc.name,
+                                    summary,
+                                    args_preview,
+                                },
                             },
-                        },
-                    );
+                        );
+                    }
                 }
             }
         }
@@ -1041,7 +1113,7 @@ fn process_raw_line_inner(
 
         if let Some(text) = assistant_text {
             if collect_entries {
-                push_transcript_entry(
+                push_transcript_entry_batched(
                     parsed,
                     TranscriptEntry {
                         step_index: raw.step_index,
@@ -1074,9 +1146,19 @@ fn process_raw_line_inner(
         .as_deref()
         .or(raw.error.as_deref())
         .unwrap_or("");
-    let cleaned = strip_tool_timestamps(raw_body);
+    let might_have_child = !cursor.pending_spawns.is_empty()
+        || raw_body.contains("conversation_id")
+        || raw_body.contains("conversationId")
+        || raw_body.contains("sessionId")
+        || raw_body.contains("session_id");
+    if !collect_entries && !might_have_child {
+        return;
+    }
+    let cleaned = strip_tool_timestamps_cow(raw_body);
 
-    correlate_child_conversation(&cleaned, failed, parsed, cursor);
+    if might_have_child {
+        correlate_child_conversation(&cleaned, failed, parsed, cursor);
+    }
     if !cursor.pending_spawns.is_empty() {
         cursor.pending_spawns.retain_mut(|spawn| {
             spawn.generic_seen = spawn.generic_seen.saturating_add(1);
@@ -1088,9 +1170,9 @@ fn process_raw_line_inner(
         let preview = if cleaned.len() > MAX_TRANSCRIPT_TOOL_RESULT_CHARS {
             truncate_chars(&cleaned, MAX_TRANSCRIPT_TOOL_RESULT_CHARS)
         } else {
-            cleaned
+            cleaned.into_owned()
         };
-        push_transcript_entry(
+        push_transcript_entry_batched(
             parsed,
             TranscriptEntry {
                 step_index: raw.step_index,
@@ -1163,25 +1245,50 @@ pub fn unwrap_user_request(raw: &str) -> String {
     cleaned.trim().to_string()
 }
 
-fn strip_tool_timestamps(raw: &str) -> String {
-    let mut lines = raw.lines().peekable();
-    while let Some(line) = lines.peek() {
+fn strip_tool_timestamps_cow(raw: &str) -> Cow<'_, str> {
+    let mut start = 0usize;
+    while start < raw.len() {
+        let rest = &raw[start..];
+        let (line, next_start) = match rest.find('\n') {
+            Some(pos) => {
+                let line = rest[..pos].strip_suffix('\r').unwrap_or(&rest[..pos]);
+                (line, start + pos + 1)
+            }
+            None => (rest, raw.len()),
+        };
         let t = line.trim();
         if t.starts_with("Created At:") || t.starts_with("Completed At:") {
-            lines.next();
+            start = next_start;
         } else {
             break;
         }
     }
-    lines.collect::<Vec<_>>().join("\n").trim().to_string()
+    let rest = &raw[start..];
+    if !rest.contains('\r') {
+        Cow::Borrowed(rest.trim())
+    } else {
+        Cow::Owned(rest.lines().collect::<Vec<_>>().join("\n").trim().to_string())
+    }
 }
 
 fn is_steps_tool(name: &str) -> bool {
-    let lower = name.trim().to_ascii_lowercase();
-    lower == "update_steps"
-        || lower == "todowrite"
-        || lower == "todo_write"
-        || lower.ends_with(":update_steps")
+    let trimmed = name.trim();
+    let suffix = ":update_steps";
+    trimmed.eq_ignore_ascii_case("update_steps")
+        || trimmed.eq_ignore_ascii_case("todowrite")
+        || trimmed.eq_ignore_ascii_case("todo_write")
+        || trimmed
+            .get(trimmed.len().saturating_sub(suffix.len())..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+}
+
+fn is_spawn_tool_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.eq_ignore_ascii_case("swarm")
+        || trimmed.eq_ignore_ascii_case("invoke_subagent")
+        || trimmed.eq_ignore_ascii_case("spawn_agent")
+        || trimmed.eq_ignore_ascii_case("agent")
+        || trimmed.eq_ignore_ascii_case("task")
 }
 
 fn extract_steps_from_args(args: &Value) -> Option<Vec<TodoItem>> {
@@ -1438,13 +1545,61 @@ fn format_tool_summary_and_activity(name: &str, args: &Value) -> (String, String
     }
 }
 
+struct LimitedUtf8Writer {
+    buf: Vec<u8>,
+    limit: usize,
+    hit_limit: bool,
+}
+
+impl Write for LimitedUtf8Writer {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let remaining = self.limit.saturating_sub(self.buf.len());
+        if remaining == 0 {
+            self.hit_limit = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "preview limit reached",
+            ));
+        }
+        let take = data.len().min(remaining);
+        self.buf.extend_from_slice(&data[..take]);
+        if take < data.len() {
+            self.hit_limit = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "preview limit reached",
+            ));
+        }
+        Ok(take)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn format_args_preview(args: &Value) -> Option<String> {
     match args {
         Value::Null => None,
         Value::Object(m) if m.is_empty() => None,
-        _ => serde_json::to_string_pretty(args)
-            .ok()
-            .map(|s| truncate_chars(&s, 1800)),
+        _ => {
+            let mut writer = LimitedUtf8Writer {
+                buf: Vec::with_capacity(2048),
+                limit: MAX_ARGS_PREVIEW_SERIALIZE_BYTES,
+                hit_limit: false,
+            };
+            let res = serde_json::to_writer_pretty(&mut writer, args);
+            if res.is_err() && !writer.hit_limit {
+                return None;
+            }
+            let valid_len = match std::str::from_utf8(&writer.buf) {
+                Ok(_) => writer.buf.len(),
+                Err(e) => e.valid_up_to(),
+            };
+            writer.buf.truncate(valid_len);
+            let s = String::from_utf8(writer.buf).ok()?;
+            Some(truncate_chars(&s, 1800))
+        }
     }
 }
 
@@ -1877,6 +2032,88 @@ mod tests {
         let (changed2, reset2) = parsed.apply_delta(delta2);
         assert!(changed2 && !reset2);
         assert!(parsed.indicates_completion());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn large_multi_mb_transcript_stays_bounded_and_summary_cache_handles_appends() {
+        use std::fmt::Write as _;
+        use std::io::Write as _;
+
+        let dir = temp_brain_dir("large_stress");
+        let cid = "huge-transcript-stress-1";
+        let path = transcript_path_in(&dir, cid).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        // Build a 10,000-line multi-MB transcript with large tool arguments and spawn correlation.
+        let big_payload = "A".repeat(1536);
+        let mut content = String::with_capacity(16 * 1024 * 1024);
+        let total_lines = 10_000usize;
+        for i in 0..total_lines {
+            if i == 50 {
+                content.push_str(
+                    r#"{"step_index":50,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"stress-child"}}]}"#,
+                );
+                content.push('\n');
+                content.push_str(
+                    r#"{"step_index":51,"source":"MODEL","type":"GENERIC","status":"DONE","content":"Created At: 2026-12-13\nCompleted At: 2026-12-13\n{\"name\":\"stress-child\",\"conversation_id\":\"child-uuid-5050\"}"}"#,
+                );
+                content.push('\n');
+            } else {
+                let _ = writeln!(
+                    content,
+                    r#"{{"step_index":{i},"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{{"name":"write_file","args":{{"Path":"src/f{i}.rs","Content":"{big_payload}"}}}}],"response":"step {i} ok"}}"#
+                );
+            }
+        }
+        assert!(content.len() > 15 * 1024 * 1024);
+        std::fs::write(&path, &content).unwrap();
+
+        let parsed = read_transcript_in(&dir, cid).unwrap();
+        assert_eq!(parsed.entries.len(), MAX_TRANSCRIPT_ENTRIES);
+        assert!(parsed.dropped_entries > total_lines);
+        assert_eq!(
+            parsed.discovered_children.get("stress-child").map(String::as_str),
+            Some("child-uuid-5050")
+        );
+
+        let summary1 = read_transcript_summary_cached_in(&dir, cid).unwrap();
+        assert_eq!(summary1.total_tool_calls, total_lines);
+        assert_eq!(
+            discover_child_conversation_id_in(&dir, cid, "STRESS-CHILD").as_deref(),
+            Some("child-uuid-5050")
+        );
+
+        // Append one incremental update with update_steps and confirm summary cache advances incrementally.
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(
+            f,
+            r#"{{"step_index":99999,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{{"name":"update_steps","args":{{"steps":[{{"title":"Finish stress test","status":"done"}}]}}}}],"response":"Done"}}"#
+        )
+        .unwrap();
+        drop(f);
+
+        let summary2 = read_transcript_summary_cached_in(&dir, cid).unwrap();
+        assert!(summary2.byte_offset > summary1.byte_offset);
+        assert_eq!(summary2.total_tool_calls, summary1.total_tool_calls + 1);
+        assert_eq!(summary2.latest_steps.len(), 1);
+        assert_eq!(summary2.latest_steps[0].title, "Finish stress test");
+
+        // Huge JSON argument preview must remain bounded without full multi-hundred-KB stringification.
+        let huge_val = serde_json::json!({ "blob": "Z".repeat(256 * 1024) });
+        let preview = format_args_preview(&huge_val).unwrap();
+        assert!(preview.chars().count() <= 1805);
+
+        // Verify zero-alloc timestamp stripper matches expected whitespace & header stripping.
+        assert_eq!(
+            strip_tool_timestamps_cow("Created At: 1\nCompleted At: 2\n  body text  \n").as_ref(),
+            "body text"
+        );
+        assert_eq!(
+            strip_tool_timestamps_cow("\nCreated At: 1\nkeep").as_ref(),
+            "Created At: 1\nkeep"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

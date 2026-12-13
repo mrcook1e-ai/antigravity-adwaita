@@ -118,13 +118,23 @@ impl MainWindow {
 
         // Sticky collapsible Todo strip above composer: only shown while the agent is actively
         // working on a multi-step plan so completed chats never leave a stale duplicate bar.
-        while let Some(c) = self.todo_strip_list.first_child() {
-            self.todo_strip_list.remove(&c);
-        }
         let has_active_plan = is_busy
             && todos
                 .iter()
                 .any(|t| matches!(t.status, TodoStatus::InProgress | TodoStatus::Pending));
+        let next_fp = if has_active_plan {
+            (true, todos)
+        } else {
+            (false, Vec::new())
+        };
+        if self.last_todo_strip_fp.borrow().as_ref() == Some(&next_fp) {
+            return;
+        }
+        *self.last_todo_strip_fp.borrow_mut() = Some(next_fp.clone());
+
+        while let Some(c) = self.todo_strip_list.first_child() {
+            self.todo_strip_list.remove(&c);
+        }
         if !has_active_plan {
             self.todo_strip_clamp.set_visible(false);
             self.todo_strip_revealer.set_reveal_child(false);
@@ -132,6 +142,7 @@ impl MainWindow {
                 .set_icon_name(Some("agy-chevron-right-symbolic"));
             return;
         }
+        let todos = next_fp.1;
 
         let total = todos.len();
         let done = todos
@@ -281,6 +292,9 @@ impl MainWindow {
     }
 
     pub(super) fn sync_active_preview_pane(&self) {
+        if let Some(id) = self.preview_sync_timer.borrow_mut().take() {
+            id.remove();
+        }
         let (active_view, cwd) = {
             let st = self.state.borrow();
             (
@@ -362,17 +376,27 @@ impl MainWindow {
     }
 
     pub(super) fn markdown_callbacks(&self, session_cwd: PathBuf) -> MarkdownCallbacks {
-        let w_toast = self.clone();
-        let on_toast: Rc<dyn Fn(&str)> = Rc::new(move |msg| w_toast.show_toast(msg));
+        let w_toast = self.downgrade();
+        let on_toast: Rc<dyn Fn(&str)> = Rc::new(move |msg| {
+            if let Some(w) = w_toast.upgrade() {
+                w.show_toast(msg);
+            }
+        });
 
-        let w_uri = self.clone();
+        let w_uri = self.downgrade();
         let cwd_for_uri = session_cwd.clone();
-        let on_open_uri: Rc<dyn Fn(&str)> =
-            Rc::new(move |uri| w_uri.handle_uri_activation(uri, Some(&cwd_for_uri)));
+        let on_open_uri: Rc<dyn Fn(&str)> = Rc::new(move |uri| {
+            if let Some(w) = w_uri.upgrade() {
+                w.handle_uri_activation(uri, Some(&cwd_for_uri));
+            }
+        });
 
-        let w_prev = self.clone();
-        let on_preview: Rc<dyn Fn(PreviewItem)> =
-            Rc::new(move |item| w_prev.open_preview_item(item));
+        let w_prev = self.downgrade();
+        let on_preview: Rc<dyn Fn(PreviewItem)> = Rc::new(move |item| {
+            if let Some(w) = w_prev.upgrade() {
+                w.open_preview_item(item);
+            }
+        });
 
         MarkdownCallbacks {
             on_toast,

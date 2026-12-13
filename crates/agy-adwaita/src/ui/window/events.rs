@@ -220,16 +220,15 @@ impl MainWindow {
                 }
             }
             PreviewEvent::LayoutChanged(layout) => {
-                let save_res = {
+                let snap = {
                     let mut st = self.state.borrow_mut();
                     let preserved_width = st.config.settings.right_pane.width_fraction_x1000;
                     st.config.settings.right_pane = layout;
                     st.config.settings.right_pane.width_fraction_x1000 = preserved_width;
-                    st.config.settings.save()
+                    st.config.settings.snapshot_for_persist()
                 };
-                if let Err(err) = save_res {
-                    tracing::warn!(%err, "failed to save right pane layout settings");
-                    self.show_toast(&format!("Не удалось сохранить расположение панели: {err}"));
+                if let Some((path, bytes)) = snap {
+                    self.backend.persist_file(path, bytes);
                 }
             }
             PreviewEvent::ResizeDrag { delta_x, drag_end } => {
@@ -242,15 +241,14 @@ impl MainWindow {
                 if drag_end {
                     let frac_x1000 =
                         (self.right_split.sidebar_width_fraction() * 1000.0).round() as u16;
-                    let save_res = {
+                    let snap = {
                         let mut st = self.state.borrow_mut();
                         st.config.settings.right_pane.width_fraction_x1000 =
                             frac_x1000.clamp(200, 720);
-                        st.config.settings.save()
+                        st.config.settings.snapshot_for_persist()
                     };
-                    if let Err(err) = save_res {
-                        tracing::warn!(%err, "failed to save right pane width setting");
-                        self.show_toast(&format!("Не удалось сохранить ширину панели: {err}"));
+                    if let Some((path, bytes)) = snap {
+                        self.backend.persist_file(path, bytes);
                     }
                 }
             }
@@ -288,10 +286,17 @@ impl MainWindow {
             }
             SidebarEvent::Reconnect => self.reconnect_backend(),
             SidebarEvent::ToggleProjectCollapse(path, collapsed) => {
-                self.state
-                    .borrow_mut()
-                    .workspaces
-                    .set_collapsed(&path, collapsed);
+                let snap = {
+                    let mut st = self.state.borrow_mut();
+                    if st.workspaces.set_collapsed_in_memory(&path, collapsed) {
+                        st.workspaces.snapshot_for_persist()
+                    } else {
+                        None
+                    }
+                };
+                if let Some((p, bytes)) = snap {
+                    self.backend.persist_file(p, bytes);
+                }
             }
         }
     }

@@ -349,7 +349,7 @@ impl ProcessSupervisor {
         };
 
         Ok(SpawnedAgentProcess {
-            stdout: BufReader::new(stdout),
+            stdout: BufReader::with_capacity(64 * 1024, stdout),
             stdin,
             supervisor,
         })

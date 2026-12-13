@@ -101,6 +101,12 @@ impl WorkspaceStore {
         write_json_atomic(path, self)
     }
 
+    pub(crate) fn snapshot_for_persist(&self) -> Option<(PathBuf, Vec<u8>)> {
+        let path = self.storage_path.as_ref()?.clone();
+        let bytes = serde_json::to_vec_pretty(self).ok()?;
+        Some((path, bytes))
+    }
+
     fn save_logged(&self, context: &str) {
         if let Err(err) = self.save() {
             tracing::warn!(
@@ -134,16 +140,8 @@ impl WorkspaceStore {
             .unwrap_or_else(|| normalize_dir_path(fallback))
     }
 
-    /// Adds `path` if not already present, selects it as active, and persists to disk.
-    /// Returns `(normalized_path, was_newly_added)`.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn add_or_select(&mut self, path: PathBuf) -> (PathBuf, bool) {
-        let (norm, added, _) = self.add_or_select_logged(path);
-        (norm, added)
-    }
-
-    /// Like `add_or_select`, also returning a user-displayable error message if persistence fails.
-    pub(crate) fn add_or_select_logged(&mut self, path: PathBuf) -> (PathBuf, bool, Option<String>) {
+    /// Adds `path` if not already present and selects it as active in memory (without disk I/O).
+    pub(crate) fn add_or_select_in_memory(&mut self, path: PathBuf) -> (PathBuf, bool) {
         let norm = normalize_dir_path(&path);
         let added = if !self.workspaces.iter().any(|w| w.path == norm) {
             self.workspaces.push(WorkspaceEntry {
@@ -155,8 +153,32 @@ impl WorkspaceStore {
             false
         };
         self.active_workspace = Some(norm.clone());
+        (norm, added)
+    }
+
+    /// Adds `path` if not already present, selects it as active, and persists to disk.
+    /// Returns `(normalized_path, was_newly_added)`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn add_or_select(&mut self, path: PathBuf) -> (PathBuf, bool) {
+        let (norm, added, _) = self.add_or_select_logged(path);
+        (norm, added)
+    }
+
+    /// Like `add_or_select`, also returning a user-displayable error message if persistence fails.
+    pub(crate) fn add_or_select_logged(&mut self, path: PathBuf) -> (PathBuf, bool, Option<String>) {
+        let (norm, added) = self.add_or_select_in_memory(path);
         let save_err = self.save_logged_err("add_or_select");
         (norm, added, save_err)
+    }
+
+    /// Removes `path` from the workspace list in memory (without disk I/O).
+    pub(crate) fn remove_in_memory(&mut self, path: &Path) -> Option<PathBuf> {
+        let norm = normalize_dir_path(path);
+        self.workspaces.retain(|w| w.path != norm);
+        if self.active_workspace.as_deref() == Some(norm.as_path()) {
+            self.active_workspace = self.workspaces.first().map(|w| w.path.clone());
+        }
+        self.active_workspace.clone()
     }
 
     /// Removes `path` from the saved list (keeping at least one if another exists).
@@ -168,19 +190,26 @@ impl WorkspaceStore {
 
     /// Like `remove`, also returning a user-displayable error message if persistence fails.
     pub(crate) fn remove_logged(&mut self, path: &Path) -> (Option<PathBuf>, Option<String>) {
-        let norm = normalize_dir_path(path);
-        self.workspaces.retain(|w| w.path != norm);
-        if self.active_workspace.as_deref() == Some(norm.as_path()) {
-            self.active_workspace = self.workspaces.first().map(|w| w.path.clone());
-        }
+        let next = self.remove_in_memory(path);
         let save_err = self.save_logged_err("remove");
-        (self.active_workspace.clone(), save_err)
+        (next, save_err)
     }
 
-    pub fn set_collapsed(&mut self, path: &Path, collapsed: bool) {
+    pub(crate) fn set_collapsed_in_memory(&mut self, path: &Path, collapsed: bool) -> bool {
         let norm = normalize_dir_path(path);
         if let Some(entry) = self.workspaces.iter_mut().find(|w| w.path == norm) {
+            if entry.collapsed == collapsed {
+                return false;
+            }
             entry.collapsed = collapsed;
+            return true;
+        }
+        false
+    }
+
+    #[allow(dead_code)]
+    pub fn set_collapsed(&mut self, path: &Path, collapsed: bool) {
+        if self.set_collapsed_in_memory(path, collapsed) {
             self.save_logged("set_collapsed");
         }
     }
@@ -194,20 +223,34 @@ impl WorkspaceStore {
         self.hidden_sessions.iter().any(|id| id == session_id)
     }
 
+    pub(crate) fn hide_session_in_memory(&mut self, session_id: &str) -> bool {
+        if self.is_session_hidden(session_id) {
+            return false;
+        }
+        self.hidden_sessions.push(session_id.to_string());
+        if self.hidden_sessions.len() > 256 {
+            let overflow = self.hidden_sessions.len() - 256;
+            self.hidden_sessions.drain(0..overflow);
+        }
+        true
+    }
+
+    #[allow(dead_code)]
     pub fn hide_session(&mut self, session_id: &str) {
-        if !self.is_session_hidden(session_id) {
-            self.hidden_sessions.push(session_id.to_string());
-            if self.hidden_sessions.len() > 256 {
-                let overflow = self.hidden_sessions.len() - 256;
-                self.hidden_sessions.drain(0..overflow);
-            }
+        if self.hide_session_in_memory(session_id) {
             self.save_logged("hide_session");
         }
     }
 
-    pub fn clear_hidden_sessions(&mut self) -> usize {
+    pub(crate) fn clear_hidden_sessions_in_memory(&mut self) -> usize {
         let count = self.hidden_sessions.len();
         self.hidden_sessions.clear();
+        count
+    }
+
+    #[allow(dead_code)]
+    pub fn clear_hidden_sessions(&mut self) -> usize {
+        let count = self.clear_hidden_sessions_in_memory();
         self.save_logged("clear_hidden_sessions");
         count
     }
@@ -216,14 +259,19 @@ impl WorkspaceStore {
         self.pinned_sessions.iter().any(|id| id == session_id)
     }
 
-    pub fn toggle_pin_session(&mut self, session_id: &str) -> bool {
-        let pinned = if let Some(pos) = self.pinned_sessions.iter().position(|id| id == session_id) {
+    pub(crate) fn toggle_pin_session_in_memory(&mut self, session_id: &str) -> bool {
+        if let Some(pos) = self.pinned_sessions.iter().position(|id| id == session_id) {
             self.pinned_sessions.remove(pos);
             false
         } else {
             self.pinned_sessions.push(session_id.to_string());
             true
-        };
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn toggle_pin_session(&mut self, session_id: &str) -> bool {
+        let pinned = self.toggle_pin_session_in_memory(session_id);
         self.save_logged("toggle_pin_session");
         pinned
     }
@@ -232,7 +280,7 @@ impl WorkspaceStore {
         self.custom_titles.get(session_id).map(String::as_str)
     }
 
-    pub fn set_custom_title(&mut self, session_id: &str, title: String) {
+    pub(crate) fn set_custom_title_in_memory(&mut self, session_id: &str, title: String) {
         let trimmed = title.trim();
         if trimmed.is_empty() {
             self.custom_titles.remove(session_id);
@@ -240,6 +288,11 @@ impl WorkspaceStore {
             self.custom_titles
                 .insert(session_id.to_string(), trimmed.to_string());
         }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_custom_title(&mut self, session_id: &str, title: String) {
+        self.set_custom_title_in_memory(session_id, title);
         self.save_logged("set_custom_title");
     }
 }

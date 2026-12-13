@@ -1,6 +1,7 @@
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use agy_acp::{
@@ -10,7 +11,7 @@ use agy_acp::{
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-use super::agent_client::{connect_agent, run_prompt_turn};
+use super::agent_client::{LoadTracker, connect_agent, run_prompt_turn};
 use super::git::{
     apply_git_hunk_async, checkout_git_branch_async, commit_git_async, create_git_branch_async,
     create_git_worktree_async, create_pull_request_async, git_stash_async, git_sync_async,
@@ -19,25 +20,80 @@ use super::git::{
 };
 use super::shell::run_local_shell_async;
 use super::workspace_fs::scan_workspace_files_async;
-use super::{BackendCommand, BackendEvent};
+use super::{BackendCommand, BackendEvent, PersistCoordinator};
+
+#[derive(Default)]
+struct CwdCoalesceState {
+    in_flight: HashSet<PathBuf>,
+    dirty: HashSet<PathBuf>,
+}
+
+/// Ensures at most one background task per `cwd` is in-flight at a time for passive
+/// refreshes (`DetectGitInfo`, `ScanWorkspaceFiles`), coalescing concurrent bursts into
+/// at most one trailing rerun.
+#[derive(Clone, Default)]
+struct CwdTaskCoalescer {
+    state: Arc<StdMutex<CwdCoalesceState>>,
+}
+
+impl CwdTaskCoalescer {
+    fn try_acquire(&self, cwd: &Path) -> bool {
+        let Ok(mut st) = self.state.lock() else {
+            return true;
+        };
+        if st.in_flight.contains(cwd) {
+            st.dirty.insert(cwd.to_path_buf());
+            return false;
+        }
+        st.dirty.remove(cwd);
+        st.in_flight.insert(cwd.to_path_buf());
+        true
+    }
+
+    fn finish_and_check_dirty(&self, cwd: &Path) -> bool {
+        let Ok(mut st) = self.state.lock() else {
+            return false;
+        };
+        if st.dirty.remove(cwd) {
+            // Keep `in_flight` held for the trailing rerun.
+            return true;
+        }
+        st.in_flight.remove(cwd);
+        false
+    }
+}
 
 pub(super) async fn backend_loop(
     mut cmd_rx: mpsc::UnboundedReceiver<BackendCommand>,
     event_tx: async_channel::Sender<BackendEvent>,
+    persist: PersistCoordinator,
 ) {
     let mut active_client: Option<AcpClient> = None;
     let active_gen = Arc::new(AtomicU64::new(0));
+    let load_tracker = LoadTracker::default();
+    let git_coalescer = CwdTaskCoalescer::default();
+    let files_coalescer = CwdTaskCoalescer::default();
+    let persist_shutdown = Arc::new(AtomicU64::new(0));
+    let persist_worker = tokio::spawn(persist.clone().run_worker(Arc::clone(&persist_shutdown)));
 
     while let Some(cmd) = cmd_rx.recv().await {
         match cmd {
             BackendCommand::Connect(cfg) => {
                 let next_gen = active_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                load_tracker.cancel_all();
                 if let Some(old) = active_client.take() {
                     let _ = old.shutdown().await;
                 }
                 let _ = event_tx.send(BackendEvent::Connecting).await;
 
-                match connect_agent(&cfg, event_tx.clone(), next_gen, Arc::clone(&active_gen)).await
+                match connect_agent(
+                    &cfg,
+                    event_tx.clone(),
+                    next_gen,
+                    Arc::clone(&active_gen),
+                    load_tracker.clone(),
+                )
+                .await
                 {
                     Ok((client, init_ev)) => {
                         active_client = Some(client);
@@ -49,11 +105,24 @@ pub(super) async fn backend_loop(
                 }
             }
             BackendCommand::DetectGitInfo { cwd } => {
-                let tx = event_tx.clone();
-                tokio::spawn(async move {
-                    let info = resolve_git_info(&cwd).await;
-                    let _ = tx.send(BackendEvent::GitInfoDetected { cwd, info }).await;
-                });
+                if git_coalescer.try_acquire(&cwd) {
+                    let tx = event_tx.clone();
+                    let coalescer = git_coalescer.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            let info = resolve_git_info(&cwd).await;
+                            let _ = tx
+                                .send(BackendEvent::GitInfoDetected {
+                                    cwd: cwd.clone(),
+                                    info,
+                                })
+                                .await;
+                            if !coalescer.finish_and_check_dirty(&cwd) {
+                                break;
+                            }
+                        }
+                    });
+                }
             }
             BackendCommand::CheckoutGitBranch { cwd, branch } => {
                 let tx = event_tx.clone();
@@ -463,13 +532,24 @@ pub(super) async fn backend_loop(
                 });
             }
             BackendCommand::ScanWorkspaceFiles { cwd } => {
-                let tx = event_tx.clone();
-                tokio::spawn(async move {
-                    let files = scan_workspace_files_async(&cwd).await;
-                    let _ = tx
-                        .send(BackendEvent::WorkspaceFilesScanned { cwd, files })
-                        .await;
-                });
+                if files_coalescer.try_acquire(&cwd) {
+                    let tx = event_tx.clone();
+                    let coalescer = files_coalescer.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            let files = scan_workspace_files_async(&cwd).await;
+                            let _ = tx
+                                .send(BackendEvent::WorkspaceFilesScanned {
+                                    cwd: cwd.clone(),
+                                    files,
+                                })
+                                .await;
+                            if !coalescer.finish_and_check_dirty(&cwd) {
+                                break;
+                            }
+                        }
+                    });
+                }
             }
             BackendCommand::DiscoverCustomizations { cwd, generation } => {
                 let tx = event_tx.clone();
@@ -531,6 +611,8 @@ pub(super) async fn backend_loop(
                         .await;
                     continue;
                 };
+                let conn_gen = active_gen.load(Ordering::Acquire);
+                let active_gen_ref = Arc::clone(&active_gen);
                 let tx = event_tx.clone();
                 tokio::spawn(async move {
                     let params = SessionForkParams {
@@ -538,7 +620,11 @@ pub(super) async fn backend_loop(
                         cwd: cwd.to_string_lossy().into_owned(),
                         mcp_servers: Vec::new(),
                     };
-                    match client.session_fork(params).await {
+                    let res = client.session_fork(params).await;
+                    if active_gen_ref.load(Ordering::Acquire) != conn_gen {
+                        return;
+                    }
+                    match res {
                         Ok(res) => {
                             let account_hint = res
                                 .meta
@@ -575,11 +661,17 @@ pub(super) async fn backend_loop(
                 let Some(client) = active_client.clone() else {
                     continue;
                 };
+                let conn_gen = active_gen.load(Ordering::Acquire);
+                let active_gen_ref = Arc::clone(&active_gen);
                 let tx = event_tx.clone();
                 tokio::spawn(async move {
                     let params = SessionNewParams::new(cwd.to_string_lossy());
                     match client.session_new(params).await {
                         Ok(mut res) => {
+                            if active_gen_ref.load(Ordering::Acquire) != conn_gen {
+                                let _ = client.session_close(&res.session_id).await;
+                                return;
+                            }
                             let session_id = res.session_id.clone();
                             for (cfg_id, val) in pending_config {
                                 if let Ok(updated) = client
@@ -595,6 +687,10 @@ pub(super) async fn backend_loop(
                                 && let Some(m) = res.modes.as_mut()
                             {
                                 m.current_mode_id = mode_id;
+                            }
+                            if active_gen_ref.load(Ordering::Acquire) != conn_gen {
+                                let _ = client.session_close(&session_id).await;
+                                return;
                             }
                             let account_hint = res
                                 .meta
@@ -653,11 +749,17 @@ pub(super) async fn backend_loop(
                         .await;
                     continue;
                 };
+                let conn_gen = active_gen.load(Ordering::Acquire);
+                let active_gen_ref = Arc::clone(&active_gen);
                 let tx = event_tx.clone();
                 tokio::spawn(async move {
                     let params = SessionNewParams::new(cwd.to_string_lossy());
                     match client.session_new(params).await {
                         Ok(mut res) => {
+                            if active_gen_ref.load(Ordering::Acquire) != conn_gen {
+                                let _ = client.session_close(&res.session_id).await;
+                                return;
+                            }
                             let session_id = res.session_id.clone();
 
                             // Apply any model/thinking/mode overrides the user selected before sending
@@ -675,6 +777,11 @@ pub(super) async fn backend_loop(
                                 && let Some(m) = res.modes.as_mut()
                             {
                                 m.current_mode_id = mode_id;
+                            }
+
+                            if active_gen_ref.load(Ordering::Acquire) != conn_gen {
+                                let _ = client.session_close(&session_id).await;
+                                return;
                             }
 
                             let account_hint = res
@@ -697,16 +804,26 @@ pub(super) async fn backend_loop(
 
                             if initial_prompt.is_some() || !initial_attachments.is_empty() {
                                 let text = initial_prompt.unwrap_or_default();
-                                run_prompt_turn(client, session_id, text, initial_attachments, tx)
-                                    .await;
+                                run_prompt_turn(
+                                    client,
+                                    session_id,
+                                    text,
+                                    initial_attachments,
+                                    tx,
+                                    conn_gen,
+                                    active_gen_ref,
+                                )
+                                .await;
                             }
                         }
                         Err(err) => {
-                            let _ = tx
-                                .send(BackendEvent::SessionError(format!(
-                                    "Не удалось создать сессию: {err}"
-                                )))
-                                .await;
+                            if active_gen_ref.load(Ordering::Acquire) == conn_gen {
+                                let _ = tx
+                                    .send(BackendEvent::SessionError(format!(
+                                        "Не удалось создать сессию: {err}"
+                                    )))
+                                    .await;
+                            }
                         }
                     }
                 });
@@ -715,12 +832,17 @@ pub(super) async fn backend_loop(
                 let Some(client) = active_client.clone() else {
                     continue;
                 };
+                let conn_gen = active_gen.load(Ordering::Acquire);
+                let active_gen_ref = Arc::clone(&active_gen);
                 let tx = event_tx.clone();
                 tokio::spawn(async move {
                     let cwd_str = cwd.map(|p| p.to_string_lossy().into_owned());
                     let mut all = Vec::new();
                     let mut cursor: Option<String> = None;
                     for _page in 0..5 {
+                        if active_gen_ref.load(Ordering::Acquire) != conn_gen {
+                            return;
+                        }
                         match client
                             .session_list(SessionListParams {
                                 cwd: cwd_str.clone(),
@@ -741,21 +863,50 @@ pub(super) async fn backend_loop(
                             }
                         }
                     }
-                    let _ = tx.send(BackendEvent::SessionsListed { sessions: all }).await;
+                    if active_gen_ref.load(Ordering::Acquire) == conn_gen {
+                        let _ = tx.send(BackendEvent::SessionsListed { sessions: all }).await;
+                    }
                 });
             }
-            BackendCommand::LoadSession { session_id, cwd } => {
+            BackendCommand::CancelSessionLoad {
+                session_id,
+                load_gen,
+            } => {
+                load_tracker.cancel_load(&session_id, load_gen);
+            }
+            BackendCommand::LoadSession {
+                session_id,
+                cwd,
+                load_gen,
+            } => {
                 let Some(client) = active_client.clone() else {
                     let _ = event_tx
                         .send(BackendEvent::SessionLoadError {
                             session_id,
+                            load_gen,
                             message: "ACP-агент не подключён".into(),
                         })
                         .await;
                     continue;
                 };
+                let conn_gen = active_gen.load(Ordering::Acquire);
+                let active_gen_ref = Arc::clone(&active_gen);
+                load_tracker.register_load(&session_id, load_gen);
+                let tracker = load_tracker.clone();
                 let tx = event_tx.clone();
                 tokio::spawn(async move {
+                    let lock = tracker.session_lock(&session_id);
+                    let _session_guard = lock.lock().await;
+
+                    if active_gen_ref.load(Ordering::Acquire) != conn_gen
+                        || !tracker.is_current(&session_id, load_gen)
+                    {
+                        let _ = tracker.finish_load(&session_id, load_gen);
+                        drop(_session_guard);
+                        tracker.prune_idle_lock(&session_id, &lock);
+                        return;
+                    }
+
                     let cwd_str = cwd.to_string_lossy().into_owned();
                     let caps = client.capabilities().unwrap_or_default();
 
@@ -794,8 +945,21 @@ pub(super) async fn backend_loop(
                     };
 
                     // Deterministically drain all replayed `session/update` notifications through
-                    // the ACP event router and forwarder before emitting `SessionLoaded`.
+                    // the ACP event router and forwarder before releasing suppression or emitting `SessionLoaded`.
                     client.flush_events().await;
+
+                    let still_current = tracker.finish_load(&session_id, load_gen);
+                    if !still_current || active_gen_ref.load(Ordering::Acquire) != conn_gen {
+                        if res.is_ok()
+                            && active_gen_ref.load(Ordering::Acquire) == conn_gen
+                            && !tracker.is_current(&session_id, load_gen)
+                        {
+                            let _ = client.session_close(&session_id).await;
+                        }
+                        drop(_session_guard);
+                        tracker.prune_idle_lock(&session_id, &lock);
+                        return;
+                    }
 
                     match res {
                         Ok(loaded) => {
@@ -806,7 +970,8 @@ pub(super) async fn backend_loop(
                                 .unwrap_or_default();
                             let _ = tx
                                 .send(BackendEvent::SessionLoaded {
-                                    session_id,
+                                    session_id: session_id.clone(),
+                                    load_gen,
                                     modes: loaded.modes,
                                     config_options: loaded.config_options,
                                     account_hint,
@@ -816,12 +981,16 @@ pub(super) async fn backend_loop(
                         Err(err) => {
                             let _ = tx
                                 .send(BackendEvent::SessionLoadError {
-                                    session_id,
+                                    session_id: session_id.clone(),
+                                    load_gen,
                                     message: format!("Не удалось загрузить чат: {err}"),
                                 })
                                 .await;
                         }
                     }
+
+                    drop(_session_guard);
+                    tracker.prune_idle_lock(&session_id, &lock);
                 });
             }
             BackendCommand::SendPrompt {
@@ -839,9 +1008,20 @@ pub(super) async fn backend_loop(
                         .await;
                     continue;
                 };
+                let conn_gen = active_gen.load(Ordering::Acquire);
+                let active_gen_ref = Arc::clone(&active_gen);
                 let tx = event_tx.clone();
                 tokio::spawn(async move {
-                    run_prompt_turn(client, session_id, text, attachments, tx).await;
+                    run_prompt_turn(
+                        client,
+                        session_id,
+                        text,
+                        attachments,
+                        tx,
+                        conn_gen,
+                        active_gen_ref,
+                    )
+                    .await;
                 });
             }
             BackendCommand::SetConfigOption {
@@ -850,6 +1030,8 @@ pub(super) async fn backend_loop(
                 value,
             } => {
                 if let Some(client) = active_client.clone() {
+                    let conn_gen = active_gen.load(Ordering::Acquire);
+                    let active_gen_ref = Arc::clone(&active_gen);
                     let tx = event_tx.clone();
                     tokio::spawn(async move {
                         match client
@@ -857,12 +1039,14 @@ pub(super) async fn backend_loop(
                             .await
                         {
                             Ok(res) if !res.config_options.is_empty() => {
-                                let _ = tx
-                                    .send(BackendEvent::ConfigOptionsUpdated {
-                                        session_id,
-                                        config_options: res.config_options,
-                                    })
-                                    .await;
+                                if active_gen_ref.load(Ordering::Acquire) == conn_gen {
+                                    let _ = tx
+                                        .send(BackendEvent::ConfigOptionsUpdated {
+                                            session_id,
+                                            config_options: res.config_options,
+                                        })
+                                        .await;
+                                }
                             }
                             Ok(_) => {}
                             Err(err) => {
@@ -910,6 +1094,8 @@ pub(super) async fn backend_loop(
                         .await;
                     continue;
                 };
+                let conn_gen = active_gen.load(Ordering::Acquire);
+                let active_gen_ref = Arc::clone(&active_gen);
                 let tx = event_tx.clone();
                 tokio::spawn(async move {
                     let err = client
@@ -917,12 +1103,14 @@ pub(super) async fn backend_loop(
                         .await
                         .err()
                         .map(|e| e.to_string());
-                    let _ = tx
-                        .send(BackendEvent::Authenticated {
-                            method_id,
-                            error: err,
-                        })
-                        .await;
+                    if active_gen_ref.load(Ordering::Acquire) == conn_gen {
+                        let _ = tx
+                            .send(BackendEvent::Authenticated {
+                                method_id,
+                                error: err,
+                            })
+                            .await;
+                    }
                 });
             }
             BackendCommand::TogglePluginCli { name, enabled } => {
@@ -949,9 +1137,13 @@ pub(super) async fn backend_loop(
             }
             BackendCommand::Shutdown => {
                 active_gen.fetch_add(1, Ordering::AcqRel);
+                load_tracker.cancel_all();
+                persist_shutdown.store(1, Ordering::Release);
+                persist.signal_shutdown();
                 if let Some(client) = active_client.take() {
                     let _ = client.shutdown().await;
                 }
+                let _ = persist_worker.await;
                 break;
             }
         }

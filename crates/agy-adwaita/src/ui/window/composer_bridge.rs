@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use agy_acp::AvailableCommand;
 use gtk4 as gtk;
@@ -16,9 +17,13 @@ use crate::ui::preferences::PreferencesPageTarget;
 
 use super::MainWindow;
 
+const CUSTOMIZATION_RESCAN_COOLDOWN: Duration = Duration::from_secs(2);
+
 thread_local! {
     static COMPOSER_CTX_GEN: RefCell<HashMap<PathBuf, u64>> = RefCell::new(HashMap::new());
     static CUSTOMIZATIONS_CACHE: RefCell<HashMap<PathBuf, (CustomizationsInventory, Vec<String>)>> =
+        RefCell::new(HashMap::new());
+    static LAST_CUSTOMIZATION_SCAN: RefCell<HashMap<PathBuf, Instant>> =
         RefCell::new(HashMap::new());
 }
 
@@ -284,6 +289,14 @@ impl MainWindow {
     }
 
     pub(super) fn sync_composer_context_lists(&self) {
+        self.sync_composer_context_lists_inner(false);
+    }
+
+    pub(super) fn refresh_composer_context_lists(&self) {
+        self.sync_composer_context_lists_inner(true);
+    }
+
+    fn sync_composer_context_lists_inner(&self, force_rescan: bool) {
         let (cwd, has_git, files, acp_commands) = {
             let st = self.state.borrow();
             (
@@ -295,13 +308,9 @@ impl MainWindow {
         };
         let norm_cwd = normalize_dir_path(&cwd);
 
-        let (cached_inv, cached_rules) = CUSTOMIZATIONS_CACHE.with(|cache| {
-            cache
-                .borrow()
-                .get(&norm_cwd)
-                .cloned()
-                .unwrap_or_default()
-        });
+        let cached = CUSTOMIZATIONS_CACHE.with(|cache| cache.borrow().get(&norm_cwd).cloned());
+        let has_cache = cached.is_some();
+        let (cached_inv, cached_rules) = cached.unwrap_or_default();
         self.apply_composer_context_lists(
             &norm_cwd,
             has_git,
@@ -310,6 +319,23 @@ impl MainWindow {
             &cached_inv,
             &cached_rules,
         );
+
+        let recently_scanned = LAST_CUSTOMIZATION_SCAN.with(|scans| {
+            scans
+                .borrow()
+                .get(&norm_cwd)
+                .is_some_and(|ts| ts.elapsed() < CUSTOMIZATION_RESCAN_COOLDOWN)
+        });
+        if !force_rescan && has_cache && recently_scanned {
+            return;
+        }
+        LAST_CUSTOMIZATION_SCAN.with(|scans| {
+            let mut map = scans.borrow_mut();
+            if map.len() >= 32 && !map.contains_key(&norm_cwd) {
+                map.clear();
+            }
+            map.insert(norm_cwd.clone(), Instant::now());
+        });
 
         let generation = COMPOSER_CTX_GEN.with(|gens| {
             let mut map = gens.borrow_mut();

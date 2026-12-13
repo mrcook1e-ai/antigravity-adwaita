@@ -9,7 +9,7 @@ use libadwaita::prelude::*;
 
 use crate::state::{
     AcpProfileKind, ComposerDraft, LifetimeStats, SessionStatus, SessionSummaryItem, compact_path,
-    build_inbox_entries, composer_draft_key, folder_display_name, format_tokens,
+    build_inbox_entries, composer_draft_key, folder_display_name, format_tokens, inbox_kind_for,
     normalize_dir_path,
 };
 use crate::ui::sidebar::SidebarAccountData;
@@ -20,18 +20,21 @@ use super::MainWindow;
 /// Maximum number of inactive, idle `ChatView` widget trees retained in RAM simultaneously.
 /// Older idle sessions are evicted from the `gtk::Stack` (freeing SourceViews, textures, and
 /// buffers) and transparently reloaded via `session/load` if revisited.
-const MAX_IDLE_CHAT_VIEWS: usize = 6;
+const MAX_IDLE_CHAT_VIEWS: usize = 4;
 
 impl MainWindow {
     pub(super) fn toggle_pin_session(&self, sid: &str) {
-        let pinned = {
+        let (pinned, ws_snap) = {
             let mut st = self.state.borrow_mut();
-            let pinned = st.workspaces.toggle_pin_session(sid);
+            let pinned = st.workspaces.toggle_pin_session_in_memory(sid);
             if let Some(item) = st.sessions.get_mut(sid) {
                 item.pinned = pinned;
             }
-            pinned
+            (pinned, st.workspaces.snapshot_for_persist())
         };
+        if let Some((path, bytes)) = ws_snap {
+            self.backend.persist_file(path, bytes);
+        }
         self.rebucket_sidebar_sessions();
         self.show_toast(if pinned {
             "Чат закреплён"
@@ -66,16 +69,19 @@ impl MainWindow {
             .build();
         dialog.set_extra_child(Some(&entry));
 
-        let w = self.clone();
+        let w = self.downgrade();
         let sid_owned = sid.to_string();
         dialog.connect_response(None, move |_, resp| {
+            let Some(w) = w.upgrade() else {
+                return;
+            };
             if resp == "save" {
                 let new_title = entry.text().trim().to_string();
                 if !new_title.is_empty() {
-                    let (updated, is_active) = {
+                    let (updated, is_active, ws_snap) = {
                         let mut st = w.state.borrow_mut();
                         st.workspaces
-                            .set_custom_title(&sid_owned, new_title.clone());
+                            .set_custom_title_in_memory(&sid_owned, new_title.clone());
                         let is_active =
                             st.active_session_id.as_deref() == Some(sid_owned.as_str());
                         let updated = st.sessions.get_mut(&sid_owned).map(|it| {
@@ -83,8 +89,11 @@ impl MainWindow {
                             it.has_custom_title = true;
                             it.clone()
                         });
-                        (updated, is_active)
+                        (updated, is_active, st.workspaces.snapshot_for_persist())
                     };
+                    if let Some((path, bytes)) = ws_snap {
+                        w.backend.persist_file(path, bytes);
+                    }
                     if let Some(item) = updated {
                         w.sidebar.update_session(&item);
                         if is_active {
@@ -137,15 +146,20 @@ impl MainWindow {
     }
 
     pub(super) fn close_session_by_id(&self, sid: &str) {
-        let (was_busy, was_active, was_loaded, view) = {
+        let (was_busy, was_active, was_loaded, cancelled_load_gen, view, ws_snap) = {
             let mut st = self.state.borrow_mut();
             st.session_order.retain(|id| id != sid);
             let removed = st.sessions.remove(sid);
-            st.workspaces.hide_session(sid);
+            let ws_snap = if st.workspaces.hide_session_in_memory(sid) {
+                st.workspaces.snapshot_for_persist()
+            } else {
+                None
+            };
             st.composer_drafts
                 .remove(&composer_draft_key(Some(sid), Path::new("")));
             let was_busy = removed.as_ref().is_some_and(|item| item.status.is_busy());
             let was_loaded = removed.as_ref().is_some_and(|item| item.is_loaded);
+            let cancelled_load_gen = st.session_load_gens.remove(sid);
             let view = st.chat_views.remove(sid);
             st.chat_view_lru.retain(|id| id != sid);
             let was_active = st.active_session_id.as_deref() == Some(sid);
@@ -153,9 +167,22 @@ impl MainWindow {
                 st.active_session_id = None;
                 st.active_draft_key.clear();
             }
-            (was_busy, was_active, was_loaded, view)
+            (
+                was_busy,
+                was_active,
+                was_loaded,
+                cancelled_load_gen,
+                view,
+                ws_snap,
+            )
         };
 
+        if let Some((path, bytes)) = ws_snap {
+            self.backend.persist_file(path, bytes);
+        }
+        if let Some(load_gen) = cancelled_load_gen {
+            self.backend.cancel_session_load(sid.to_string(), load_gen);
+        }
         if was_busy {
             self.backend.cancel_session(sid.to_string());
         }
@@ -164,33 +191,36 @@ impl MainWindow {
         }
         self.sidebar.remove_session(sid);
         if let Some(chat_view) = view {
+            if cancelled_load_gen.is_some() {
+                chat_view.abort_replay();
+            }
             self.stack.remove(chat_view.widget());
         }
         if was_active {
             self.composer.restore_draft(ComposerDraft::default());
             self.show_new_chat_screen();
         }
-        self.sync_stats_and_tray();
+        self.schedule_stats_and_tray_sync();
         self.sync_inbox();
     }
 
     pub(super) fn show_new_chat_screen(&self) {
-        let (cwd, git_info) = {
+        let (cwd, git_info, settings_snap) = {
             let mut st = self.state.borrow_mut();
             st.active_session_id = None;
             st.pending_restore_session_id = None;
-            if st.config.settings.last_active_session_id.take().is_some()
-                && let Err(err) = st.config.settings.save()
-            {
-                tracing::warn!(
-                    error = %err,
-                    "Failed to save settings.json after clearing last_active_session_id"
-                );
-            }
+            let settings_snap = if st.config.settings.last_active_session_id.take().is_some() {
+                st.config.settings.snapshot_for_persist()
+            } else {
+                None
+            };
             let cwd = st.cwd.clone();
             let git = st.git_info_by_cwd.get(&cwd).cloned();
-            (cwd, git)
+            (cwd, git, settings_snap)
         };
+        if let Some((path, bytes)) = settings_snap {
+            self.backend.persist_file(path, bytes);
+        }
         self.switch_composer_draft(composer_draft_key(None, &cwd));
         self.sidebar.select_session(None);
         self.set_start_layout(true);
@@ -216,22 +246,58 @@ impl MainWindow {
         }
         self.switch_composer_draft(composer_draft_key(Some(session_id), Path::new("")));
 
-        let (item_opt, need_load, stale_view_to_remove, needs_view) = {
+        let (
+            item_opt,
+            load_gen_to_start,
+            aborted_loads,
+            stale_view_to_remove,
+            needs_view,
+            settings_snap,
+            inbox_changed,
+        ) = {
             let mut st = self.state.borrow_mut();
+            let prev_active_sid = st.active_session_id.clone();
+            let prev_active_in_inbox = prev_active_sid
+                .as_deref()
+                .and_then(|pid| st.sessions.get(pid))
+                .is_some_and(|p| matches!(p.status, SessionStatus::AwaitingPermission));
+
             st.active_session_id = Some(session_id.to_string());
             st.pending_restore_session_id = None;
-            if st.config.settings.last_active_session_id.as_deref() != Some(session_id) {
-                st.config.settings.last_active_session_id = Some(session_id.to_string());
-                if let Err(err) = st.config.settings.save() {
-                    tracing::warn!(
-                        error = %err,
-                        session_id,
-                        "Failed to save settings.json after updating last_active_session_id"
-                    );
-                }
+            let settings_snap =
+                if st.config.settings.last_active_session_id.as_deref() != Some(session_id) {
+                    st.config.settings.last_active_session_id = Some(session_id.to_string());
+                    st.config.settings.snapshot_for_persist()
+                } else {
+                    None
+                };
+
+            // Cancel any *other* session still mid-load so rapid clicks don't stack stale replays.
+            let stale_loading_ids: Vec<(String, u64)> = st
+                .session_load_gens
+                .iter()
+                .filter(|(id, _)| id.as_str() != session_id)
+                .map(|(id, &g)| (id.clone(), g))
+                .collect();
+            let mut aborted_loads = Vec::with_capacity(stale_loading_ids.len());
+            for (other_sid, old_gen) in stale_loading_ids {
+                st.session_load_gens.remove(&other_sid);
+                let updated_other = st.sessions.get_mut(&other_sid).map(|it| {
+                    it.is_loading = false;
+                    it.is_loaded = false;
+                    it.clone()
+                });
+                let partial_view = st.chat_views.remove(&other_sid);
+                st.chat_view_lru.retain(|id| id != &other_sid);
+                aborted_loads.push((other_sid, old_gen, partial_view, updated_other));
             }
+
             let mut need_load = false;
+            let mut target_had_attention = false;
             let item = if let Some(item) = st.sessions.get_mut(session_id) {
+                target_had_attention = item.unread_done
+                    || item.unread_error
+                    || matches!(item.status, SessionStatus::AwaitingPermission);
                 item.unread_done = false;
                 item.unread_error = false;
                 if !item.is_loaded && !item.is_loading {
@@ -242,6 +308,16 @@ impl MainWindow {
             } else {
                 None
             };
+
+            let load_gen_to_start = if need_load {
+                let g = st.next_load_gen;
+                st.next_load_gen = st.next_load_gen.wrapping_add(1).max(1);
+                st.session_load_gens.insert(session_id.to_string(), g);
+                Some(g)
+            } else {
+                None
+            };
+
             // If a previous load failed (stale ChatView exists while `need_load` is true),
             // discard the stale view so retrying starts clean instead of duplicating messages.
             let stale_view = if need_load {
@@ -252,10 +328,35 @@ impl MainWindow {
             let needs_view = !st.chat_views.contains_key(session_id);
             st.chat_view_lru.retain(|id| id != session_id);
             st.chat_view_lru.push_back(session_id.to_string());
-            (item, need_load, stale_view, needs_view)
+            let inbox_changed =
+                prev_active_sid.as_deref() != Some(session_id) && (prev_active_in_inbox || target_had_attention);
+
+            (
+                item,
+                load_gen_to_start,
+                aborted_loads,
+                stale_view,
+                needs_view,
+                settings_snap,
+                inbox_changed,
+            )
         };
 
+        if let Some((path, bytes)) = settings_snap {
+            self.backend.persist_file(path, bytes);
+        }
+        for (other_sid, old_gen, partial_view, updated_other) in aborted_loads {
+            self.backend.cancel_session_load(other_sid, old_gen);
+            if let Some(view) = partial_view {
+                view.abort_replay();
+                self.stack.remove(view.widget());
+            }
+            if let Some(item) = updated_other {
+                self.sidebar.update_session(&item);
+            }
+        }
         if let Some(stale) = stale_view_to_remove {
+            stale.abort_replay();
             self.stack.remove(stale.widget());
         }
 
@@ -265,7 +366,7 @@ impl MainWindow {
 
         if needs_view {
             let chat_view = self.create_chat_view(item.session_id.clone(), item.cwd.clone());
-            if need_load {
+            if load_gen_to_start.is_some() {
                 chat_view.set_replaying(true);
             }
             self.stack
@@ -277,53 +378,55 @@ impl MainWindow {
             self.evict_excess_idle_chat_views();
         }
 
-        if need_load {
+        if let Some(load_gen) = load_gen_to_start {
             self.backend
-                .load_session(item.session_id.clone(), item.cwd.clone());
+                .load_session(item.session_id.clone(), item.cwd.clone(), load_gen);
         }
 
         // Sync active workspace indicator if this session belongs to a saved project
-        let (git_info, workspace_changed, workspace_save_err) = {
+        // (release `state` borrow BEFORE calling GTK widget updates or backend I/O!)
+        let (git_info, workspace_changed, additional_dirs, cached_files, ws_snap) = {
             let mut st = self.state.borrow_mut();
             let mut workspace_changed = false;
-            let mut workspace_save_err = None;
+            let mut additional_dirs = Vec::new();
+            let mut cached_files = Vec::new();
+            let mut ws_snap = None;
             if st.workspaces.contains(&item.cwd) && st.cwd != item.cwd {
                 workspace_changed = true;
                 st.cwd = item.cwd.clone();
                 st.workspaces.active_workspace = Some(item.cwd.clone());
-                if let Err(err) = st.workspaces.save() {
-                    tracing::warn!(
-                        error = %err,
-                        cwd = %item.cwd.display(),
-                        "Failed to save workspaces.json after switching active workspace"
-                    );
-                    workspace_save_err = Some(err.to_string());
-                }
-                let additional_dirs = st.config.settings.additional_dirs.clone();
-                let cached_files = st
+                ws_snap = st.workspaces.snapshot_for_persist();
+                additional_dirs = st.config.settings.additional_dirs.clone();
+                cached_files = st
                     .workspace_files
                     .get(&item.cwd)
                     .cloned()
                     .unwrap_or_default();
-                self.backend.detect_git_info(item.cwd.clone());
-                self.backend.scan_workspace_files(item.cwd.clone());
-                self.composer.set_cwd(item.cwd.clone());
-                self.preview_pane.set_workspace(&item.cwd, &additional_dirs);
-                self.preview_pane.set_workspace_files(&cached_files);
             }
             (
                 st.git_info_by_cwd.get(&st.cwd).cloned(),
                 workspace_changed,
-                workspace_save_err,
+                additional_dirs,
+                cached_files,
+                ws_snap,
             )
         };
-        if let Some(err) = workspace_save_err {
-            self.show_toast(&format!("Не удалось сохранить список проектов: {err}"));
+        if let Some((path, bytes)) = ws_snap {
+            self.backend.persist_file(path, bytes);
         }
         if workspace_changed {
+            self.backend.detect_git_info(item.cwd.clone());
+            self.backend.scan_workspace_files(item.cwd.clone());
+            self.composer.set_cwd(item.cwd.clone());
+            self.preview_pane.set_workspace(&item.cwd, &additional_dirs);
+            self.preview_pane.set_workspace_files(&cached_files);
             self.sync_projects_ui();
-            let w_ctx = self.clone();
-            glib::idle_add_local_once(move || w_ctx.sync_composer_context_lists());
+            let w_ctx = self.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(w) = w_ctx.upgrade() {
+                    w.sync_composer_context_lists();
+                }
+            });
         }
 
         self.sidebar.select_session(Some(&item.session_id));
@@ -332,14 +435,18 @@ impl MainWindow {
         self.stack.set_visible_child_name(&item.session_id);
         self.header_title_label.set_label(&item.title);
         self.composer.set_streaming(item.status.is_busy());
-        self.composer.set_git_info(git_info.as_ref());
-        self.preview_pane.set_git_info(git_info.as_ref());
+        if workspace_changed {
+            self.composer.set_git_info(git_info.as_ref());
+            self.preview_pane.set_git_info(git_info.as_ref());
+        }
         self.sync_active_composer_controls();
         self.sync_active_usage_pill();
         self.sync_active_preview_pane();
         self.sync_active_agent_widgets();
-        self.sync_stats_and_tray();
-        self.sync_inbox();
+        self.schedule_stats_and_tray_sync();
+        if inbox_changed {
+            self.sync_inbox();
+        }
         let composer_for_focus = self.composer.clone();
         glib::idle_add_local_once(move || composer_for_focus.focus_input());
         if self.split_view.is_collapsed() {
@@ -418,31 +525,46 @@ impl MainWindow {
         status: SessionStatus,
         mark_unread: bool,
     ) {
-        let updated = {
+        let (updated, inbox_changed) = {
             let mut st = self.state.borrow_mut();
             let is_active = st.active_session_id.as_deref() == Some(session_id);
             if let Some(item) = st.sessions.get_mut(session_id) {
-                item.status = status;
-                if mark_unread {
-                    item.unread_done = true;
-                }
-                if status.is_busy() {
-                    // A new turn supersedes any stale "failed" / "done" attention markers
-                    item.unread_error = false;
-                    item.unread_done = false;
+                let prev_inbox = inbox_kind_for(item, is_active);
+                let next_unread_done = if mark_unread {
+                    true
+                } else if status.is_busy() || (status == SessionStatus::Error && !is_active) {
+                    false
+                } else {
+                    item.unread_done
+                };
+                let next_unread_error = if status.is_busy() {
+                    false
                 } else if status == SessionStatus::Error && !is_active {
-                    item.unread_error = true;
-                    item.unread_done = false;
+                    true
+                } else {
+                    item.unread_error
+                };
+                if item.status == status
+                    && item.unread_done == next_unread_done
+                    && item.unread_error == next_unread_error
+                {
+                    return;
                 }
-                Some(item.clone())
+                item.status = status;
+                item.unread_done = next_unread_done;
+                item.unread_error = next_unread_error;
+                let next_inbox = inbox_kind_for(item, is_active);
+                (Some(item.clone()), prev_inbox != next_inbox)
             } else {
-                None
+                (None, false)
             }
         };
         if let Some(item) = updated {
             self.sidebar.update_session(&item);
         }
-        self.sync_inbox();
+        if inbox_changed {
+            self.sync_inbox();
+        }
     }
 
     /// Recomputes the sidebar "Входящие" (Inbox) attention list from current session state.
@@ -745,7 +867,7 @@ impl MainWindow {
     }
 
     pub(super) fn open_stats_window(&self) {
-        self.sync_stats_and_tray();
+        self.flush_stats_and_tray_now();
         self.stats_window.present();
         let needs_fetch = self
             .state
@@ -781,33 +903,23 @@ impl MainWindow {
     }
 
     pub(super) fn reset_lifetime_stats(&self) {
-        let save_err = {
+        let stats_snap = {
             let mut st = self.state.borrow_mut();
             st.lifetime_stats = LifetimeStats::default();
             st.run_stats = LifetimeStats::default();
-            match st.lifetime_stats.save() {
-                Ok(()) => None,
-                Err(err) => {
-                    tracing::warn!(
-                        error = %err,
-                        "Failed to save stats.json after resetting lifetime stats"
-                    );
-                    Some(err.to_string())
-                }
-            }
+            st.lifetime_stats.snapshot_for_persist()
         };
-        self.sync_stats_and_tray();
-        if let Some(err) = save_err {
-            self.show_toast(&format!("Не удалось сохранить статистику токенов: {err}"));
-        } else {
-            self.show_toast("Статистика токенов сброшена");
+        if let Some((path, bytes)) = stats_snap {
+            self.backend.persist_file(path, bytes);
         }
+        self.flush_stats_and_tray_now();
+        self.show_toast("Статистика токенов сброшена");
     }
 
     pub(super) fn add_or_select_workspace(&self, path: PathBuf, open_start_screen: bool) {
-        let (norm_cwd, was_added, cwd_changed, old_draft, supports_list, save_err) = {
+        let (norm_cwd, was_added, cwd_changed, old_draft, supports_list, ws_snap) = {
             let mut st = self.state.borrow_mut();
-            let (norm, added, save_err) = st.workspaces.add_or_select_logged(path);
+            let (norm, added) = st.workspaces.add_or_select_in_memory(path);
             let changed = st.cwd != norm;
             st.cwd = norm.clone();
             st.config.initial_cwd = norm.clone();
@@ -816,8 +928,18 @@ impl MainWindow {
             } else {
                 None
             };
-            (norm, added, changed, old_draft, st.capabilities.supports_list(), save_err)
+            (
+                norm,
+                added,
+                changed,
+                old_draft,
+                st.capabilities.supports_list(),
+                st.workspaces.snapshot_for_persist(),
+            )
         };
+        if let Some((path, bytes)) = ws_snap {
+            self.backend.persist_file(path, bytes);
+        }
 
         if let Some(stale) = old_draft {
             self.backend.close_session(stale);
@@ -860,9 +982,7 @@ impl MainWindow {
             self.prepare_draft_session_if_needed();
         }
 
-        if let Some(err) = save_err {
-            self.show_toast(&format!("Не удалось сохранить список проектов: {err}"));
-        } else if was_added {
+        if was_added {
             self.show_toast(&format!(
                 "Проект добавлен: {}",
                 folder_display_name(&norm_cwd)
@@ -872,12 +992,12 @@ impl MainWindow {
 
     pub(super) fn remove_workspace(&self, path: PathBuf) {
         let norm = normalize_dir_path(&path);
-        let (new_active, old_draft, save_err) = {
+        let (new_active, old_draft, ws_snap) = {
             let mut st = self.state.borrow_mut();
             if st.workspaces.workspaces.len() <= 1 {
                 return;
             }
-            let (next, save_err) = st.workspaces.remove_logged(&norm);
+            let next = st.workspaces.remove_in_memory(&norm);
             st.composer_drafts.remove(&composer_draft_key(None, &norm));
             let mut old_draft = None;
             if st.cwd == norm
@@ -887,8 +1007,11 @@ impl MainWindow {
                 st.config.initial_cwd = next_path.clone();
                 old_draft = st.draft_session.take().map(|d| d.session_id);
             }
-            (next, old_draft, save_err)
+            (next, old_draft, st.workspaces.snapshot_for_persist())
         };
+        if let Some((path, bytes)) = ws_snap {
+            self.backend.persist_file(path, bytes);
+        }
 
         if let Some(stale) = old_draft {
             self.backend.close_session(stale);
@@ -922,13 +1045,9 @@ impl MainWindow {
             self.sync_composer_context_lists();
             self.prepare_draft_session_if_needed();
         }
-        if let Some(err) = save_err {
-            self.show_toast(&format!("Не удалось сохранить список проектов: {err}"));
-        } else {
-            self.show_toast(&format!(
-                "Проект убран из списка: {}",
-                folder_display_name(&norm)
-            ));
-        }
+        self.show_toast(&format!(
+            "Проект убран из списка: {}",
+            folder_display_name(&norm)
+        ));
     }
 }

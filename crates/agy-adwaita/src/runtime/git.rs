@@ -105,34 +105,13 @@ pub async fn resolve_git_info(cwd: &Path) -> Option<GitRepoInfo> {
         return None;
     };
 
-    let mut branches = run_git(
+    let branches_fut = run_git(
         &repo_root,
         &["branch", "--format=%(refname:short)"],
         2,
-    )
-    .await
-    .filter(|o| o.status.success())
-    .map(|o| {
-        String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect::<Vec<_>>()
-    })
-    .unwrap_or_default();
-
-    if !current_branch.is_empty() && !branches.iter().any(|b| b == &current_branch) {
-        branches.insert(0, current_branch.clone());
-    }
-
-    let changes = run_git(&repo_root, &["status", "--porcelain=v1", "-u"], 3)
-        .await
-        .filter(|o| o.status.success())
-        .map(|o| parse_git_porcelain_status(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or_default();
-
-    let ignored_paths = run_git(
+    );
+    let changes_fut = run_git(&repo_root, &["status", "--porcelain=v1", "-u"], 3);
+    let ignored_fut = run_git(
         &repo_root,
         &[
             "ls-files",
@@ -143,25 +122,61 @@ pub async fn resolve_git_info(cwd: &Path) -> Option<GitRepoInfo> {
             "--directory",
         ],
         3,
-    )
-    .await
-    .filter(|o| o.status.success())
-    .map(|o| parse_git_nul_paths(&o.stdout))
-    .unwrap_or_default();
+    );
+    let worktrees_fut = run_git(&repo_root, &["worktree", "list", "--porcelain"], 2);
+    let ahead_behind_fut = async {
+        if !is_unborn && !is_detached {
+            run_git(
+                &repo_root,
+                &["rev-list", "--left-right", "--count", "@{u}...HEAD"],
+                2,
+            )
+            .await
+        } else {
+            None
+        }
+    };
 
-    let worktrees = run_git(&repo_root, &["worktree", "list", "--porcelain"], 2)
-        .await
+    let (branches_out, changes_out, ignored_out, worktrees_out, ahead_behind_out) = tokio::join!(
+        branches_fut,
+        changes_fut,
+        ignored_fut,
+        worktrees_fut,
+        ahead_behind_fut,
+    );
+
+    let mut branches = branches_out
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    if !current_branch.is_empty() && !branches.iter().any(|b| b == &current_branch) {
+        branches.insert(0, current_branch.clone());
+    }
+
+    let changes = changes_out
+        .filter(|o| o.status.success())
+        .map(|o| parse_git_porcelain_status(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+
+    let ignored_paths = ignored_out
+        .filter(|o| o.status.success())
+        .map(|o| parse_git_nul_paths(&o.stdout))
+        .unwrap_or_default();
+
+    let worktrees = worktrees_out
         .filter(|o| o.status.success())
         .map(|o| parse_git_worktrees(&String::from_utf8_lossy(&o.stdout), &repo_root))
         .unwrap_or_default();
 
-    let (ahead, behind) = if !is_unborn && !is_detached {
-        run_git(
-            &repo_root,
-            &["rev-list", "--left-right", "--count", "@{u}...HEAD"],
-            2,
-        )
-        .await
+    let (ahead, behind) = ahead_behind_out
         .filter(|o| o.status.success())
         .and_then(|o| {
             let txt = String::from_utf8_lossy(&o.stdout);
@@ -170,10 +185,7 @@ pub async fn resolve_git_info(cwd: &Path) -> Option<GitRepoInfo> {
             let ahead = parts.next()?.parse::<usize>().ok()?;
             Some((ahead, behind))
         })
-        .unwrap_or((0, 0))
-    } else {
-        (0, 0)
-    };
+        .unwrap_or((0, 0));
 
     Some(GitRepoInfo {
         repo_root,

@@ -729,22 +729,31 @@ impl Serialize for ContentBlock {
     }
 }
 
+fn take_json_str(map: &mut Map<String, Value>, key: &str) -> Option<String> {
+    if matches!(map.get(key), Some(Value::String(_)))
+        && let Some(Value::String(s)) = map.remove(key)
+    {
+        return Some(s);
+    }
+    None
+}
+
 impl<'de> Deserialize<'de> for ContentBlock {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        let Some(kind) = value.get("type").and_then(Value::as_str) else {
+        let mut value = Value::deserialize(deserializer)?;
+        let Some(kind_str) = value.get("type").and_then(Value::as_str) else {
             return Ok(Self::Other(value));
         };
+        let kind = kind_str.to_string();
 
-        match kind {
+        match kind.as_str() {
             "text" => {
-                let text = value
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let annotations = value.get("annotations").cloned();
-                let meta = value.get("_meta").cloned();
+                let Some(map) = value.as_object_mut() else {
+                    return Ok(Self::Other(value));
+                };
+                let text = take_json_str(map, "text").unwrap_or_default();
+                let annotations = map.remove("annotations");
+                let meta = map.remove("_meta");
                 Ok(Self::Text {
                     text,
                     annotations,
@@ -752,18 +761,14 @@ impl<'de> Deserialize<'de> for ContentBlock {
                 })
             }
             "image" => {
-                let data = value
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let mime_type = value
-                    .get("mimeType")
-                    .or_else(|| value.get("mime_type"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("application/octet-stream")
-                    .to_string();
-                let uri = value.get("uri").and_then(Value::as_str).map(str::to_string);
+                let Some(map) = value.as_object_mut() else {
+                    return Ok(Self::Other(value));
+                };
+                let data = take_json_str(map, "data").unwrap_or_default();
+                let mime_type = take_json_str(map, "mimeType")
+                    .or_else(|| take_json_str(map, "mime_type"))
+                    .unwrap_or_else(|| "application/octet-stream".to_string());
+                let uri = take_json_str(map, "uri");
                 Ok(Self::Image {
                     data,
                     mime_type,
@@ -771,44 +776,26 @@ impl<'de> Deserialize<'de> for ContentBlock {
                 })
             }
             "audio" => {
-                let data = value
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let mime_type = value
-                    .get("mimeType")
-                    .or_else(|| value.get("mime_type"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("application/octet-stream")
-                    .to_string();
+                let Some(map) = value.as_object_mut() else {
+                    return Ok(Self::Other(value));
+                };
+                let data = take_json_str(map, "data").unwrap_or_default();
+                let mime_type = take_json_str(map, "mimeType")
+                    .or_else(|| take_json_str(map, "mime_type"))
+                    .unwrap_or_else(|| "application/octet-stream".to_string());
                 Ok(Self::Audio { data, mime_type })
             }
             "resource_link" => {
-                let uri = value
-                    .get("uri")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let name = value
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let title = value
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let mime_type = value
-                    .get("mimeType")
-                    .or_else(|| value.get("mime_type"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let description = value
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let size = value.get("size").and_then(Value::as_u64);
+                let Some(map) = value.as_object_mut() else {
+                    return Ok(Self::Other(value));
+                };
+                let uri = take_json_str(map, "uri").unwrap_or_default();
+                let name = take_json_str(map, "name").unwrap_or_default();
+                let title = take_json_str(map, "title");
+                let mime_type = take_json_str(map, "mimeType")
+                    .or_else(|| take_json_str(map, "mime_type"));
+                let description = take_json_str(map, "description");
+                let size = map.get("size").and_then(Value::as_u64);
                 Ok(Self::ResourceLink {
                     uri,
                     name,
@@ -819,10 +806,14 @@ impl<'de> Deserialize<'de> for ContentBlock {
                 })
             }
             "resource" => {
-                if let Some(res) = value.get("resource") {
-                    if let Ok(resource) = serde_json::from_value::<EmbeddedResource>(res.clone()) {
+                if let Some(res) = value.get("resource")
+                    && res.is_object()
+                    && let Some(res_owned) = value.as_object_mut().and_then(|m| m.remove("resource"))
+                {
+                    if let Ok(resource) = serde_json::from_value::<EmbeddedResource>(res_owned) {
                         return Ok(Self::Resource { resource });
                     }
+                    return Ok(Self::Other(value));
                 }
                 Ok(Self::Other(value))
             }
@@ -1078,36 +1069,34 @@ impl Serialize for ToolCallContent {
 
 impl<'de> Deserialize<'de> for ToolCallContent {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        let Some(kind) = value.get("type").and_then(Value::as_str) else {
+        let mut value = Value::deserialize(deserializer)?;
+        let Some(kind_str) = value.get("type").and_then(Value::as_str) else {
             return Ok(Self::Other(value));
         };
-        match kind {
+        let kind = kind_str.to_string();
+        match kind.as_str() {
             "content" => {
-                if let Some(c) = value.get("content") {
-                    if let Ok(content) = serde_json::from_value::<ContentBlock>(c.clone()) {
+                if let Some(c) = value.get("content")
+                    && c.is_object()
+                    && let Some(c_owned) = value.as_object_mut().and_then(|m| m.remove("content"))
+                {
+                    if let Ok(content) = serde_json::from_value::<ContentBlock>(c_owned) {
                         return Ok(Self::Content { content });
                     }
+                    return Ok(Self::Other(value));
                 }
                 Ok(Self::Other(value))
             }
             "diff" => {
-                let path = value
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let old_text = value
-                    .get("oldText")
-                    .or_else(|| value.get("old_text"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let new_text = value
-                    .get("newText")
-                    .or_else(|| value.get("new_text"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
+                let Some(map) = value.as_object_mut() else {
+                    return Ok(Self::Other(value));
+                };
+                let path = take_json_str(map, "path").unwrap_or_default();
+                let old_text =
+                    take_json_str(map, "oldText").or_else(|| take_json_str(map, "old_text"));
+                let new_text = take_json_str(map, "newText")
+                    .or_else(|| take_json_str(map, "new_text"))
+                    .unwrap_or_default();
                 Ok(Self::Diff {
                     path,
                     old_text,
@@ -1115,12 +1104,12 @@ impl<'de> Deserialize<'de> for ToolCallContent {
                 })
             }
             "terminal" => {
-                let terminal_id = value
-                    .get("terminalId")
-                    .or_else(|| value.get("terminal_id"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
+                let Some(map) = value.as_object_mut() else {
+                    return Ok(Self::Other(value));
+                };
+                let terminal_id = take_json_str(map, "terminalId")
+                    .or_else(|| take_json_str(map, "terminal_id"))
+                    .unwrap_or_default();
                 Ok(Self::Terminal { terminal_id })
             }
             _ => Ok(Self::Other(value)),
@@ -1377,7 +1366,7 @@ impl Serialize for SessionUpdate {
 
 impl<'de> Deserialize<'de> for SessionUpdate {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
+        let mut value = Value::deserialize(deserializer)?;
         let kind = value
             .get("sessionUpdate")
             .or_else(|| value.get("session_update"))
@@ -1388,8 +1377,8 @@ impl<'de> Deserialize<'de> for SessionUpdate {
         match kind.as_str() {
             "user_message_chunk" => {
                 let content = value
-                    .get("content")
-                    .cloned()
+                    .as_object_mut()
+                    .and_then(|m| m.remove("content"))
                     .map(serde_json::from_value)
                     .transpose()
                     .map_err(serde::de::Error::custom)?
@@ -1398,8 +1387,8 @@ impl<'de> Deserialize<'de> for SessionUpdate {
             }
             "agent_message_chunk" => {
                 let content = value
-                    .get("content")
-                    .cloned()
+                    .as_object_mut()
+                    .and_then(|m| m.remove("content"))
                     .map(serde_json::from_value)
                     .transpose()
                     .map_err(serde::de::Error::custom)?
@@ -1408,8 +1397,8 @@ impl<'de> Deserialize<'de> for SessionUpdate {
             }
             "agent_thought_chunk" => {
                 let content = value
-                    .get("content")
-                    .cloned()
+                    .as_object_mut()
+                    .and_then(|m| m.remove("content"))
                     .map(serde_json::from_value)
                     .transpose()
                     .map_err(serde::de::Error::custom)?
@@ -1428,8 +1417,8 @@ impl<'de> Deserialize<'de> for SessionUpdate {
             }
             "plan" => {
                 let entries = value
-                    .get("entries")
-                    .cloned()
+                    .as_object_mut()
+                    .and_then(|m| m.remove("entries"))
                     .map(serde_json::from_value)
                     .transpose()
                     .map_err(serde::de::Error::custom)?
@@ -1437,10 +1426,10 @@ impl<'de> Deserialize<'de> for SessionUpdate {
                 Ok(Self::Plan { entries })
             }
             "available_commands_update" => {
-                let cmds_val = value
-                    .get("availableCommands")
-                    .or_else(|| value.get("available_commands"))
-                    .cloned();
+                let cmds_val = value.as_object_mut().and_then(|m| {
+                    m.remove("availableCommands")
+                        .or_else(|| m.remove("available_commands"))
+                });
                 let available_commands = cmds_val
                     .map(serde_json::from_value)
                     .transpose()
@@ -1450,18 +1439,19 @@ impl<'de> Deserialize<'de> for SessionUpdate {
             }
             "current_mode_update" => {
                 let current_mode_id = value
-                    .get("currentModeId")
-                    .or_else(|| value.get("current_mode_id"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
+                    .as_object_mut()
+                    .and_then(|m| {
+                        take_json_str(m, "currentModeId")
+                            .or_else(|| take_json_str(m, "current_mode_id"))
+                    })
+                    .unwrap_or_default();
                 Ok(Self::CurrentModeUpdate { current_mode_id })
             }
             "config_option_update" => {
-                let opts_val = value
-                    .get("configOptions")
-                    .or_else(|| value.get("config_options"))
-                    .cloned();
+                let opts_val = value.as_object_mut().and_then(|m| {
+                    m.remove("configOptions")
+                        .or_else(|| m.remove("config_options"))
+                });
                 let config_options = opts_val
                     .map(serde_json::from_value)
                     .transpose()
