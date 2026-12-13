@@ -8,6 +8,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use crate::i18n;
 use crate::state::{AgyCliSettings, AppSettings, compact_path};
 
 use super::PreferencesCallbacks;
@@ -114,7 +115,8 @@ pub(super) struct ApplyBanner {
 
 impl ApplyBanner {
     pub fn mark_dirty(&self, hint: &str) {
-        self.row.set_subtitle(hint);
+        let hint_esc = gtk::glib::markup_escape_text(hint);
+        self.row.set_subtitle(hint_esc.as_str());
         self.status_icon
             .set_icon_name(Some("agy-alert-circle-symbolic"));
         self.status_icon.remove_css_class("pref-status-icon-ok");
@@ -146,8 +148,9 @@ pub(super) fn build_connection_apply_banner(
         .focus_on_click(false)
         .build();
 
+    let title_esc = gtk::glib::markup_escape_text(title);
     let row = adw::ActionRow::builder()
-        .title(title)
+        .title(title_esc.as_str())
         .subtitle(escaped_subtitle)
         .build();
     row.add_prefix(&status_icon);
@@ -215,6 +218,7 @@ pub(super) fn build_config_file_row(
     on_preview_file: &Rc<dyn Fn(PathBuf)>,
     on_open_file: &Rc<dyn Fn(PathBuf)>,
 ) -> adw::ActionRow {
+    let title_esc = gtk::glib::markup_escape_text(title);
     let sub_esc = gtk::glib::markup_escape_text(
         &path
             .as_ref()
@@ -222,7 +226,7 @@ pub(super) fn build_config_file_row(
             .unwrap_or_else(|| fallback_display.to_string()),
     );
     let row = adw::ActionRow::builder()
-        .title(title)
+        .title(title_esc.as_str())
         .subtitle(sub_esc.as_str())
         .build();
     add_row_icon(&row, "agy-file-code-symbolic");
@@ -235,7 +239,7 @@ pub(super) fn build_config_file_row(
 
     let preview_btn = gtk::Button::builder()
         .icon_name("agy-eye-symbolic")
-        .tooltip_text("Открыть во встроенном редакторе")
+        .tooltip_text(i18n::t("prefs.files.preview_tooltip"))
         .valign(gtk::Align::Center)
         .focus_on_click(false)
         .sensitive(path.as_ref().is_some_and(|p| p.is_file()))
@@ -243,7 +247,7 @@ pub(super) fn build_config_file_row(
         .build();
     let open_btn = gtk::Button::builder()
         .icon_name("agy-external-link-symbolic")
-        .tooltip_text("Открыть во внешнем редакторе")
+        .tooltip_text(i18n::t("prefs.files.open_external_tooltip"))
         .valign(gtk::Align::Center)
         .focus_on_click(false)
         .sensitive(path.is_some())
@@ -275,7 +279,7 @@ pub(super) fn build_config_file_row(
 pub(super) fn validate_manual_proxy_url(raw: &str) -> Result<(), &'static str> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("Укажите URL прокси (например http://127.0.0.1:7890 или socks5://...)");
+        return Err(i18n::t("prefs.network.err_empty_url"));
     }
     let rest = trimmed
         .strip_prefix("http://")
@@ -283,10 +287,10 @@ pub(super) fn validate_manual_proxy_url(raw: &str) -> Result<(), &'static str> {
         .or_else(|| trimmed.strip_prefix("socks5://"))
         .or_else(|| trimmed.strip_prefix("socks5h://"))
         .or_else(|| trimmed.strip_prefix("socks4://"))
-        .ok_or("URL прокси должен начинаться с http://, https:// или socks5://")?;
+        .ok_or_else(|| i18n::t("prefs.network.err_url_scheme"))?;
     let host = rest.split('/').next().unwrap_or("").trim();
     if host.is_empty() || host.contains(char::is_whitespace) {
-        return Err("Некорректный адрес прокси-сервера");
+        return Err(i18n::t("prefs.network.err_invalid_host"));
     }
     Ok(())
 }

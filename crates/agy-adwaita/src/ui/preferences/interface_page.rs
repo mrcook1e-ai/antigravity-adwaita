@@ -5,8 +5,11 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use crate::i18n;
 use crate::icons::{ICON_RESOURCE_PREFIX, apply_app_icon};
-use crate::state::{AppIconPref, AppSettings, ChatWidthPref, ColorSchemePref, SendKeyPref};
+use crate::state::{
+    AppIconPref, AppSettings, ChatWidthPref, ColorSchemePref, LanguagePref, SendKeyPref,
+};
 
 use super::apply_color_scheme;
 use super::helpers::{PreferencesContext, add_row_icon, build_segmented_toggle};
@@ -147,9 +150,9 @@ fn build_theme_selector_row(
         .build();
 
     let options = [
-        (ColorSchemePref::System, "Системная"),
-        (ColorSchemePref::Light, "Светлая"),
-        (ColorSchemePref::Dark, "Тёмная"),
+        (ColorSchemePref::System, i18n::t("prefs.interface.theme.system")),
+        (ColorSchemePref::Light, i18n::t("prefs.interface.theme.light")),
+        (ColorSchemePref::Dark, i18n::t("prefs.interface.theme.dark")),
     ];
 
     let mut group_head: Option<gtk::ToggleButton> = None;
@@ -213,14 +216,14 @@ fn build_app_icon_selector_row(
         .build();
     header.append(
         &gtk::Label::builder()
-            .label("Иконка приложения")
+            .label(i18n::t("prefs.interface.icon.title"))
             .halign(gtk::Align::Start)
             .css_classes(["heading"])
             .build(),
     );
     header.append(
         &gtk::Label::builder()
-            .label("Обновляет значок окна и ярлык в меню приложений GNOME")
+            .label(i18n::t("prefs.interface.icon.subtitle"))
             .halign(gtk::Align::Start)
             .wrap(true)
             .css_classes(["dim-label", "caption"])
@@ -294,16 +297,24 @@ fn build_app_icon_selector_row(
 
 fn chat_width_subtitle(pref: ChatWidthPref) -> &'static str {
     match pref {
-        ChatWidthPref::Compact => "Ширина колонки сообщений: 680 px",
-        ChatWidthPref::Standard => "Ширина колонки сообщений: 760 px",
-        ChatWidthPref::Wide => "Ширина колонки сообщений: 920 px",
+        ChatWidthPref::Compact => i18n::t("prefs.interface.width.sub_compact"),
+        ChatWidthPref::Standard => i18n::t("prefs.interface.width.sub_standard"),
+        ChatWidthPref::Wide => i18n::t("prefs.interface.width.sub_wide"),
     }
 }
 
 fn send_key_subtitle(pref: SendKeyPref) -> &'static str {
     match pref {
-        SendKeyPref::Enter => "Перенос строки: Shift+Enter",
-        SendKeyPref::CtrlEnter => "Перенос строки: Enter",
+        SendKeyPref::Enter => i18n::t("prefs.interface.send.sub_enter"),
+        SendKeyPref::CtrlEnter => i18n::t("prefs.interface.send.sub_ctrl_enter"),
+    }
+}
+
+fn language_subtitle(pref: LanguagePref) -> &'static str {
+    if i18n::resolve_language(pref) != i18n::startup_lang() {
+        i18n::t("prefs.interface.lang_restart_hint")
+    } else {
+        i18n::t("prefs.interface.lang_subtitle")
     }
 }
 
@@ -314,20 +325,20 @@ pub(super) fn build_interface_page(
 ) -> adw::PreferencesPage {
     let ui_page = adw::PreferencesPage::builder()
         .name("interface")
-        .title("Интерфейс")
+        .title(i18n::t("prefs.interface.page_title"))
         .icon_name("agy-palette-symbolic")
         .build();
 
-    // 1. Appearance: GNOME Settings-style visual theme cards + 1-click width toggle
+    // 1. Appearance: GNOME Settings-style visual theme cards + app icon + width + language
     let theme_group = adw::PreferencesGroup::builder()
-        .title("Оформление")
+        .title(i18n::t("prefs.interface.group_appearance"))
         .build();
 
     theme_group.add(&build_theme_selector_row(current.color_scheme, ctx));
     theme_group.add(&build_app_icon_selector_row(current.app_icon, ctx));
 
     let width_row = adw::ActionRow::builder()
-        .title("Ширина ленты чата")
+        .title(i18n::t("prefs.interface.width.title"))
         .subtitle(chat_width_subtitle(current.chat_width))
         .build();
     add_row_icon(&width_row, "agy-layout-columns-symbolic");
@@ -336,9 +347,18 @@ pub(super) fn build_interface_page(
     let ctx_w = Rc::clone(ctx);
     let width_seg = build_segmented_toggle(
         &[
-            ("Узкая", "Компактная колонка (680 px)"),
-            ("Средняя", "Стандартная колонка (760 px)"),
-            ("Широкая", "Широкая колонка (920 px)"),
+            (
+                i18n::t("prefs.interface.width.compact"),
+                i18n::t("prefs.interface.width.tip_compact"),
+            ),
+            (
+                i18n::t("prefs.interface.width.standard"),
+                i18n::t("prefs.interface.width.tip_standard"),
+            ),
+            (
+                i18n::t("prefs.interface.width.wide"),
+                i18n::t("prefs.interface.width.tip_wide"),
+            ),
         ],
         current.chat_width.to_index() as usize,
         move |idx| {
@@ -351,30 +371,55 @@ pub(super) fn build_interface_page(
     );
     width_row.add_suffix(&width_seg);
     theme_group.add(&width_row);
+
+    let lang_model = gtk::StringList::new(&[
+        i18n::t("prefs.interface.lang_system"),
+        i18n::t("lang.name.en"),
+        i18n::t("lang.name.ru"),
+        i18n::t("lang.name.zh_cn"),
+    ]);
+    let lang_row = adw::ComboRow::builder()
+        .title(i18n::t("prefs.interface.lang_title"))
+        .subtitle(language_subtitle(current.language))
+        .model(&lang_model)
+        .selected(current.language.to_index())
+        .build();
+    add_row_icon(&lang_row, "agy-world-symbolic");
+
+    {
+        let ctx_l = Rc::clone(ctx);
+        lang_row.connect_selected_notify(move |row| {
+            let pref = LanguagePref::from_index(row.selected());
+            i18n::set_language(pref);
+            row.set_subtitle(language_subtitle(pref));
+            ctx_l.emit_live(|s| s.language = pref);
+        });
+    }
+    theme_group.add(&lang_row);
     ui_page.add(&theme_group);
 
     // 2. Chat & response rendering
     let render_group = adw::PreferencesGroup::builder()
-        .title("Чат и отображение")
+        .title(i18n::t("prefs.interface.group_chat"))
         .build();
 
     let smooth_row = adw::SwitchRow::builder()
-        .title("Плавный вывод текста")
-        .subtitle("Сглаживать появление чанков при стриминге (60 FPS)")
+        .title(i18n::t("prefs.interface.smooth.title"))
+        .subtitle(i18n::t("prefs.interface.smooth.subtitle"))
         .active(current.smooth_streaming)
         .build();
     add_row_icon(&smooth_row, "agy-sparkles-symbolic");
 
     let thinking_row = adw::SwitchRow::builder()
-        .title("Блоки рассуждений")
-        .subtitle("Показывать сворачиваемые размышления модели")
+        .title(i18n::t("prefs.interface.thinking.title"))
+        .subtitle(i18n::t("prefs.interface.thinking.subtitle"))
         .active(current.show_thinking)
         .build();
     add_row_icon(&thinking_row, "agy-bulb-symbolic");
 
     let line_nums_row = adw::SwitchRow::builder()
-        .title("Номера строк в коде")
-        .subtitle("Отображать нумерацию строк в новых блоках кода")
+        .title(i18n::t("prefs.interface.line_nums.title"))
+        .subtitle(i18n::t("prefs.interface.line_nums.subtitle"))
         .active(current.code_line_numbers)
         .build();
     add_row_icon(&line_nums_row, "agy-code-dots-symbolic");
@@ -386,11 +431,11 @@ pub(super) fn build_interface_page(
 
     // 3. Keyboard / Send key (1-click segmented toggle, zero truncation)
     let input_group = adw::PreferencesGroup::builder()
-        .title("Клавиатура")
+        .title(i18n::t("prefs.interface.group_keyboard"))
         .build();
 
     let send_row = adw::ActionRow::builder()
-        .title("Отправка сообщения")
+        .title(i18n::t("prefs.interface.send.title"))
         .subtitle(send_key_subtitle(current.send_key))
         .build();
     add_row_icon(&send_row, "agy-send-symbolic");
@@ -399,8 +444,8 @@ pub(super) fn build_interface_page(
     let ctx_k = Rc::clone(ctx);
     let send_seg = build_segmented_toggle(
         &[
-            ("Enter", "Отправка по Enter, перенос по Shift+Enter"),
-            ("Ctrl+Enter", "Отправка по Ctrl+Enter, перенос по Enter"),
+            ("Enter", i18n::t("prefs.interface.send.tip_enter")),
+            ("Ctrl+Enter", i18n::t("prefs.interface.send.tip_ctrl_enter")),
         ],
         current.send_key.to_index() as usize,
         move |idx| {
@@ -439,4 +484,65 @@ pub(super) fn build_interface_page(
     }
 
     ui_page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::Lang;
+
+    #[test]
+    fn language_selector_options_match_indices_and_autonyms() {
+        assert_eq!(LanguagePref::System.to_index(), 0);
+        assert_eq!(LanguagePref::En.to_index(), 1);
+        assert_eq!(LanguagePref::Ru.to_index(), 2);
+        assert_eq!(LanguagePref::ZhCn.to_index(), 3);
+
+        for lang in Lang::ALL {
+            assert_eq!(i18n::t_for(lang, "lang.name.en"), "English");
+            assert_eq!(i18n::t_for(lang, "lang.name.ru"), "Русский");
+            assert_eq!(i18n::t_for(lang, "lang.name.zh_cn"), "简体中文");
+        }
+    }
+
+    #[test]
+    fn language_subtitle_shows_restart_hint_only_when_resolved_differs_from_startup() {
+        // Under cargo test, STARTUP_LANG / ACTIVE_LANG defaults to Lang::En.
+        assert_eq!(
+            language_subtitle(LanguagePref::En),
+            i18n::t("prefs.interface.lang_subtitle")
+        );
+        assert_eq!(
+            language_subtitle(LanguagePref::Ru),
+            i18n::t("prefs.interface.lang_restart_hint")
+        );
+        assert_eq!(
+            language_subtitle(LanguagePref::ZhCn),
+            i18n::t("prefs.interface.lang_restart_hint")
+        );
+    }
+
+    #[test]
+    fn width_and_send_subtitles_return_deterministic_english_under_test() {
+        assert_eq!(
+            chat_width_subtitle(ChatWidthPref::Compact),
+            "Message column width: 680 px"
+        );
+        assert_eq!(
+            chat_width_subtitle(ChatWidthPref::Standard),
+            "Message column width: 760 px"
+        );
+        assert_eq!(
+            chat_width_subtitle(ChatWidthPref::Wide),
+            "Message column width: 920 px"
+        );
+        assert_eq!(
+            send_key_subtitle(SendKeyPref::Enter),
+            "New line: Shift+Enter"
+        );
+        assert_eq!(
+            send_key_subtitle(SendKeyPref::CtrlEnter),
+            "New line: Enter"
+        );
+    }
 }

@@ -6,6 +6,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use crate::customizations::{global_mcp_config_path, global_skills_json_path};
+use crate::i18n;
 use crate::state::{
     AgyCliSettings, AppSettings, QuotaPollPref, compact_path, default_wire_log_path,
 };
@@ -39,44 +40,52 @@ pub(super) fn build_system_page(
 ) -> SystemPageState {
     let sys_page = adw::PreferencesPage::builder()
         .name("system")
-        .title("Система")
+        .title(i18n::t("prefs.system.page_title"))
         .icon_name("agy-settings-symbolic")
         .build();
 
     // Conditional top reconnect banner when wire-log toggle changes
+    let wire_hint = i18n::t("prefs.system.wire_reconnect_hint");
+    let wire_hint_esc = gtk::glib::markup_escape_text(wire_hint);
     let wire_banner = build_connection_apply_banner(
-        "Требуется переподключение",
-        "Изменение записи протокола ACP вступит в силу после перезапуска",
-        "Переподключить",
-        "Переподключить",
+        i18n::t("prefs.banner.reconnect_title"),
+        wire_hint_esc.as_str(),
+        i18n::t("prefs.banner.reconnect_btn"),
+        i18n::t("prefs.banner.reconnect_btn"),
     );
-    wire_banner.mark_dirty("Изменение записи протокола ACP вступит в силу после перезапуска");
+    wire_banner.mark_dirty(wire_hint);
     wire_banner.group.set_visible(false);
     sys_page.add(&wire_banner.group);
 
     // 1. GNOME Integration
     let gnome_group = adw::PreferencesGroup::builder()
-        .title("Интеграция с GNOME")
+        .title(i18n::t("prefs.system.group_gnome"))
         .build();
 
     let tray_row = adw::SwitchRow::builder()
-        .title("Индикатор лимитов в трее")
-        .subtitle("Показывать иконку и остаток квот в верхней панели")
+        .title(i18n::t("prefs.system.tray.title"))
+        .subtitle(i18n::t("prefs.system.tray.subtitle"))
         .active(current.show_tray_indicator)
         .build();
     add_row_icon(&tray_row, "agy-gauge-symbolic");
 
     let notif_row = adw::SwitchRow::builder()
-        .title("Уведомления рабочего стола")
-        .subtitle("Оповещать в фоне при запросе разрешения или завершении ответа")
+        .title(i18n::t("prefs.system.notif.title"))
+        .subtitle(i18n::t("prefs.system.notif.subtitle"))
         .active(current.desktop_notifications)
         .build();
     add_row_icon(&notif_row, "agy-inbox-symbolic");
 
-    let poll_model = gtk::StringList::new(&["2 мин", "5 мин", "10 мин", "30 мин", "Вручную"]);
+    let poll_model = gtk::StringList::new(&[
+        i18n::t("prefs.system.poll.min2"),
+        i18n::t("prefs.system.poll.min5"),
+        i18n::t("prefs.system.poll.min10"),
+        i18n::t("prefs.system.poll.min30"),
+        i18n::t("prefs.system.poll.manual"),
+    ]);
     let poll_row = adw::ComboRow::builder()
-        .title("Автообновление квот")
-        .subtitle("Интервал фонового опроса лимитов аккаунта")
+        .title(i18n::t("prefs.system.poll.title"))
+        .subtitle(i18n::t("prefs.system.poll.subtitle"))
         .model(&poll_model)
         .selected(current.quota_poll.to_index())
         .build();
@@ -89,21 +98,21 @@ pub(super) fn build_system_page(
 
     // 2. Data & Diagnostics
     let diag_group = adw::PreferencesGroup::builder()
-        .title("Данные и диагностика")
+        .title(i18n::t("prefs.system.group_diag"))
         .build();
 
     let hidden_row = adw::ActionRow::builder()
-        .title("Скрытые чаты истории")
+        .title(i18n::t("prefs.system.hidden.title"))
         .subtitle(if hidden_sessions_count == 0 {
-            "Скрытых чатов нет".to_string()
+            i18n::t("prefs.system.hidden.none").to_string()
         } else {
-            format!("Скрыто из боковой панели: {hidden_sessions_count}")
+            i18n::tn("prefs.system.hidden.count", hidden_sessions_count)
         })
         .build();
     add_row_icon(&hidden_row, "agy-eye-off-symbolic");
 
     let restore_btn = gtk::Button::builder()
-        .label("Восстановить")
+        .label(i18n::t("prefs.system.hidden.restore_btn"))
         .valign(gtk::Align::Center)
         .focus_on_click(false)
         .visible(hidden_sessions_count > 0)
@@ -111,12 +120,12 @@ pub(super) fn build_system_page(
     hidden_row.add_suffix(&restore_btn);
 
     let wire_path = default_wire_log_path();
-    let wire_sub_esc = gtk::glib::markup_escape_text(&format!(
-        "NDJSON без секретов → {}",
-        compact_path(&wire_path)
+    let wire_sub_esc = gtk::glib::markup_escape_text(&i18n::tf(
+        "prefs.system.wire.subtitle",
+        &[("path", &compact_path(&wire_path))],
     ));
     let wire_row = adw::SwitchRow::builder()
-        .title("Запись протокола ACP (wire-log)")
+        .title(i18n::t("prefs.system.wire.title"))
         .subtitle(wire_sub_esc.as_str())
         .active(current.wire_log_enabled)
         .build();
@@ -128,12 +137,12 @@ pub(super) fn build_system_page(
 
     // 3. Configuration files (clean separated group with compact icon buttons)
     let files_group = adw::PreferencesGroup::builder()
-        .title("Файлы конфигурации")
-        .description("Предпросмотр во встроенном редакторе или открытие во внешнем приложении")
+        .title(i18n::t("prefs.system.files.group_title"))
+        .description(i18n::t("prefs.system.files.group_desc"))
         .build();
 
     let cli_file_row = build_config_file_row(
-        "Параметры agy CLI",
+        i18n::t("prefs.system.files.cli"),
         AgyCliSettings::settings_path(),
         "~/.gemini/antigravity-cli/settings.json",
         dialog,
@@ -141,7 +150,7 @@ pub(super) fn build_system_page(
         &ctx.on_open_file,
     );
     let mcp_file_row = build_config_file_row(
-        "Конфигурация MCP",
+        i18n::t("prefs.system.files.mcp"),
         global_mcp_config_path(),
         "~/.gemini/config/mcp_config.json",
         dialog,
@@ -149,7 +158,7 @@ pub(super) fn build_system_page(
         &ctx.on_open_file,
     );
     let skills_file_row = build_config_file_row(
-        "Манифест навыков",
+        i18n::t("prefs.system.files.skills"),
         global_skills_json_path(),
         "~/.gemini/config/skills.json",
         dialog,
@@ -157,7 +166,7 @@ pub(super) fn build_system_page(
         &ctx.on_open_file,
     );
     let app_file_row = build_config_file_row(
-        "Настройки Agy Desktop",
+        i18n::t("prefs.system.files.app"),
         AppSettings::config_path(),
         "~/.config/agy-adwaita/config.json",
         dialog,
@@ -212,7 +221,7 @@ pub(super) fn build_system_page(
             let restored = restore_cb();
             btn.set_visible(false);
             if let Some(row_ref) = row_weak.upgrade() {
-                row_ref.set_subtitle(&format!("Восстановлено чатов: {restored}"));
+                row_ref.set_subtitle(&i18n::tn("prefs.system.hidden.restored", restored));
             }
         });
     }

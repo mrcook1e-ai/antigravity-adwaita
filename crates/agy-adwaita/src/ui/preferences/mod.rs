@@ -14,6 +14,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use crate::i18n;
 use crate::state::{AgyCliSettings, AppSettings, ColorSchemePref};
 
 use self::agent_page::build_agent_page;
@@ -69,7 +70,7 @@ pub fn present_preferences_dialog(
     callbacks: PreferencesCallbacks,
 ) {
     let dialog = adw::PreferencesDialog::builder()
-        .title("Настройки")
+        .title(i18n::t("prefs.dialog.title"))
         .search_enabled(true)
         .content_width(820)
         .content_height(680)

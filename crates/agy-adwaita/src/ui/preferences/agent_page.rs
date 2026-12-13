@@ -6,6 +6,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use crate::i18n;
 use crate::state::{
     AcpProfileKind, AgentModePolicy, AgyCliSettings, AppSettings, EffortPolicy,
     ModelProviderPolicy, SandboxMode, ToolPermissionPolicy, format_comma_list, parse_comma_list,
@@ -55,7 +56,7 @@ impl AgentPageState {
         if is_custom && opt_trimmed(&self.custom_acp_row.text()).is_none() {
             self.custom_acp_row.add_css_class("error");
             self.custom_acp_row.grab_focus();
-            return Err("Укажите команду запуска для пользовательского ACP-сервера");
+            return Err(i18n::t("prefs.agent.err_custom_cmd"));
         }
         self.custom_acp_row.remove_css_class("error");
         Ok(())
@@ -94,17 +95,24 @@ impl AgentPageState {
 
 fn format_permissions_summary(allow: usize, ask: usize, deny: usize) -> String {
     if allow == 0 && ask == 0 && deny == 0 {
-        "Списки allow / ask / deny не заданы".to_string()
+        i18n::t("prefs.agent.perms_empty").to_string()
     } else {
-        format!("allow: {allow} · ask: {ask} · deny: {deny}")
+        i18n::tf(
+            "prefs.agent.perms_summary",
+            &[
+                ("allow", &allow.to_string()),
+                ("ask", &ask.to_string()),
+                ("deny", &deny.to_string()),
+            ],
+        )
     }
 }
 
 fn format_profile_summary(profile: AcpProfileKind) -> &'static str {
     match profile {
-        AcpProfileKind::Antigravity => "Google Antigravity (agy acp) · флаги запуска и папки",
-        AcpProfileKind::OpenCode => "OpenCode (opencode acp) · флаги запуска и папки",
-        AcpProfileKind::Custom => "Пользовательский ACP-сервер · флаги запуска и папки",
+        AcpProfileKind::Antigravity => i18n::t("prefs.agent.profile_summary.antigravity"),
+        AcpProfileKind::OpenCode => i18n::t("prefs.agent.profile_summary.opencode"),
+        AcpProfileKind::Custom => i18n::t("prefs.agent.profile_summary.custom"),
     }
 }
 
@@ -121,60 +129,68 @@ pub(super) fn build_agent_page(
 ) -> AgentPageState {
     let agent_page = adw::PreferencesPage::builder()
         .name("agent")
-        .title("Агент")
+        .title(i18n::t("prefs.agent.page_title"))
         .icon_name("agy-sandbox-symbolic")
         .build();
 
     // 1. Top live Connection Status & Apply bar
     let banner = build_connection_apply_banner(
-        "Подключение ACP",
+        i18n::t("prefs.banner.acp_title"),
         status_escaped,
-        "Переподключить",
-        "Применить",
+        i18n::t("prefs.banner.reconnect_btn"),
+        i18n::t("prefs.banner.apply_btn"),
     );
     agent_page.add(&banner.group);
 
     // 2. Security & execution mode (human-readable labels, zero truncation)
     let policy_group = adw::PreferencesGroup::builder()
-        .title("Безопасность и режим")
+        .title(i18n::t("prefs.agent.group_security"))
         .build();
 
-    let sandbox_model = gtk::StringList::new(&["Включена", "Отключена", "Авто-апрув"]);
+    let sandbox_model = gtk::StringList::new(&[
+        i18n::t("prefs.agent.sandbox.enabled"),
+        i18n::t("prefs.agent.sandbox.disabled"),
+        i18n::t("prefs.agent.sandbox.auto_approve"),
+    ]);
     let sandbox_row = adw::ComboRow::builder()
-        .title("Песочница")
-        .subtitle("Изоляция терминала и инструментов при запуске")
+        .title(i18n::t("prefs.agent.sandbox.title"))
+        .subtitle(i18n::t("prefs.agent.sandbox.subtitle"))
         .model(&sandbox_model)
         .selected(current.sandbox_mode.to_index())
         .build();
     add_row_icon(&sandbox_row, "agy-shield-check-symbolic");
 
     let tool_perm_model = gtk::StringList::new(&[
-        "С подтверждением",
-        "Авто в песочнице",
-        "Строгий режим",
-        "Всегда выполнять",
+        i18n::t("prefs.agent.tool_perm.ask"),
+        i18n::t("prefs.agent.tool_perm.sandbox_auto"),
+        i18n::t("prefs.agent.tool_perm.strict"),
+        i18n::t("prefs.agent.tool_perm.always"),
     ]);
     let tool_perm_row = adw::ComboRow::builder()
-        .title("Политика инструментов")
-        .subtitle("Когда запрашивать разрешение на команды и правки")
+        .title(i18n::t("prefs.agent.tool_perm.title"))
+        .subtitle(i18n::t("prefs.agent.tool_perm.subtitle"))
         .model(&tool_perm_model)
         .selected(current_cli.tool_permission.to_index())
         .build();
     add_row_icon(&tool_perm_row, "agy-tool-symbolic");
 
-    let agent_mode_model =
-        gtk::StringList::new(&["По умолчанию", "Авто", "Принимать правки", "План"]);
+    let agent_mode_model = gtk::StringList::new(&[
+        i18n::t("prefs.agent.mode.default"),
+        i18n::t("prefs.agent.mode.auto"),
+        i18n::t("prefs.agent.mode.accept_edits"),
+        i18n::t("prefs.agent.mode.plan"),
+    ]);
     let agent_mode_row = adw::ComboRow::builder()
-        .title("Режим агента")
-        .subtitle("Стартовый режим для новых сессий")
+        .title(i18n::t("prefs.agent.mode.title"))
+        .subtitle(i18n::t("prefs.agent.mode.subtitle"))
         .model(&agent_mode_model)
         .selected(current_cli.agent_mode.to_index())
         .build();
     add_row_icon(&agent_mode_row, "agy-robot-symbolic");
 
     let non_ws_row = adw::SwitchRow::builder()
-        .title("Файлы вне проекта")
-        .subtitle("Разрешить чтение и запись за пределами рабочей папки")
+        .title(i18n::t("prefs.agent.non_ws.title"))
+        .subtitle(i18n::t("prefs.agent.non_ws.subtitle"))
         .active(current_cli.allow_non_workspace_access)
         .build();
     add_row_icon(&non_ws_row, "agy-folder-open-symbolic");
@@ -187,24 +203,24 @@ pub(super) fn build_agent_page(
 
     // 3. Default model & provider
     let model_group = adw::PreferencesGroup::builder()
-        .title("Модель по умолчанию")
+        .title(i18n::t("prefs.agent.group_model"))
         .build();
 
     let cli_model_row = adw::EntryRow::builder()
-        .title("Идентификатор модели (необязательно)")
+        .title(i18n::t("prefs.agent.model_id.title"))
         .text(current_cli.model.as_deref().unwrap_or(""))
         .build();
 
     let effort_model = gtk::StringList::new(&[
-        "По умолчанию",
-        "Низкая",
-        "Средняя",
-        "Высокая",
-        "Очень высокая",
-        "Максимум",
+        i18n::t("prefs.agent.effort.default"),
+        i18n::t("prefs.agent.effort.low"),
+        i18n::t("prefs.agent.effort.medium"),
+        i18n::t("prefs.agent.effort.high"),
+        i18n::t("prefs.agent.effort.xhigh"),
+        i18n::t("prefs.agent.effort.max"),
     ]);
     let effort_row = adw::ComboRow::builder()
-        .title("Глубина рассуждений")
+        .title(i18n::t("prefs.agent.effort.title"))
         .model(&effort_model)
         .selected(current_cli.effort.to_index())
         .build();
@@ -213,7 +229,7 @@ pub(super) fn build_agent_page(
     let provider_model =
         gtk::StringList::new(&["Antigravity", "Google", "Gemini API", "Vertex AI"]);
     let provider_row = adw::ComboRow::builder()
-        .title("Провайдер моделей")
+        .title(i18n::t("prefs.agent.provider.title"))
         .model(&provider_model)
         .selected(current_cli.model_provider.to_index())
         .build();
@@ -223,12 +239,12 @@ pub(super) fn build_agent_page(
         || current_cli.gcp_project.is_some()
         || current_cli.gcp_location.is_some();
     let gcp_project_row = adw::EntryRow::builder()
-        .title("GCP Project ID")
+        .title(i18n::t("prefs.agent.gcp_project.title"))
         .text(current_cli.gcp_project.as_deref().unwrap_or(""))
         .visible(show_gcp)
         .build();
     let gcp_location_row = adw::EntryRow::builder()
-        .title("GCP Location (например, us-central1)")
+        .title(i18n::t("prefs.agent.gcp_location.title"))
         .text(current_cli.gcp_location.as_deref().unwrap_or(""))
         .visible(show_gcp)
         .build();
@@ -251,12 +267,12 @@ pub(super) fn build_agent_page(
 
     // 4. Advanced (progressive disclosure via 3 clean ExpanderRows)
     let adv_group = adw::PreferencesGroup::builder()
-        .title("Дополнительно")
+        .title(i18n::t("prefs.agent.group_advanced"))
         .build();
 
     // 4a. Permission rules
     let perms_exp = adw::ExpanderRow::builder()
-        .title("Правила разрешений")
+        .title(i18n::t("prefs.agent.perms.title"))
         .subtitle(format_permissions_summary(
             current_cli.permissions_allow.len(),
             current_cli.permissions_ask.len(),
@@ -266,15 +282,15 @@ pub(super) fn build_agent_page(
     add_expander_icon(&perms_exp, "agy-adjustments-symbolic");
 
     let perm_allow_row = adw::EntryRow::builder()
-        .title("Разрешить (allow, через запятую)")
+        .title(i18n::t("prefs.agent.perms.allow"))
         .text(format_comma_list(&current_cli.permissions_allow))
         .build();
     let perm_ask_row = adw::EntryRow::builder()
-        .title("Всегда спрашивать (ask)")
+        .title(i18n::t("prefs.agent.perms.ask"))
         .text(format_comma_list(&current_cli.permissions_ask))
         .build();
     let perm_deny_row = adw::EntryRow::builder()
-        .title("Запретить (deny)")
+        .title(i18n::t("prefs.agent.perms.deny"))
         .text(format_comma_list(&current_cli.permissions_deny))
         .build();
     perms_exp.add_row(&perm_allow_row);
@@ -283,7 +299,7 @@ pub(super) fn build_agent_page(
 
     // 4b. ACP backend & launch flags
     let acp_exp = adw::ExpanderRow::builder()
-        .title("Бэкенд ACP и запуск")
+        .title(i18n::t("prefs.agent.acp.title"))
         .subtitle(format_profile_summary(current.acp_profile))
         .build();
     add_expander_icon(&acp_exp, "agy-terminal-symbolic");
@@ -291,16 +307,16 @@ pub(super) fn build_agent_page(
     let profile_model = gtk::StringList::new(&[
         "Google Antigravity",
         "OpenCode",
-        "Своя команда",
+        i18n::t("prefs.agent.acp.profile_custom"),
     ]);
     let profile_row = adw::ComboRow::builder()
-        .title("Активный ACP-сервер")
+        .title(i18n::t("prefs.agent.acp.profile_title"))
         .model(&profile_model)
         .selected(current.acp_profile.to_index())
         .build();
 
     let custom_acp_row = adw::EntryRow::builder()
-        .title("Команда запуска ACP")
+        .title(i18n::t("prefs.agent.acp.custom_cmd_title"))
         .text(current.custom_acp_command.as_deref().unwrap_or(""))
         .visible(matches!(current.acp_profile, AcpProfileKind::Custom))
         .build();
@@ -326,30 +342,30 @@ pub(super) fn build_agent_page(
     });
 
     let pps_row = adw::SwitchRow::builder()
-        .title("Изоляция процессов на сессию")
-        .subtitle("Флаг --process-per-session при запуске agy acp")
+        .title(i18n::t("prefs.agent.acp.pps_title"))
+        .subtitle(i18n::t("prefs.agent.acp.pps_subtitle"))
         .active(current.process_per_session)
         .build();
 
     let default_cust_row = adw::SwitchRow::builder()
-        .title("Встроенные навыки и кастомизации")
-        .subtitle("Подключать стандартные скиллы, правила и плагины")
+        .title(i18n::t("prefs.agent.acp.default_cust_title"))
+        .subtitle(i18n::t("prefs.agent.acp.default_cust_subtitle"))
         .active(current.include_default_customizations)
         .build();
 
     let disable_tel_row = adw::SwitchRow::builder()
-        .title("Отключить телеметрию CLI")
-        .subtitle("Передавать --disable-telemetry")
+        .title(i18n::t("prefs.agent.acp.disable_tel_title"))
+        .subtitle(i18n::t("prefs.agent.acp.disable_tel_subtitle"))
         .active(current.disable_telemetry)
         .build();
 
     let add_dirs_row = adw::EntryRow::builder()
-        .title("Дополнительные папки (--add-dir)")
+        .title(i18n::t("prefs.agent.acp.add_dirs_title"))
         .text(format_comma_list(&current.additional_dirs))
         .build();
     let add_dir_pick_btn = gtk::Button::builder()
         .icon_name("agy-folder-plus-symbolic")
-        .tooltip_text("Выбрать и добавить папку")
+        .tooltip_text(i18n::t("prefs.agent.acp.add_dir_tooltip"))
         .valign(gtk::Align::Center)
         .focus_on_click(false)
         .css_classes(["flat", "circular"])
@@ -359,7 +375,7 @@ pub(super) fn build_agent_page(
         let parent_ref = parent.clone();
         add_dir_pick_btn.connect_clicked(move |_| {
             let dlg = gtk::FileDialog::builder()
-                .title("Добавить дополнительную папку (--add-dir)")
+                .title(i18n::t("prefs.agent.acp.add_dir_dialog_title"))
                 .modal(true)
                 .build();
             let r = row_ref.clone();
@@ -380,7 +396,7 @@ pub(super) fn build_agent_page(
     add_dirs_row.add_suffix(&add_dir_pick_btn);
 
     let agent_name_row = adw::EntryRow::builder()
-        .title("Имя агента (--agent, необязательно)")
+        .title(i18n::t("prefs.agent.acp.agent_name_title"))
         .text(current.agent_name.as_deref().unwrap_or(""))
         .build();
 
@@ -394,21 +410,21 @@ pub(super) fn build_agent_page(
 
     // 4c. CLI TUI extras
     let cli_tui_exp = adw::ExpanderRow::builder()
-        .title("Параметры терминального CLI")
-        .subtitle("Цветовая схема, строка статуса и заголовок TUI")
+        .title(i18n::t("prefs.agent.tui.title"))
+        .subtitle(i18n::t("prefs.agent.tui.subtitle"))
         .build();
     add_expander_icon(&cli_tui_exp, "agy-code-dots-symbolic");
 
     let cli_scheme_row = adw::EntryRow::builder()
-        .title("Цветовая схема TUI")
+        .title(i18n::t("prefs.agent.tui.color_scheme"))
         .text(current_cli.cli_color_scheme.as_deref().unwrap_or(""))
         .build();
     let status_line_en_row = adw::SwitchRow::builder()
-        .title("Пользовательская строка статуса")
+        .title(i18n::t("prefs.agent.tui.status_line_enabled"))
         .active(current_cli.status_line_enabled)
         .build();
     let status_line_cmd_row = adw::EntryRow::builder()
-        .title("Скрипт строки статуса")
+        .title(i18n::t("prefs.agent.tui.status_line_cmd"))
         .text(current_cli.status_line_command.as_deref().unwrap_or(""))
         .sensitive(current_cli.status_line_enabled)
         .build();
@@ -419,11 +435,11 @@ pub(super) fn build_agent_page(
         });
     }
     let title_en_row = adw::SwitchRow::builder()
-        .title("Динамический заголовок терминала")
+        .title(i18n::t("prefs.agent.tui.title_enabled"))
         .active(current_cli.title_enabled)
         .build();
     let title_cmd_row = adw::EntryRow::builder()
-        .title("Скрипт заголовка")
+        .title(i18n::t("prefs.agent.tui.title_cmd"))
         .text(current_cli.title_command.as_deref().unwrap_or(""))
         .sensitive(current_cli.title_enabled)
         .build();
@@ -449,7 +465,7 @@ pub(super) fn build_agent_page(
     let mark_dirty = {
         let b = banner.clone();
         Rc::new(move || {
-            b.mark_dirty("Есть несохранённые изменения — нажмите «Применить» для переподключения");
+            b.mark_dirty(i18n::t("prefs.banner.unsaved_hint"));
         })
     };
     for combo in [

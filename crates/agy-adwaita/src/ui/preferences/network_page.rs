@@ -7,6 +7,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use crate::i18n;
 use crate::state::{AppSettings, compact_path};
 
 use super::helpers::{
@@ -82,15 +83,15 @@ impl NetworkPageState {
 pub(super) fn build_network_page(current: &AppSettings, status_escaped: &str) -> NetworkPageState {
     let net_page = adw::PreferencesPage::builder()
         .name("network")
-        .title("Сеть")
+        .title(i18n::t("prefs.network.page_title"))
         .icon_name("agy-server-symbolic")
         .build();
 
     let banner = build_connection_apply_banner(
-        "Подключение ACP",
+        i18n::t("prefs.banner.acp_title"),
         status_escaped,
-        "Переподключить",
-        "Применить",
+        i18n::t("prefs.banner.reconnect_btn"),
+        i18n::t("prefs.banner.apply_btn"),
     );
     net_page.add(&banner.group);
 
@@ -102,8 +103,8 @@ pub(super) fn build_network_page(current: &AppSettings, status_escaped: &str) ->
     let valid_pool_count = pool_entries.iter().filter(|e| !e.url.is_empty()).count();
 
     let proxy_group = adw::PreferencesGroup::builder()
-        .title("Прокси и маршрутизация")
-        .description("Нативная поддержка пула agy-proxied, ручного URL и системного прокси")
+        .title(i18n::t("prefs.network.group_proxy"))
+        .description(i18n::t("prefs.network.group_proxy_desc"))
         .build();
 
     let initial_proxy_idx = match current.proxy.mode {
@@ -115,36 +116,53 @@ pub(super) fn build_network_page(current: &AppSettings, status_escaped: &str) ->
 
     let pool_pill = build_header_pill(
         &if valid_pool_count > 0 {
-            format!("Пул: {valid_pool_count}")
+            i18n::tf(
+                "prefs.network.pool_count",
+                &[("n", &valid_pool_count.to_string())],
+            )
         } else {
-            "Пул не найден".to_string()
+            i18n::t("prefs.network.pool_not_found").to_string()
         },
         valid_pool_count > 0,
     );
     pool_pill.set_visible(initial_proxy_idx == 0);
     proxy_group.set_header_suffix(Some(&pool_pill));
 
-    let proxy_modes = gtk::StringList::new(&["Пул Agy", "Вручную (URL)", "Системный", "Напрямую"]);
+    let proxy_modes = gtk::StringList::new(&[
+        i18n::t("prefs.network.mode.pool"),
+        i18n::t("prefs.network.mode.manual"),
+        i18n::t("prefs.network.mode.system"),
+        i18n::t("prefs.network.mode.direct"),
+    ]);
     let proxy_mode_row = adw::ComboRow::builder()
-        .title("Режим прокси")
-        .subtitle("Способ подключения процесса agy acp к сети")
+        .title(i18n::t("prefs.network.mode.title"))
+        .subtitle(i18n::t("prefs.network.mode.subtitle"))
         .model(&proxy_modes)
         .selected(initial_proxy_idx)
         .build();
     add_row_icon(&proxy_mode_row, "agy-server-symbolic");
 
-    let mut pool_labels = vec!["Авто (первый активный)".to_string()];
+    let mut pool_labels = vec![i18n::t("prefs.network.pool.auto").to_string()];
     let mut pool_names: Vec<Option<String>> = vec![None];
+    let unnamed = i18n::t("prefs.network.pool.unnamed");
     for entry in &pool_entries {
         if entry.url.is_empty() {
             continue;
         }
-        let name_part = entry.name.as_deref().unwrap_or("Unnamed");
-        let state_suffix = if entry.enabled { "" } else { " [выкл]" };
-        pool_labels.push(format!(
-            "{name_part} · {}{state_suffix}",
-            entry.redacted_url()
-        ));
+        let name_part = entry.name.as_deref().unwrap_or(unnamed);
+        let redacted = entry.redacted_url();
+        let label = if entry.enabled {
+            i18n::tf(
+                "prefs.network.pool.entry_enabled",
+                &[("name", name_part), ("url", &redacted)],
+            )
+        } else {
+            i18n::tf(
+                "prefs.network.pool.entry_disabled",
+                &[("name", name_part), ("url", &redacted)],
+            )
+        };
+        pool_labels.push(label);
         pool_names.push(entry.name.clone());
     }
     let pool_label_refs: Vec<&str> = pool_labels.iter().map(String::as_str).collect();
@@ -173,7 +191,7 @@ pub(super) fn build_network_page(current: &AppSettings, status_escaped: &str) ->
             .unwrap_or_else(|| "~/.antigravity_tools/gui_config.json".to_string()),
     );
     let pool_node_row = adw::ComboRow::builder()
-        .title("Узел из пула")
+        .title(i18n::t("prefs.network.pool.node_title"))
         .subtitle(pool_sub_esc.as_str())
         .model(&pool_model)
         .selected(initial_pool_idx)
@@ -186,7 +204,7 @@ pub(super) fn build_network_page(current: &AppSettings, status_escaped: &str) ->
         _ => String::new(),
     };
     let manual_url_row = adw::EntryRow::builder()
-        .title("URL прокси (http:// или socks5://)")
+        .title(i18n::t("prefs.network.manual_url_title"))
         .text(&initial_manual_url)
         .visible(initial_proxy_idx == 1)
         .build();
@@ -197,12 +215,12 @@ pub(super) fn build_network_page(current: &AppSettings, status_escaped: &str) ->
     net_page.add(&proxy_group);
 
     let extra_group = adw::PreferencesGroup::builder()
-        .title("Исключения и обновления")
+        .title(i18n::t("prefs.network.group_extra"))
         .visible(initial_proxy_idx == 0 || initial_proxy_idx == 1)
         .build();
 
     let no_proxy_row = adw::EntryRow::builder()
-        .title("Исключения NO_PROXY (через запятую)")
+        .title(i18n::t("prefs.network.no_proxy_title"))
         .text(
             current
                 .proxy
@@ -213,8 +231,8 @@ pub(super) fn build_network_page(current: &AppSettings, status_escaped: &str) ->
         .build();
 
     let disable_update_row = adw::SwitchRow::builder()
-        .title("Отключить автообновление CLI")
-        .subtitle("Не проверять обновления agy CLI при работе через прокси")
+        .title(i18n::t("prefs.network.disable_update_title"))
+        .subtitle(i18n::t("prefs.network.disable_update_subtitle"))
         .active(current.proxy.disable_auto_update)
         .build();
     add_row_icon(&disable_update_row, "agy-shield-check-symbolic");
@@ -246,7 +264,7 @@ pub(super) fn build_network_page(current: &AppSettings, status_escaped: &str) ->
     let mark_dirty = {
         let b = banner.clone();
         Rc::new(move || {
-            b.mark_dirty("Есть несохранённые изменения — нажмите «Применить» для переподключения");
+            b.mark_dirty(i18n::t("prefs.banner.unsaved_hint"));
         })
     };
     for combo in [&proxy_mode_row, &pool_node_row] {

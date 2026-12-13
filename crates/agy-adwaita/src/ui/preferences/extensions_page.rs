@@ -12,6 +12,7 @@ use crate::customizations::{
     global_mcp_config_path, global_skills_json_path, remove_mcp_server, set_mcp_server_enabled,
     set_skill_enabled, workspace_skills_json_path,
 };
+use crate::i18n;
 use crate::state::{compact_path, truncate_chars};
 
 use super::helpers::{
@@ -33,16 +34,25 @@ fn compact_command_summary(raw: &str) -> String {
 
 fn build_scope_pill(scope: CustomizationScope) -> gtk::Label {
     let label = match scope {
-        CustomizationScope::Workspace => "Проект",
-        CustomizationScope::Global => "Глобальный",
-        CustomizationScope::Builtin => "Встроенный",
-        CustomizationScope::Plugin(_) => "Плагин",
+        CustomizationScope::Workspace => i18n::t("prefs.ext.scope.workspace"),
+        CustomizationScope::Global => i18n::t("prefs.ext.scope.global"),
+        CustomizationScope::Builtin => i18n::t("prefs.ext.scope.builtin"),
+        CustomizationScope::Plugin(_) => i18n::t("prefs.ext.scope.plugin"),
     };
     gtk::Label::builder()
         .label(label)
         .valign(gtk::Align::Center)
         .css_classes(["pref-scope-pill"])
         .build()
+}
+
+fn build_empty_mcp_row() -> adw::ActionRow {
+    let empty_row = adw::ActionRow::builder()
+        .title(i18n::t("prefs.ext.mcp.empty_title"))
+        .subtitle(i18n::t("prefs.ext.mcp.empty_subtitle"))
+        .build();
+    add_row_icon(&empty_row, "agy-mcp-symbolic");
+    empty_row
 }
 
 /// Builds Page 2 ("Расширения") for live toggling of MCP servers, Skills, and Plugins.
@@ -54,17 +64,19 @@ pub(super) fn build_extensions_page(
 ) -> (adw::PreferencesPage, gtk::Button) {
     let ext_page = adw::PreferencesPage::builder()
         .name("extensions")
-        .title("Расширения")
+        .title(i18n::t("prefs.ext.page_title"))
         .icon_name("agy-puzzle-symbolic")
         .build();
 
+    let reconnect_hint = i18n::t("prefs.ext.reconnect_hint");
+    let reconnect_hint_esc = gtk::glib::markup_escape_text(reconnect_hint);
     let reconnect_banner = build_connection_apply_banner(
-        "Требуется переподключение",
-        "Изменения MCP и плагинов применятся после перезапуска ACP",
-        "Переподключить",
-        "Переподключить",
+        i18n::t("prefs.banner.reconnect_title"),
+        reconnect_hint_esc.as_str(),
+        i18n::t("prefs.banner.reconnect_btn"),
+        i18n::t("prefs.banner.reconnect_btn"),
     );
-    reconnect_banner.mark_dirty("Изменения MCP и плагинов применятся после перезапуска ACP");
+    reconnect_banner.mark_dirty(reconnect_hint);
     reconnect_banner.group.set_visible(false);
     ext_page.add(&reconnect_banner.group);
 
@@ -98,8 +110,8 @@ fn build_mcp_group(
     ctx: &Rc<PreferencesContext>,
 ) -> adw::PreferencesGroup {
     let mcp_group = adw::PreferencesGroup::builder()
-        .title("MCP-серверы")
-        .description("Инструменты из mcp_config.json и конфигурации проекта")
+        .title(i18n::t("prefs.ext.mcp.group_title"))
+        .description(i18n::t("prefs.ext.mcp.group_desc"))
         .build();
 
     let hdr_suffix = gtk::Box::builder()
@@ -119,7 +131,7 @@ fn build_mcp_group(
     add_toggle_inner.append(&add_ic);
     add_toggle_inner.append(
         &gtk::Label::builder()
-            .label("Добавить")
+            .label(i18n::t("prefs.ext.mcp.add_btn"))
             .css_classes(["caption"])
             .build(),
     );
@@ -127,7 +139,7 @@ fn build_mcp_group(
         .child(&add_toggle_inner)
         .valign(gtk::Align::Center)
         .focus_on_click(false)
-        .tooltip_text("Добавить новый MCP-сервер")
+        .tooltip_text(i18n::t("prefs.ext.mcp.add_tooltip"))
         .css_classes(["flat"])
         .build();
 
@@ -183,12 +195,7 @@ fn build_mcp_group(
                     .build();
 
                 if inv.mcp_servers.is_empty() {
-                    let empty_row = adw::ActionRow::builder()
-                        .title("MCP-серверы не настроены")
-                        .subtitle("Нажмите «+ Добавить» сверху, чтобы подключить stdio или HTTP сервер")
-                        .build();
-                    add_row_icon(&empty_row, "agy-mcp-symbolic");
-                    list_box.append(&empty_row);
+                    list_box.append(&build_empty_mcp_row());
                 } else {
                     for server in &inv.mcp_servers {
                         let clean_summary = compact_command_summary(&server.summary);
@@ -229,23 +236,30 @@ fn build_mcp_group(
                                         cust_cb();
                                         if is_global {
                                             cli_cb(name_c.clone(), active);
+                                        } else if active {
+                                            toast_cb(i18n::tf(
+                                                "prefs.ext.mcp.toggled_on",
+                                                &[("name", &name_c)],
+                                            ));
                                         } else {
-                                            toast_cb(format!(
-                                                "MCP «{}» {} (в проекте)",
-                                                name_c,
-                                                if active { "включён" } else { "отключён" }
+                                            toast_cb(i18n::tf(
+                                                "prefs.ext.mcp.toggled_off",
+                                                &[("name", &name_c)],
                                             ));
                                         }
                                     }
                                     Err(err) => {
-                                        toast_cb(format!("Ошибка mcp_config.json: {err}"));
+                                        toast_cb(i18n::tf(
+                                            "prefs.ext.mcp.config_err",
+                                            &[("err", &err.to_string())],
+                                        ));
                                     }
                                 }
                             });
 
                             let del_btn = gtk::Button::builder()
                                 .icon_name("agy-trash-symbolic")
-                                .tooltip_text("Удалить MCP-сервер из конфига")
+                                .tooltip_text(i18n::t("prefs.ext.mcp.delete_tooltip"))
                                 .valign(gtk::Align::Center)
                                 .focus_on_click(false)
                                 .css_classes(["flat", "circular"])
@@ -268,26 +282,27 @@ fn build_mcp_group(
                                         {
                                             lb_ref.remove(&row_ref);
                                             if lb_ref.first_child().is_none() {
-                                                let empty_row = adw::ActionRow::builder()
-                                                    .title("MCP-серверы не настроены")
-                                                    .subtitle("Нажмите «+ Добавить» сверху, чтобы подключить сервер")
-                                                    .build();
-                                                add_row_icon(&empty_row, "agy-mcp-symbolic");
-                                                lb_ref.append(&empty_row);
+                                                lb_ref.append(&build_empty_mcp_row());
                                             }
                                         }
                                         cust_del();
-                                        toast_del(format!("MCP «{name_del}» удалён"));
+                                        toast_del(i18n::tf(
+                                            "prefs.ext.mcp.removed_toast",
+                                            &[("name", &name_del)],
+                                        ));
                                     }
                                     Err(err) => {
-                                        toast_del(format!("Не удалось удалить MCP: {err}"));
+                                        toast_del(i18n::tf(
+                                            "prefs.ext.mcp.remove_err",
+                                            &[("err", &err.to_string())],
+                                        ));
                                     }
                                 }
                             });
                             row.add_suffix(&del_btn);
                         } else {
                             row.set_tooltip_text(Some(
-                                "Управляется вместе с родительским плагином ниже",
+                                i18n::t("prefs.ext.mcp.managed_by_plugin_tooltip"),
                             ));
                         }
 
@@ -308,20 +323,20 @@ fn build_mcp_group(
         .css_classes(["boxed-list", "pref-add-panel"])
         .build();
     let new_mcp_name = adw::EntryRow::builder()
-        .title("Имя сервера (например, github или sqlite)")
+        .title(i18n::t("prefs.ext.mcp.name_title"))
         .build();
     let new_mcp_cmd = adw::EntryRow::builder()
-        .title("Команда или URL (npx или https://.../mcp)")
+        .title(i18n::t("prefs.ext.mcp.cmd_title"))
         .build();
     let new_mcp_args = adw::EntryRow::builder()
-        .title("Аргументы (через пробел, для stdio)")
+        .title(i18n::t("prefs.ext.mcp.args_title"))
         .build();
     let add_mcp_action_row = adw::ActionRow::builder()
-        .title("Новый MCP-сервер")
-        .subtitle("Сохранится в ~/.gemini/config/mcp_config.json")
+        .title(i18n::t("prefs.ext.mcp.new_row_title"))
+        .subtitle(i18n::t("prefs.ext.mcp.new_row_subtitle"))
         .build();
     let add_mcp_btn = gtk::Button::builder()
-        .label("Сохранить")
+        .label(i18n::t("prefs.ext.mcp.save_btn"))
         .valign(gtk::Align::Center)
         .focus_on_click(false)
         .sensitive(false)
@@ -396,7 +411,7 @@ fn build_mcp_group(
                 return;
             };
             let Some(mcp_path) = global_mcp_config_path() else {
-                toast_cb("Не определён путь HOME для mcp_config.json".into());
+                toast_cb(i18n::t("prefs.ext.mcp.no_home_err").into());
                 return;
             };
             let name = n_row.text().trim().to_string();
@@ -422,12 +437,16 @@ fn build_mcp_group(
                     }
                     rerender(&box_ref, None);
                     cust_cb();
-                    toast_cb(format!(
-                        "MCP «{name}» добавлен (переподключите ACP для активации)"
+                    toast_cb(i18n::tf(
+                        "prefs.ext.mcp.added_toast",
+                        &[("name", &name)],
                     ));
                 }
                 Err(err) => {
-                    toast_cb(format!("Не удалось добавить MCP: {err}"));
+                    toast_cb(i18n::tf(
+                        "prefs.ext.mcp.add_err",
+                        &[("err", &err.to_string())],
+                    ));
                 }
             }
         })
@@ -455,8 +474,8 @@ fn build_skills_group(
     let enabled_count = Rc::new(Cell::new(initial_enabled));
 
     let skills_group = adw::PreferencesGroup::builder()
-        .title("Навыки")
-        .description("Подключаемые инструкции SKILL.md для агента")
+        .title(i18n::t("prefs.ext.skills.group_title"))
+        .description(i18n::t("prefs.ext.skills.group_desc"))
         .build();
 
     let skills_pill = build_header_pill(
@@ -470,7 +489,7 @@ fn build_skills_group(
     skills_group.set_header_suffix(Some(&skills_pill));
 
     let skills_filter = gtk::SearchEntry::builder()
-        .placeholder_text("Поиск навыков по имени или описанию…")
+        .placeholder_text(i18n::t("prefs.ext.skills.search_placeholder"))
         .margin_bottom(8)
         .visible(total_skills > 0)
         .build();
@@ -482,16 +501,16 @@ fn build_skills_group(
         .build();
 
     let no_match_row = adw::ActionRow::builder()
-        .title("Ничего не найдено")
-        .subtitle("Попробуйте изменить запрос фильтра")
+        .title(i18n::t("prefs.ext.skills.no_match_title"))
+        .subtitle(i18n::t("prefs.ext.skills.no_match_subtitle"))
         .visible(false)
         .build();
 
     let mut skill_filter_items: Vec<(gtk::glib::WeakRef<adw::SwitchRow>, String)> = Vec::new();
     if inventory.skills.is_empty() {
         let empty = adw::ActionRow::builder()
-            .title("Навыки не найдены")
-            .subtitle("Проверьте ~/.gemini/config/skills, ~/.agents/skills или .agents/skills")
+            .title(i18n::t("prefs.ext.skills.empty_title"))
+            .subtitle(i18n::t("prefs.ext.skills.empty_subtitle"))
             .build();
         add_row_icon(&empty, "agy-sparkles-symbolic");
         skills_list_box.append(&empty);
@@ -518,7 +537,7 @@ fn build_skills_group(
 
             let preview_btn = gtk::Button::builder()
                 .icon_name("agy-eye-symbolic")
-                .tooltip_text("Открыть SKILL.md в предпросмотре")
+                .tooltip_text(i18n::t("prefs.ext.skills.preview_tooltip"))
                 .valign(gtk::Align::Center)
                 .focus_on_click(false)
                 .css_classes(["flat", "circular"])
@@ -548,7 +567,7 @@ fn build_skills_group(
             row.connect_active_notify(move |sw| {
                 let active = sw.is_active();
                 let Some(path) = target_json.as_deref() else {
-                    toast_cb("Не удалось определить путь к skills.json".into());
+                    toast_cb(i18n::t("prefs.ext.skills.no_path_err").into());
                     return;
                 };
                 match set_skill_enabled(path, &skill_name, active) {
@@ -569,14 +588,23 @@ fn build_skills_group(
                             }
                         }
                         cust_cb();
-                        toast_cb(format!(
-                            "Навык «{}» {} (применится в новой сессии)",
-                            skill_name,
-                            if active { "включён" } else { "отключён" }
-                        ));
+                        if active {
+                            toast_cb(i18n::tf(
+                                "prefs.ext.skills.toggled_on",
+                                &[("name", &skill_name)],
+                            ));
+                        } else {
+                            toast_cb(i18n::tf(
+                                "prefs.ext.skills.toggled_off",
+                                &[("name", &skill_name)],
+                            ));
+                        }
                     }
                     Err(err) => {
-                        toast_cb(format!("Ошибка skills.json: {err}"));
+                        toast_cb(i18n::tf(
+                            "prefs.ext.skills.config_err",
+                            &[("err", &err.to_string())],
+                        ));
                     }
                 }
             });
@@ -621,8 +649,8 @@ fn build_plugins_group(
     ctx: &Rc<PreferencesContext>,
 ) -> adw::PreferencesGroup {
     let plugins_group = adw::PreferencesGroup::builder()
-        .title("Плагины")
-        .description("Пакеты навыков, правил и MCP-серверов")
+        .title(i18n::t("prefs.ext.plugins.group_title"))
+        .description(i18n::t("prefs.ext.plugins.group_desc"))
         .build();
     let count_pill = build_header_pill(&inventory.plugins.len().to_string(), true);
     plugins_group.set_header_suffix(Some(&count_pill));
@@ -630,10 +658,16 @@ fn build_plugins_group(
     for plugin in &inventory.plugins {
         let mut meta = Vec::new();
         if plugin.skills_count > 0 {
-            meta.push(format!("навыков: {}", plugin.skills_count));
+            meta.push(i18n::tn(
+                "prefs.ext.plugins.skills_count",
+                plugin.skills_count,
+            ));
         }
         if plugin.mcp_count > 0 {
-            meta.push(format!("MCP: {}", plugin.mcp_count));
+            meta.push(i18n::tf(
+                "prefs.ext.plugins.mcp_count",
+                &[("n", &plugin.mcp_count.to_string())],
+            ));
         }
         let sub = if plugin.description.is_empty() {
             if meta.is_empty() {
