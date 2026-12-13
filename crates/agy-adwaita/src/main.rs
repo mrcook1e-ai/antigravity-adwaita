@@ -1,5 +1,6 @@
 mod customizations;
 mod fuzzy;
+mod i18n;
 mod icons;
 mod logging;
 mod runtime;
@@ -40,6 +41,7 @@ fn main() -> gtk::glib::ExitCode {
         .cloned()
         .unwrap_or_else(|| "agy-adwaita".to_string());
     let launch_cfg = LaunchConfig::from_args(raw_args);
+    i18n::init_language(launch_cfg.settings.language);
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         mock = launch_cfg.use_mock,

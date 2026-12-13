@@ -55,6 +55,38 @@ impl SandboxMode {
     }
 }
 
+/// Application interface language preference.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LanguagePref {
+    #[default]
+    System,
+    En,
+    Ru,
+    ZhCn,
+}
+
+#[allow(dead_code)]
+impl LanguagePref {
+    pub fn to_index(self) -> u32 {
+        match self {
+            Self::System => 0,
+            Self::En => 1,
+            Self::Ru => 2,
+            Self::ZhCn => 3,
+        }
+    }
+
+    pub fn from_index(idx: u32) -> Self {
+        match idx {
+            1 => Self::En,
+            2 => Self::Ru,
+            3 => Self::ZhCn,
+            _ => Self::System,
+        }
+    }
+}
+
 /// Application desktop/window icon style preference.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -288,6 +320,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub color_scheme: ColorSchemePref,
     #[serde(default)]
+    pub language: LanguagePref,
+    #[serde(default)]
     pub app_icon: AppIconPref,
     #[serde(default)]
     pub chat_width: ChatWidthPref,
@@ -382,6 +416,7 @@ impl Default for AppSettings {
             agent_name: None,
             proxy: detect_default_proxy_config(),
             color_scheme: ColorSchemePref::System,
+            language: LanguagePref::System,
             app_icon: AppIconPref::DarkSquircle,
             chat_width: ChatWidthPref::Standard,
             smooth_streaming: true,

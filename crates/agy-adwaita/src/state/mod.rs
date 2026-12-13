@@ -31,7 +31,7 @@ pub use session::{
 #[allow(unused_imports)]
 pub use settings::{
     AcpProfileKind, AgentModePolicy, AgyCliSettings, AppIconPref, AppSettings, ChatWidthPref,
-    ColorSchemePref, EffortPolicy, LaunchConfig, ModelProviderPolicy, QuotaPollPref,
+    ColorSchemePref, EffortPolicy, LanguagePref, LaunchConfig, ModelProviderPolicy, QuotaPollPref,
     RightModuleId, RightPaneLayout, RightPaneMode, SandboxMode, SendKeyPref, ToolPermissionPolicy,
     default_wire_log_path, detect_default_proxy_config, format_comma_list, parse_cli_path_arg,
     parse_comma_list,
