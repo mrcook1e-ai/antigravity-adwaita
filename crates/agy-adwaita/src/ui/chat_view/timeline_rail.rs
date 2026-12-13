@@ -8,21 +8,25 @@ use libadwaita as adw;
 
 use crate::state::truncate_chars;
 
+const MAX_DRAWN_BG_TICKS: usize = 64;
+
 /// Interactive right-edge vertical timeline rail drawing compact horizontal ticks for each user
 /// turn in the conversation: highlights the currently visible turn, previews prompt text on hover,
 /// and jumps smoothly on click.
 #[derive(Clone)]
 pub(super) struct TimelineRail {
     pub(super) area: gtk::DrawingArea,
-    anchors: Rc<RefCell<Vec<(gtk::Widget, String)>>>,
+    anchors: Rc<RefCell<Vec<(glib::WeakRef<gtk::Widget>, String)>>>,
     active_idx: Rc<Cell<usize>>,
+    sticky_to_bottom: Rc<Cell<bool>>,
 }
 
 #[derive(Clone)]
 pub(super) struct WeakTimelineRail {
     area: glib::WeakRef<gtk::DrawingArea>,
-    anchors: Weak<RefCell<Vec<(gtk::Widget, String)>>>,
+    anchors: Weak<RefCell<Vec<(glib::WeakRef<gtk::Widget>, String)>>>,
     active_idx: Weak<Cell<usize>>,
+    sticky_to_bottom: Weak<Cell<bool>>,
 }
 
 impl WeakTimelineRail {
@@ -31,6 +35,7 @@ impl WeakTimelineRail {
             area: self.area.upgrade()?,
             anchors: self.anchors.upgrade()?,
             active_idx: self.active_idx.upgrade()?,
+            sticky_to_bottom: self.sticky_to_bottom.upgrade()?,
         })
     }
 }
@@ -42,7 +47,8 @@ impl TimelineRail {
         sticky_to_bottom: Rc<Cell<bool>>,
         programmatic_scroll: Rc<Cell<bool>>,
     ) -> Self {
-        let anchors: Rc<RefCell<Vec<(gtk::Widget, String)>>> = Rc::new(RefCell::new(Vec::new()));
+        let anchors: Rc<RefCell<Vec<(glib::WeakRef<gtk::Widget>, String)>>> =
+            Rc::new(RefCell::new(Vec::new()));
         let active_idx = Rc::new(Cell::new(0usize));
         let hover_idx: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
 
@@ -85,37 +91,40 @@ impl TimelineRail {
                 0.0
             };
 
-            let active = act_draw.get();
-            let hovered = hov_draw.get();
+            let active = act_draw.get().min(count - 1);
+            let hovered = hov_draw.get().filter(|&i| i < count);
             let right_edge = width as f64 - 4.0;
+            let stride = (count / MAX_DRAWN_BG_TICKS).max(1);
 
-            for i in 0..count {
-                let cy = pad_y + step * i as f64;
-                let is_active = i == active;
-                let is_hover = hovered == Some(i);
-
-                let (bar_w, bar_h) = if is_active {
-                    (15.0, 3.0)
-                } else if is_hover {
-                    (14.0, 2.5)
-                } else {
-                    (8.0, 2.0)
-                };
-
-                let x = right_edge - bar_w;
-                let y = cy - bar_h / 2.0;
-
-                if is_active {
-                    cr.set_source_rgba(acc_r, acc_g, acc_b, 0.95);
-                } else if is_hover {
-                    cr.set_source_rgba(fg_r, fg_g, fg_b, 0.72);
-                } else {
-                    cr.set_source_rgba(fg_r, fg_g, fg_b, 0.28);
+            for i in (0..count).step_by(stride) {
+                if i == active || hovered == Some(i) {
+                    continue;
                 }
-
-                draw_pill(cr, x, y, bar_w, bar_h);
+                let cy = pad_y + step * i as f64;
+                let bar_w = 8.0;
+                let bar_h = 2.0;
+                cr.set_source_rgba(fg_r, fg_g, fg_b, 0.28);
+                draw_pill(cr, right_edge - bar_w, cy - bar_h / 2.0, bar_w, bar_h);
                 let _ = cr.fill();
             }
+
+            if let Some(i) = hovered
+                && i != active
+            {
+                let cy = pad_y + step * i as f64;
+                let bar_w = 14.0;
+                let bar_h = 2.5;
+                cr.set_source_rgba(fg_r, fg_g, fg_b, 0.72);
+                draw_pill(cr, right_edge - bar_w, cy - bar_h / 2.0, bar_w, bar_h);
+                let _ = cr.fill();
+            }
+
+            let cy = pad_y + step * active as f64;
+            let bar_w = 15.0;
+            let bar_h = 3.0;
+            cr.set_source_rgba(acc_r, acc_g, acc_b, 0.95);
+            draw_pill(cr, right_edge - bar_w, cy - bar_h / 2.0, bar_w, bar_h);
+            let _ = cr.fill();
         });
 
         // Hover tracking + dynamic tooltip with turn prompt snippet
@@ -127,17 +136,15 @@ impl TimelineRail {
             let Some(area_w) = area_m.upgrade() else {
                 return;
             };
-            let list = anc_m.borrow();
-            let idx = y_to_tick_index(y, area_w.height() as f64, list.len());
+            let (idx, snippet) = {
+                let list = anc_m.borrow();
+                let idx = y_to_tick_index(y, area_w.height() as f64, list.len());
+                let snippet = idx.and_then(|i| list.get(i).map(|(_, s)| s.clone()));
+                (idx, snippet)
+            };
             if hov_m.get() != idx {
                 hov_m.set(idx);
-                if let Some(i) = idx {
-                    if let Some((_, snippet)) = list.get(i) {
-                        area_w.set_tooltip_text(Some(snippet));
-                    }
-                } else {
-                    area_w.set_tooltip_text(None);
-                }
+                area_w.set_tooltip_text(snippet.as_deref());
                 area_w.queue_draw();
             }
         });
@@ -169,11 +176,12 @@ impl TimelineRail {
             else {
                 return;
             };
-            let list = anc_c.borrow();
-            let Some(idx) = y_to_tick_index(y, area_w.height() as f64, list.len()) else {
-                return;
+            let target = {
+                let list = anc_c.borrow();
+                y_to_tick_index(y, area_w.height() as f64, list.len())
+                    .and_then(|idx| list.get(idx).and_then(|(w, _)| w.upgrade().map(|wg| (idx, wg))))
             };
-            let Some((widget, _)) = list.get(idx) else {
+            let Some((idx, widget)) = target else {
                 return;
             };
             if let Some(bounds) = widget.compute_bounds(&msg_w) {
@@ -195,6 +203,7 @@ impl TimelineRail {
             area,
             anchors,
             active_idx,
+            sticky_to_bottom,
         }
     }
 
@@ -203,22 +212,26 @@ impl TimelineRail {
             area: self.area.downgrade(),
             anchors: Rc::downgrade(&self.anchors),
             active_idx: Rc::downgrade(&self.active_idx),
+            sticky_to_bottom: Rc::downgrade(&self.sticky_to_bottom),
         }
     }
 
-    pub(super) fn push_turn(&self, widget: gtk::Widget, prompt_text: &str) {
+    pub(super) fn clear(&self) {
+        self.anchors.borrow_mut().clear();
+        self.active_idx.set(0);
+    }
+
+    pub(super) fn push_turn(&self, widget: &gtk::Widget, prompt_text: &str) {
         let collapsed: String = prompt_text.split_whitespace().collect::<Vec<_>>().join(" ");
         let snippet = truncate_chars(&collapsed, 72);
-        let mut list = self.anchors.borrow_mut();
-        list.push((widget, snippet));
-        let count = list.len();
-        drop(list);
+        let count = {
+            let mut list = self.anchors.borrow_mut();
+            list.push((widget.downgrade(), snippet));
+            list.len()
+        };
 
         self.active_idx.set(count.saturating_sub(1));
-        self.area.set_visible(count >= 2);
-        let desired_h = ((count as i32) * 12 + 16).clamp(32, 260);
-        self.area.set_height_request(desired_h);
-        self.area.queue_draw();
+        self.refresh_geometry(count);
     }
 
     pub(super) fn prepend_turns(&self, turns: Vec<(gtk::Widget, String)>) {
@@ -226,11 +239,11 @@ impl TimelineRail {
             return;
         }
         let added = turns.len();
-        let mut formatted: Vec<(gtk::Widget, String)> = turns
+        let mut formatted: Vec<(glib::WeakRef<gtk::Widget>, String)> = turns
             .into_iter()
             .map(|(w, txt)| {
                 let collapsed: String = txt.split_whitespace().collect::<Vec<_>>().join(" ");
-                (w, truncate_chars(&collapsed, 72))
+                (w.downgrade(), truncate_chars(&collapsed, 72))
             })
             .collect();
         let count = {
@@ -240,10 +253,33 @@ impl TimelineRail {
             list.len()
         };
         self.active_idx.set(self.active_idx.get().saturating_add(added));
-        self.area.set_visible(count >= 2);
-        let desired_h = ((count as i32) * 12 + 16).clamp(32, 260);
-        self.area.set_height_request(desired_h);
-        self.area.queue_draw();
+        self.refresh_geometry(count);
+    }
+
+    pub(super) fn remove_widgets(&self, targets: &[gtk::Widget]) {
+        if targets.is_empty() {
+            return;
+        }
+        let (count, next_active) = {
+            let mut list = self.anchors.borrow_mut();
+            let cur_active = self.active_idx.get();
+            let mut adjusted_active = cur_active;
+            let mut idx = 0usize;
+            list.retain(|(w_weak, _)| {
+                let keep = w_weak
+                    .upgrade()
+                    .is_some_and(|w| !targets.iter().any(|t| t == &w));
+                if !keep && idx < cur_active {
+                    adjusted_active = adjusted_active.saturating_sub(1);
+                }
+                idx += 1;
+                keep
+            });
+            let count = list.len();
+            (count, adjusted_active.min(count.saturating_sub(1)))
+        };
+        self.active_idx.set(next_active);
+        self.refresh_geometry(count);
     }
 
     pub(super) fn update_last_turn_label(&self, prompt_text: &str) {
@@ -256,24 +292,43 @@ impl TimelineRail {
 
     pub(super) fn sync_active_from_scroll(&self, vadj: &gtk::Adjustment, messages_box: &gtk::Box) {
         let list = self.anchors.borrow();
-        if list.len() < 2 {
+        let count = list.len();
+        if count < 2 {
             return;
         }
-        let view_top = vadj.value() + 60.0;
-        let mut best_idx = 0usize;
-        for (i, (w, _)) in list.iter().enumerate() {
-            if let Some(bounds) = w.compute_bounds(messages_box) {
-                if (bounds.y() as f64) <= view_top {
-                    best_idx = i;
-                } else {
-                    break;
-                }
+        let best_idx = if self.sticky_to_bottom.get() {
+            count - 1
+        } else {
+            let last_ready = list
+                .last()
+                .and_then(|(w, _)| w.upgrade())
+                .and_then(|w| w.compute_bounds(messages_box))
+                .is_some();
+            if !last_ready {
+                return;
             }
-        }
+            let view_top = vadj.value() + 60.0;
+            let pos = list.partition_point(|(w_weak, _)| {
+                w_weak
+                    .upgrade()
+                    .and_then(|w| w.compute_bounds(messages_box))
+                    .is_some_and(|b| (b.y() as f64) <= view_top)
+            });
+            pos.saturating_sub(1)
+        };
+        drop(list);
+
         if self.active_idx.get() != best_idx {
             self.active_idx.set(best_idx);
             self.area.queue_draw();
         }
+    }
+
+    fn refresh_geometry(&self, count: usize) {
+        self.area.set_visible(count >= 2);
+        let desired_h = ((count as i32) * 12 + 16).clamp(32, 260);
+        self.area.set_height_request(desired_h);
+        self.area.queue_draw();
     }
 }
 
@@ -295,4 +350,19 @@ fn draw_pill(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64) {
     cr.arc(x + w - r, y + r, r, -pi / 2.0, pi / 2.0);
     cr.arc(x + r, y + r, r, pi / 2.0, 3.0 * pi / 2.0);
     cr.close_path();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::y_to_tick_index;
+
+    #[test]
+    fn maps_y_coordinate_to_clamped_tick_index() {
+        assert_eq!(y_to_tick_index(10.0, 100.0, 0), None);
+        assert_eq!(y_to_tick_index(10.0, 100.0, 1), None);
+        assert_eq!(y_to_tick_index(0.0, 100.0, 10), Some(0));
+        assert_eq!(y_to_tick_index(8.0, 100.0, 10), Some(0));
+        assert_eq!(y_to_tick_index(92.0, 100.0, 10), Some(9));
+        assert_eq!(y_to_tick_index(150.0, 100.0, 10), Some(9));
+    }
 }

@@ -30,6 +30,17 @@ pub(super) struct ThoughtBlockWidget {
     full_text: Rc<RefCell<String>>,
     started_at: Instant,
     finished: Rc<Cell<bool>>,
+    timer_source: Rc<RefCell<Option<glib::SourceId>>>,
+    cached_summary: Option<String>,
+    summary_cached_len: usize,
+}
+
+impl Drop for ThoughtBlockWidget {
+    fn drop(&mut self) {
+        if let Some(sid) = self.timer_source.borrow_mut().take() {
+            sid.remove();
+        }
+    }
 }
 
 impl ThoughtBlockWidget {
@@ -97,17 +108,23 @@ impl ThoughtBlockWidget {
         let full_text: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
         let started_at = Instant::now();
         let finished = Rc::new(Cell::new(replayed));
+        let timer_source: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
 
         {
-            let rev_clone = revealer.clone();
-            let icon_clone = disclosure_icon.clone();
-            let host_clone = md_host.clone();
+            let rev_weak = revealer.downgrade();
+            let icon_weak = disclosure_icon.downgrade();
+            let host_weak = md_host.downgrade();
             let md_slot = Rc::clone(&md_view);
             let text_ref = Rc::clone(&full_text);
             let fin_ref = Rc::clone(&finished);
             let cb = callbacks;
             toggle_btn.connect_clicked(move |_| {
-                let next = !rev_clone.reveals_child();
+                let (Some(rev_w), Some(icon_w), Some(host_w)) =
+                    (rev_weak.upgrade(), icon_weak.upgrade(), host_weak.upgrade())
+                else {
+                    return;
+                };
+                let next = !rev_w.reveals_child();
                 if next && md_slot.borrow().is_none() {
                     let mut view = MarkdownView::new(cb.clone());
                     let raw = text_ref.borrow();
@@ -119,11 +136,11 @@ impl ThoughtBlockWidget {
                             view.flush();
                         }
                     }
-                    host_clone.append(view.widget());
+                    host_w.append(view.widget());
                     *md_slot.borrow_mut() = Some(view);
                 }
-                rev_clone.set_reveal_child(next);
-                icon_clone.set_icon_name(Some(if next {
+                rev_w.set_reveal_child(next);
+                icon_w.set_icon_name(Some(if next {
                     "agy-chevron-down-symbolic"
                 } else {
                     "agy-chevron-right-symbolic"
@@ -134,22 +151,44 @@ impl ThoughtBlockWidget {
         container.append(&toggle_btn);
         container.append(&revealer);
 
+        {
+            let fin_destroy = Rc::clone(&finished);
+            let timer_destroy = Rc::clone(&timer_source);
+            container.connect_destroy(move |_| {
+                fin_destroy.set(true);
+                if let Some(sid) = timer_destroy.borrow_mut().take() {
+                    sid.remove();
+                }
+            });
+        }
+
         if !replayed {
             let finished_ref = Rc::clone(&finished);
             let label_weak = header_label.downgrade();
-            glib::timeout_add_local(Duration::from_millis(THOUGHT_TICK_INTERVAL_MS), move || {
-                if finished_ref.get() {
-                    return glib::ControlFlow::Break;
-                }
-                let Some(lbl) = label_weak.upgrade() else {
-                    return glib::ControlFlow::Break;
-                };
-                let secs = started_at.elapsed().as_secs_f32();
-                if secs >= 0.1 {
-                    lbl.set_label(&format!("Размышляет… {secs:.1}с"));
-                }
-                glib::ControlFlow::Continue
-            });
+            let timer_slot = Rc::downgrade(&timer_source);
+            let sid =
+                glib::timeout_add_local(Duration::from_millis(THOUGHT_TICK_INTERVAL_MS), move || {
+                    if finished_ref.get() {
+                        if let Some(slot) = timer_slot.upgrade() {
+                            *slot.borrow_mut() = None;
+                        }
+                        return glib::ControlFlow::Break;
+                    }
+                    let Some(lbl) = label_weak.upgrade() else {
+                        if let Some(slot) = timer_slot.upgrade() {
+                            *slot.borrow_mut() = None;
+                        }
+                        return glib::ControlFlow::Break;
+                    };
+                    if lbl.is_mapped() {
+                        let secs = started_at.elapsed().as_secs_f32();
+                        if secs >= 0.1 {
+                            lbl.set_label(&format!("Размышляет… {secs:.1}с"));
+                        }
+                    }
+                    glib::ControlFlow::Continue
+                });
+            *timer_source.borrow_mut() = Some(sid);
         }
 
         Self {
@@ -163,6 +202,9 @@ impl ThoughtBlockWidget {
             full_text,
             started_at,
             finished,
+            timer_source,
+            cached_summary: None,
+            summary_cached_len: 0,
         }
     }
 
@@ -191,6 +233,9 @@ impl ThoughtBlockWidget {
         if self.finished.get() {
             return;
         }
+        if let Some(sid) = self.timer_source.borrow_mut().take() {
+            sid.remove();
+        }
         if let Some(view) = self.md_view.borrow_mut().as_mut() {
             view.finish();
         }
@@ -210,18 +255,25 @@ impl ThoughtBlockWidget {
 
     /// Returns the last non-empty meaningful line or heading from the thought stream,
     /// useful for live status indicators such as `TaskActivityCard`.
-    pub(super) fn latest_summary_line(&self) -> Option<String> {
+    pub(super) fn latest_summary_line(&mut self) -> Option<String> {
         let text = self.full_text.borrow();
-        let src = if text.len() > SUMMARY_TAIL_SCAN_BYTES {
-            let mut start = text.len() - SUMMARY_TAIL_SCAN_BYTES;
-            while start < text.len() && !text.is_char_boundary(start) {
+        let len = text.len();
+        if len == self.summary_cached_len {
+            return self.cached_summary.clone();
+        }
+        let src = if len > SUMMARY_TAIL_SCAN_BYTES {
+            let mut start = len - SUMMARY_TAIL_SCAN_BYTES;
+            while start < len && !text.is_char_boundary(start) {
                 start += 1;
             }
             &text[start..]
         } else {
             text.as_str()
         };
-        extract_latest_summary_line(src)
+        let next = extract_latest_summary_line(src);
+        self.summary_cached_len = len;
+        self.cached_summary = next.clone();
+        next
     }
 }
 

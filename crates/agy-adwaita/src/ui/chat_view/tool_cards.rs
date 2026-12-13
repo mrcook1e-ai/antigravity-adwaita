@@ -22,6 +22,7 @@ use super::media_card::{
 
 const MAX_INLINE_DIFF_LINES: usize = 14;
 const MAX_INLINE_OUTPUT_CHARS: usize = 600;
+const MAX_INLINE_TERMINAL_CHARS: usize = 16 * 1024;
 pub(super) const MAX_STORED_OUTPUT_BYTES: usize = 256 * 1024;
 pub(super) const MAX_STORED_DIFF_BYTES: usize = 512 * 1024;
 
@@ -65,8 +66,6 @@ pub(super) fn count_diff_lines_fast(old_text: &str, new_text: &str) -> (usize, u
 
 enum DeferredBodyChunk {
     Diff {
-        old_text: String,
-        new_text: String,
         preview: PreviewItem,
     },
     Terminal {
@@ -288,30 +287,35 @@ impl StandaloneToolCard {
         let pending_body: Rc<RefCell<Option<Vec<DeferredBodyChunk>>>> =
             Rc::new(RefCell::new(None));
 
-        let rev_clone = revealer.clone();
-        let chev_clone = chevron.clone();
-        let body_clone = body_box.clone();
+        let rev_weak = revealer.downgrade();
+        let chev_weak = chevron.downgrade();
+        let body_weak = body_box.downgrade();
         let pending_clone = Rc::clone(&pending_body);
         let latest_prev_for_toggle = Rc::clone(&latest_preview);
         let on_open_for_toggle = on_open_preview.clone();
         let on_reg_for_toggle = Rc::clone(&on_register_object);
         toggle_btn.connect_clicked(move |_| {
+            let (Some(rev_w), Some(chev_w), Some(body_w)) =
+                (rev_weak.upgrade(), chev_weak.upgrade(), body_weak.upgrade())
+            else {
+                return;
+            };
             let has_pending = pending_clone.borrow().is_some();
-            if body_clone.first_child().is_none() && !has_pending {
+            if body_w.first_child().is_none() && !has_pending {
                 return;
             }
-            let next = !rev_clone.reveals_child();
+            let next = !rev_w.reveals_child();
             if next && let Some(chunks) = pending_clone.borrow_mut().take() {
                 materialize_body_chunks(
-                    &body_clone,
+                    &body_w,
                     chunks,
                     &latest_prev_for_toggle,
                     &on_open_for_toggle,
                     &on_reg_for_toggle,
                 );
             }
-            rev_clone.set_reveal_child(next);
-            chev_clone.set_icon_name(Some(if next {
+            rev_w.set_reveal_child(next);
+            chev_w.set_icon_name(Some(if next {
                 "agy-chevron-down-symbolic"
             } else {
                 "agy-chevron-right-symbolic"
@@ -349,9 +353,10 @@ impl StandaloneToolCard {
             is_failed: Rc::new(Cell::new(false)),
         };
 
-        // Pre-register file path if known even before diff content arrives
+        // Pre-register file path if known even before diff content arrives (without main-thread stat()).
         if let Some(file_path) = extract_tool_file_path(info, session_cwd)
-            && file_path.is_file()
+            && !file_path.as_os_str().is_empty()
+            && !file_path.to_str().is_some_and(|s| s.ends_with('/'))
         {
             let item = PreviewItem {
                 id: format!("tool:{}", info.tool_call_id),
@@ -470,7 +475,7 @@ impl StandaloneToolCard {
 
         let chunks = vec![DeferredBodyChunk::Terminal {
             cmd_label: truncate_chars(&cmd, 56),
-            output: capped,
+            output: cap_utf8_bytes(&capped, MAX_INLINE_TERMINAL_CHARS),
             exit_code,
             failed,
         }];
@@ -555,16 +560,14 @@ impl StandaloneToolCard {
                         badge,
                         kind: PreviewObjectKind::Diff {
                             path: path.clone(),
-                            old_text: old_capped.clone(),
-                            new_text: new_capped.clone(),
+                            old_text: old_capped,
+                            new_text: new_capped,
                             added,
                             removed,
                         },
                     };
 
                     chunks.push(DeferredBodyChunk::Diff {
-                        old_text: old_capped,
-                        new_text: new_capped,
                         preview: preview_obj.clone(),
                     });
 
@@ -615,7 +618,7 @@ impl StandaloneToolCard {
                                         .unwrap_or_else(|| self.title_label.label().to_string());
                                     chunks.push(DeferredBodyChunk::Terminal {
                                         cmd_label: truncate_chars(&cmd_lbl, 56),
-                                        output: cap_utf8_bytes(trimmed, MAX_STORED_OUTPUT_BYTES),
+                                        output: cap_utf8_bytes(trimmed, MAX_INLINE_TERMINAL_CHARS),
                                         exit_code: inferred_exit_code,
                                         failed: self.is_failed.get(),
                                     });
@@ -650,7 +653,7 @@ impl StandaloneToolCard {
                             }
                             chunks.push(DeferredBodyChunk::Terminal {
                                 cmd_label: truncate_chars(&cmd_lbl, 56),
-                                output: capped,
+                                output: cap_utf8_bytes(&capped, MAX_INLINE_TERMINAL_CHARS),
                                 exit_code,
                                 failed: self.is_failed.get() || exit_code.is_some_and(|c| c != 0),
                             });
@@ -762,13 +765,15 @@ fn materialize_body_chunks(
     }
     for chunk in chunks {
         match chunk {
-            DeferredBodyChunk::Diff {
-                old_text,
-                new_text,
-                preview,
-            } => {
+            DeferredBodyChunk::Diff { preview } => {
+                let (old_text, new_text) = match &preview.kind {
+                    PreviewObjectKind::Diff {
+                        old_text, new_text, ..
+                    } => (old_text.as_str(), new_text.as_str()),
+                    _ => ("", ""),
+                };
                 let (diff_widget, _added, _removed, was_truncated) =
-                    build_inline_diff_widget(&old_text, &new_text);
+                    build_inline_diff_widget(old_text, new_text);
                 body_box.append(&diff_widget);
                 if was_truncated
                     && let Some(open_cb) = on_open_preview.clone()
@@ -969,7 +974,27 @@ pub(super) fn build_inline_diff_widget(
     old_text: &str,
     new_text: &str,
 ) -> (gtk::ScrolledWindow, usize, usize, bool) {
-    let diff = TextDiff::from_lines(old_text, new_text);
+    let old_capped = if old_text.len() > MAX_STORED_DIFF_BYTES {
+        cap_utf8_bytes(old_text, MAX_STORED_DIFF_BYTES)
+    } else {
+        String::new()
+    };
+    let new_capped = if new_text.len() > MAX_STORED_DIFF_BYTES {
+        cap_utf8_bytes(new_text, MAX_STORED_DIFF_BYTES)
+    } else {
+        String::new()
+    };
+    let old_src = if old_capped.is_empty() {
+        old_text
+    } else {
+        &old_capped
+    };
+    let new_src = if new_capped.is_empty() {
+        new_text
+    } else {
+        &new_capped
+    };
+    let diff = TextDiff::from_lines(old_src, new_src);
     let vbox = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(0)
@@ -1167,6 +1192,180 @@ pub(super) fn permission_preview_text(req: &PermissionRequest) -> Option<String>
         }
     }
     None
+}
+
+pub(super) fn compact_tool_call_content(items: &[ToolCallContent]) -> Vec<ToolCallContent> {
+    items
+        .iter()
+        .map(|item| match item {
+            ToolCallContent::Diff {
+                path,
+                old_text,
+                new_text,
+            } => ToolCallContent::Diff {
+                path: path.clone(),
+                old_text: old_text
+                    .as_deref()
+                    .map(|s| cap_utf8_bytes(s, MAX_STORED_DIFF_BYTES)),
+                new_text: cap_utf8_bytes(new_text, MAX_STORED_DIFF_BYTES),
+            },
+            ToolCallContent::Content { content } => match content {
+                ContentBlock::Text {
+                    text,
+                    annotations,
+                    meta,
+                } => ToolCallContent::Content {
+                    content: ContentBlock::Text {
+                        text: cap_utf8_bytes(text, MAX_STORED_OUTPUT_BYTES),
+                        annotations: annotations.clone(),
+                        meta: meta.clone(),
+                    },
+                },
+                other => ToolCallContent::Content {
+                    content: other.clone(),
+                },
+            },
+            other => other.clone(),
+        })
+        .collect()
+}
+
+pub(super) fn compact_json_value(val: &serde_json::Value) -> serde_json::Value {
+    match val {
+        serde_json::Value::String(s) if s.len() > MAX_STORED_OUTPUT_BYTES => {
+            serde_json::Value::String(cap_utf8_bytes(s, MAX_STORED_OUTPUT_BYTES))
+        }
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(k.clone(), compact_json_value(v));
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(arr) => {
+            serde_json::Value::Array(arr.iter().map(compact_json_value).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+pub(super) fn compact_tool_call_info(info: &ToolCallInfo) -> ToolCallInfo {
+    ToolCallInfo {
+        tool_call_id: info.tool_call_id.clone(),
+        title: info.title.clone(),
+        kind: info.kind.clone(),
+        status: info.status.clone(),
+        content: compact_tool_call_content(&info.content),
+        locations: info.locations.clone(),
+        raw_input: info.raw_input.as_ref().map(compact_json_value),
+        raw_output: info.raw_output.as_ref().map(compact_json_value),
+        extra: info
+            .extra
+            .iter()
+            .map(|(k, v)| (k.clone(), compact_json_value(v)))
+            .collect(),
+    }
+}
+
+pub(super) fn compact_tool_call_update_info(update: &ToolCallUpdateInfo) -> ToolCallUpdateInfo {
+    ToolCallUpdateInfo {
+        tool_call_id: update.tool_call_id.clone(),
+        title: update.title.clone(),
+        kind: update.kind.clone(),
+        status: update.status.clone(),
+        content: update.content.as_deref().map(compact_tool_call_content),
+        locations: update.locations.clone(),
+        raw_input: update.raw_input.as_ref().map(compact_json_value),
+        raw_output: update.raw_output.as_ref().map(compact_json_value),
+        extra: update
+            .extra
+            .iter()
+            .map(|(k, v)| (k.clone(), compact_json_value(v)))
+            .collect(),
+    }
+}
+
+pub(super) fn merge_tool_call_update(info: &mut ToolCallInfo, update: &ToolCallUpdateInfo) {
+    if let Some(kind) = &update.kind {
+        info.kind = Some(kind.clone());
+    }
+    if let Some(title) = &update.title {
+        let trimmed = title.trim();
+        if !trimmed.is_empty()
+            && (!matches!(info.kind, Some(ToolKind::Execute)) || info.title.trim().is_empty())
+        {
+            info.title = title.clone();
+        }
+    }
+    if let Some(status) = &update.status {
+        info.status = Some(status.clone());
+    }
+    if let Some(content) = &update.content
+        && !content.is_empty()
+    {
+        info.content = compact_tool_call_content(content);
+    }
+    if let Some(locations) = &update.locations
+        && !locations.is_empty()
+    {
+        info.locations = locations.clone();
+    }
+    if let Some(raw_input) = &update.raw_input {
+        info.raw_input = Some(compact_json_value(raw_input));
+    }
+    if let Some(raw_output) = &update.raw_output
+        && (!raw_output.is_null() || info.raw_output.is_none())
+    {
+        info.raw_output = Some(compact_json_value(raw_output));
+    }
+    for (k, v) in &update.extra {
+        info.extra.insert(k.clone(), compact_json_value(v));
+    }
+}
+
+pub(super) fn merge_tool_call_update_into_update(
+    target: &mut ToolCallUpdateInfo,
+    update: ToolCallUpdateInfo,
+) {
+    if let Some(kind) = update.kind {
+        target.kind = Some(kind);
+    }
+    if let Some(title) = update.title
+        && !title.trim().is_empty()
+    {
+        let is_cmd = matches!(target.kind, Some(ToolKind::Execute));
+        let has_title = target
+            .title
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty());
+        if !is_cmd || !has_title {
+            target.title = Some(title);
+        }
+    }
+    if let Some(status) = update.status {
+        target.status = Some(status);
+    }
+    if let Some(content) = update.content
+        && !content.is_empty()
+    {
+        target.content = Some(compact_tool_call_content(&content));
+    }
+    if let Some(locations) = update.locations
+        && !locations.is_empty()
+    {
+        target.locations = Some(locations);
+    }
+    if let Some(raw_input) = update.raw_input {
+        target.raw_input = Some(compact_json_value(&raw_input));
+    }
+    if let Some(raw_output) = update.raw_output
+        && (!raw_output.is_null() || target.raw_output.is_none())
+    {
+        target.raw_output = Some(compact_json_value(&raw_output));
+    }
+    for (k, v) in update.extra {
+        target.extra.insert(k, compact_json_value(&v));
+    }
 }
 
 pub(super) fn tool_kind_icon(kind: Option<&ToolKind>, title: &str) -> &'static str {

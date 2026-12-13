@@ -13,11 +13,11 @@ mod tool_cards;
 mod updates;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
-use agy_acp::{SessionUpdate, StopReason, TokenUsage};
+use agy_acp::{ContentBlock, SessionUpdate, StopReason, TokenUsage};
 use gtk4 as gtk;
 use gtk::gdk;
 use gtk::glib;
@@ -31,11 +31,13 @@ use crate::state::{
 use crate::ui::markdown::{MarkdownCallbacks, MarkdownView};
 
 use self::replay::{
-    REPLAY_INITIAL_VISIBLE_TURNS, REPLAY_LOAD_OLDER_BATCH, partition_replay_turns,
-    split_replay_into_turns,
+    REPLAY_CHUNK_BUDGET_MS, REPLAY_IMMEDIATE_VISIBLE_TURNS, REPLAY_INITIAL_VISIBLE_TURNS,
+    REPLAY_LOAD_OLDER_BATCH, ReplayAccumulator, partition_replay_turns, split_replay_into_turns,
 };
 use self::subagent_dock::{SubagentCornerDock, WeakSubagentCornerDock};
-use self::subagent_parser::SubagentToolRole;
+use self::subagent_parser::{
+    SubagentToolRole, apply_subagent_action, apply_subagent_update, parse_subagent_tool_call,
+};
 use self::swarm_card::InlineSwarmCard;
 use self::task_card::TaskActivityCard;
 use self::thought::ThoughtBlockWidget;
@@ -49,14 +51,43 @@ pub use self::subagent_parser::{
 
 const SMOOTH_STREAM_FRAME_MS: u64 = 16;
 const MAX_CACHED_PREVIEW_ITEMS: usize = 160;
+pub(super) const MAX_MOUNTED_TURNS: usize = 30;
 
 enum ToolHandle {
     TaskActivity {
-        card: Rc<RefCell<TaskActivityCard>>,
+        card: Weak<RefCell<TaskActivityCard>>,
     },
     SubagentControl(SubagentToolRole),
     TodoCheckpoint,
     Clarification,
+}
+
+enum TurnArchive {
+    Recorded(ReplayAccumulator),
+    Snapshot(Vec<SessionUpdate>),
+}
+
+impl TurnArchive {
+    fn push_live(&mut self, update: SessionUpdate) {
+        if let Self::Recorded(acc) = self {
+            acc.push(update);
+        }
+    }
+
+    fn into_updates(self) -> Vec<SessionUpdate> {
+        match self {
+            Self::Recorded(mut acc) => acc.take_updates(),
+            Self::Snapshot(v) => v,
+        }
+    }
+}
+
+pub(super) struct MountedTurn {
+    pub(super) root: gtk::Box,
+    pub(super) anchor_widget: Option<glib::WeakRef<gtk::Widget>>,
+    pub(super) tool_call_ids: Vec<String>,
+    archive: TurnArchive,
+    pub(super) finalized: bool,
 }
 
 struct UserReplayBlock {
@@ -78,8 +109,7 @@ struct ChatState {
     active_task_card: Option<Rc<RefCell<TaskActivityCard>>>,
     turn_task_cards: Vec<Rc<RefCell<TaskActivityCard>>>,
     active_swarm_card: Option<InlineSwarmCard>,
-    swarm_cards: Vec<InlineSwarmCard>,
-    thought_containers: Vec<gtk::Box>,
+    thought_containers: Vec<glib::WeakRef<gtk::Box>>,
     last_turn_markdown: String,
     tool_handles: HashMap<String, ToolHandle>,
     subagents: Vec<SubagentItem>,
@@ -93,9 +123,20 @@ struct ChatState {
     dirty_objects: bool,
     dirty_todos: bool,
     dirty_subagents: bool,
-    pending_replay: Vec<SessionUpdate>,
+    pending_replay: ReplayAccumulator,
+    pending_visible_turns: Vec<Vec<SessionUpdate>>,
+    pending_older_batch: Vec<Vec<SessionUpdate>>,
     archived_older_turns: Vec<Vec<SessionUpdate>>,
+    mounted_turns: VecDeque<MountedTurn>,
+    replay_gen: u64,
+    turn_gen: u64,
     pacer_running: bool,
+    pacer_source: Option<glib::SourceId>,
+    chunk_mount_source: Option<glib::SourceId>,
+    scroll_anchor_source: Option<glib::SourceId>,
+    scroll_anchor_handler: Option<glib::SignalHandlerId>,
+    vadj_value_handler: Option<glib::SignalHandlerId>,
+    vadj_upper_handler: Option<glib::SignalHandlerId>,
     pending_finish: Option<(StopReason, Option<TokenUsage>)>,
 }
 
@@ -321,7 +362,6 @@ impl ChatView {
                 active_task_card: None,
                 turn_task_cards: Vec::new(),
                 active_swarm_card: None,
-                swarm_cards: Vec::new(),
                 thought_containers: Vec::new(),
                 last_turn_markdown: String::new(),
                 tool_handles: HashMap::new(),
@@ -336,9 +376,20 @@ impl ChatView {
                 dirty_objects: false,
                 dirty_todos: false,
                 dirty_subagents: false,
-                pending_replay: Vec::new(),
+                pending_replay: ReplayAccumulator::new(),
+                pending_visible_turns: Vec::new(),
+                pending_older_batch: Vec::new(),
                 archived_older_turns: Vec::new(),
+                mounted_turns: VecDeque::new(),
+                replay_gen: 0,
+                turn_gen: 0,
                 pacer_running: false,
+                pacer_source: None,
+                chunk_mount_source: None,
+                scroll_anchor_source: None,
+                scroll_anchor_handler: None,
+                vadj_value_handler: None,
+                vadj_upper_handler: None,
                 pending_finish: None,
             })),
         };
@@ -351,7 +402,75 @@ impl ChatView {
             });
         }
         view.wire_scroll();
+        view.wire_destroy_cleanup();
         view
+    }
+
+    fn wire_destroy_cleanup(&self) {
+        let state_weak = Rc::downgrade(&self.state);
+        let shared_weak = Rc::downgrade(&self.shared);
+        let timeline_weak = self.timeline.downgrade();
+        let vadj_weak = self.scrolled.vadjustment().downgrade();
+        self.root.connect_destroy(move |_| {
+            if let Some(tl) = timeline_weak.upgrade() {
+                tl.clear();
+            }
+            if let Some(sh) = shared_weak.upgrade() {
+                sh.loading_older.set(false);
+            }
+            let Some(st_rc) = state_weak.upgrade() else {
+                return;
+            };
+            let Ok(mut st) = st_rc.try_borrow_mut() else {
+                return;
+            };
+            st.replay_gen = st.replay_gen.wrapping_add(1);
+            st.turn_gen = st.turn_gen.wrapping_add(1);
+            st.pacer_running = false;
+            if let Some(sid) = st.pacer_source.take() {
+                sid.remove();
+            }
+            if let Some(sid) = st.chunk_mount_source.take() {
+                sid.remove();
+            }
+            if let Some(sid) = st.scroll_anchor_source.take() {
+                sid.remove();
+            }
+            if let Some(adj) = vadj_weak.upgrade() {
+                if let Some(hid) = st.scroll_anchor_handler.take() {
+                    adj.disconnect(hid);
+                }
+                if let Some(hid) = st.vadj_value_handler.take() {
+                    adj.disconnect(hid);
+                }
+                if let Some(hid) = st.vadj_upper_handler.take() {
+                    adj.disconnect(hid);
+                }
+            } else {
+                st.scroll_anchor_handler = None;
+                st.vadj_value_handler = None;
+                st.vadj_upper_handler = None;
+            }
+            st.active_user_replay = None;
+            st.active_thought = None;
+            st.active_assistant = None;
+            st.active_task_card = None;
+            st.turn_task_cards.clear();
+            st.active_swarm_card = None;
+            st.thought_containers.clear();
+            st.last_turn_markdown.clear();
+            st.tool_handles.clear();
+            st.subagents.clear();
+            st.latest_todos.clear();
+            st.preview_items.clear();
+            st.loading_skeleton = None;
+            st.pending_replay.clear();
+            st.pending_visible_turns.clear();
+            st.pending_older_batch.clear();
+            st.archived_older_turns.clear();
+            st.mounted_turns.clear();
+            st.pending_finish = None;
+        });
     }
 
     pub(super) fn downgrade(&self) -> WeakChatView {
@@ -409,19 +528,55 @@ impl ChatView {
         self.clamp.set_maximum_size(max_width);
         self.shared.smooth_streaming.set(smooth_streaming);
         self.shared.show_thinking.set(show_thinking);
-        let st = self.state.borrow();
-        for box_widget in &st.thought_containers {
+        let containers: Vec<gtk::Box> = {
+            let mut st = self.state.borrow_mut();
+            let mut live = Vec::with_capacity(st.thought_containers.len());
+            st.thought_containers.retain(|weak_box| {
+                if let Some(b) = weak_box.upgrade() {
+                    live.push(b);
+                    true
+                } else {
+                    false
+                }
+            });
+            live
+        };
+        for box_widget in containers {
             box_widget.set_visible(show_thinking);
         }
         if !smooth_streaming {
-            drop(st);
             self.flush_now();
         }
+    }
+
+    fn cancel_background_mounts(&self) {
+        let (chunk_src, anchor_src, anchor_hid) = {
+            let mut st = self.state.borrow_mut();
+            st.replay_gen = st.replay_gen.wrapping_add(1);
+            st.pending_visible_turns.clear();
+            st.pending_older_batch.clear();
+            (
+                st.chunk_mount_source.take(),
+                st.scroll_anchor_source.take(),
+                st.scroll_anchor_handler.take(),
+            )
+        };
+        if let Some(sid) = chunk_src {
+            sid.remove();
+        }
+        if let Some(sid) = anchor_src {
+            sid.remove();
+        }
+        if let Some(hid) = anchor_hid {
+            self.scrolled.vadjustment().disconnect(hid);
+        }
+        self.shared.loading_older.set(false);
     }
 
     /// Aborts an active history replay (e.g. on `SessionLoadError`), discarding buffered
     /// partial updates and removing the loading skeleton cleanly.
     pub fn abort_replay(&self) {
+        self.cancel_background_mounts();
         let loading_root = {
             let mut st = self.state.borrow_mut();
             st.replaying = false;
@@ -433,27 +588,44 @@ impl ChatView {
         if let Some(row) = loading_root {
             self.messages_box.remove(&row);
         }
+        self.refresh_load_older_banner();
     }
 
     /// Enables or disables non-animated history replay mode (used while `session/load` streams past messages).
     pub fn set_replaying(&self, replaying: bool) {
         if replaying {
-            let mut st = self.state.borrow_mut();
-            st.replaying = true;
-            if st.loading_skeleton.is_none() {
+            self.cancel_background_mounts();
+            let need_skeleton = {
+                let mut st = self.state.borrow_mut();
+                st.replaying = true;
+                st.loading_skeleton.is_none()
+            };
+            if need_skeleton {
                 let skeleton = build_chat_loading_skeleton();
-                self.messages_box.append(&skeleton.root);
-                st.loading_skeleton = Some(skeleton);
+                let root = skeleton.root.clone();
+                let mut inserted = false;
+                {
+                    let mut st = self.state.borrow_mut();
+                    if st.replaying && st.loading_skeleton.is_none() {
+                        st.loading_skeleton = Some(skeleton);
+                        inserted = true;
+                    }
+                }
+                if inserted {
+                    self.messages_box.append(&root);
+                }
             }
         } else {
-            let (was_replaying, loading_root, buffered) = {
+            let (was_replaying, loading_root, buffered, replay_gen) = {
                 let mut st = self.state.borrow_mut();
                 let was = st.replaying;
                 st.replaying = false;
+                st.replay_gen = st.replay_gen.wrapping_add(1);
                 (
                     was,
                     st.loading_skeleton.take().map(|s| s.root),
-                    std::mem::take(&mut st.pending_replay),
+                    st.pending_replay.take_updates(),
+                    st.replay_gen,
                 )
             };
             if let Some(row) = loading_root {
@@ -462,25 +634,44 @@ impl ChatView {
 
             if was_replaying && !buffered.is_empty() {
                 let turns = split_replay_into_turns(buffered);
-                let (archived, visible) =
+                let (archived, mut visible) =
                     partition_replay_turns(turns, REPLAY_INITIAL_VISIBLE_TURNS);
+
+                let split_immediate = visible
+                    .len()
+                    .saturating_sub(REPLAY_IMMEDIATE_VISIBLE_TURNS);
+                let immediate_turns = visible.split_off(split_immediate);
+                let deferred_visible = visible;
+
+                self.prescan_replay_metadata(&deferred_visible);
+
                 {
                     let mut st = self.state.borrow_mut();
                     st.archived_older_turns = archived;
+                    st.pending_visible_turns = deferred_visible;
                     st.suppress_callbacks = true;
                 }
                 self.refresh_load_older_banner();
 
-                for turn in visible {
-                    for upd in turn {
-                        self.apply_session_update_into(&self.messages_box, upd, true, None);
+                for turn in immediate_turns {
+                    let mounted = self.mount_single_replay_turn(turn, false);
+                    let anchor_info = mounted.anchor_widget.as_ref().and_then(|w| {
+                        w.upgrade().map(|widget| {
+                            let label = extract_turn_snippet(&mounted.archive);
+                            (widget, label)
+                        })
+                    });
+                    self.messages_box.append(&mounted.root);
+                    self.state.borrow_mut().mounted_turns.push_back(mounted);
+                    if let Some((w, snippet)) = anchor_info {
+                        self.timeline.push_turn(&w, &snippet);
                     }
                 }
+            } else {
+                self.finalize_active_turn_blocks();
             }
 
-            self.finalize_active_turn_blocks();
-
-            let (tail_md, dirty_objects, dirty_todos, dirty_subagents, todos, subagents, swarm_title, swarm_card) = {
+            let (dirty_objects, dirty_todos, dirty_subagents, todos, subagents, swarm_title) = {
                 let mut st = self.state.borrow_mut();
                 st.suppress_callbacks = false;
                 st.active_user_replay = None;
@@ -492,28 +683,16 @@ impl ChatView {
                     }
                 }
                 (
-                    std::mem::take(&mut st.last_turn_markdown),
                     std::mem::take(&mut st.dirty_objects),
                     std::mem::take(&mut st.dirty_todos),
                     std::mem::take(&mut st.dirty_subagents),
                     st.latest_todos.clone(),
                     st.subagents.clone(),
                     st.swarm_title.clone(),
-                    st.active_swarm_card.clone(),
                 )
             };
 
-            if was_replaying {
-                self.append_turn_recap_if_applicable(&self.messages_box);
-                if !tail_md.is_empty() {
-                    self.append_turn_meta_row(&self.messages_box, tail_md, None);
-                }
-            }
-
             if dirty_subagents {
-                if let Some(sc) = swarm_card {
-                    sc.render(&subagents, swarm_title.as_deref(), true);
-                }
                 self.subagent_dock
                     .render(&subagents, swarm_title.as_deref(), true);
                 (self.shared.on_subagents_changed)(subagents);
@@ -527,52 +706,76 @@ impl ChatView {
 
             self.shared.sticky_to_bottom.set(true);
             self.scroll_to_bottom();
+            self.schedule_chunk_mount(replay_gen);
         }
     }
 
-    fn refresh_load_older_banner(&self) {
-        let remaining = self.state.borrow().archived_older_turns.len();
-        if remaining > 0 {
-            let next_batch = remaining.min(REPLAY_LOAD_OLDER_BATCH);
-            self.load_older_label.set_label(&format!(
-                "Показать более ранние (+{next_batch} из {remaining})"
-            ));
-            self.load_older_btn.set_visible(true);
-            self.earlier_container.set_visible(true);
-        } else {
-            self.load_older_btn.set_visible(false);
-        }
-    }
-
-    fn load_next_archived_batch(&self) {
-        if self.shared.loading_older.replace(true) {
+    fn prescan_replay_metadata(&self, turns: &[Vec<SessionUpdate>]) {
+        if turns.is_empty() {
             return;
         }
-        let batch: Vec<Vec<SessionUpdate>> = {
-            let mut st = self.state.borrow_mut();
-            let len = st.archived_older_turns.len();
-            if len == 0 {
-                self.shared.loading_older.set(false);
-                return;
+        let mut st_guard = self.state.borrow_mut();
+        let st = &mut *st_guard;
+        let mut temp_handles: HashMap<String, SubagentToolRole> = HashMap::new();
+        for turn in turns {
+            for upd in turn {
+                match upd {
+                    SessionUpdate::Plan { entries } => {
+                        st.latest_todos = extract_todos_from_plan(entries);
+                        st.dirty_todos = true;
+                    }
+                    SessionUpdate::ToolCall(info) => {
+                        if let Some(todos) =
+                            extract_todos_from_tool_call(&info.title, info.raw_input.as_ref())
+                        {
+                            st.latest_todos = todos;
+                            st.dirty_todos = true;
+                        } else if let Some(action) =
+                            parse_subagent_tool_call(info, &self.shared.session_id, true)
+                        {
+                            let role = apply_subagent_action(
+                                &mut st.subagents,
+                                &mut st.swarm_title,
+                                action,
+                                info,
+                                true,
+                            );
+                            temp_handles.insert(info.tool_call_id.clone(), role);
+                            st.dirty_subagents = true;
+                        }
+                    }
+                    SessionUpdate::ToolCallUpdate(upd_info) => {
+                        if let Some(role) = temp_handles.get(&upd_info.tool_call_id) {
+                            apply_subagent_update(
+                                &mut st.subagents,
+                                &mut st.swarm_title,
+                                role,
+                                upd_info,
+                                true,
+                            );
+                            st.dirty_subagents = true;
+                        }
+                    }
+                    _ => {}
+                }
             }
-            let start = len.saturating_sub(REPLAY_LOAD_OLDER_BATCH);
-            st.archived_older_turns.split_off(start)
-        };
+        }
+    }
 
-        // Disengage sticky bottom before prepending so `connect_upper_notify` never yanks to bottom.
-        self.shared.sticky_to_bottom.set(false);
+    fn mount_single_replay_turn(
+        &self,
+        turn_updates: Vec<SessionUpdate>,
+        isolated_batch: bool,
+    ) -> MountedTurn {
+        let turn_box = build_turn_box();
+        let mut anchors: Vec<(gtk::Widget, String)> = Vec::new();
+        let mut tool_call_ids: Vec<String> = Vec::new();
 
-        let vadj = self.scrolled.vadjustment();
-        let old_upper = vadj.upper();
-        let old_val = vadj.value();
-
-        // Save any active live-turn state (including `tool_handles` and dirty flags)
-        // so prepending historical turns cannot disturb or collide with live state.
-        let saved = {
+        let saved = if isolated_batch {
             let mut st = self.state.borrow_mut();
             st.suppress_callbacks = true;
             st.loading_archived_batch = true;
-            (
+            Some((
                 st.active_user_replay.take(),
                 st.active_thought.take(),
                 st.active_assistant.take(),
@@ -586,34 +789,48 @@ impl ChatView {
                 std::mem::take(&mut st.tool_handles),
                 std::mem::take(&mut st.dirty_todos),
                 std::mem::take(&mut st.dirty_subagents),
-            )
+            ))
+        } else {
+            let mut st = self.state.borrow_mut();
+            st.active_user_replay = None;
+            st.turn_task_cards.clear();
+            st.last_turn_markdown.clear();
+            st.active_swarm_card = None;
+            None
         };
 
-        let batch_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(10)
-            .build();
-        let mut batch_anchors: Vec<(gtk::Widget, String)> = Vec::new();
-
-        for turn in batch {
-            for upd in turn {
-                self.apply_session_update_into(&batch_box, upd, true, Some(&mut batch_anchors));
+        for upd in &turn_updates {
+            if let SessionUpdate::ToolCall(info) = upd {
+                tool_call_ids.push(info.tool_call_id.clone());
             }
         }
+        for upd in turn_updates.iter().cloned() {
+            self.apply_session_update_into(&turn_box, upd, true, Some(&mut anchors));
+        }
+
         self.finalize_active_turn_blocks();
-        self.append_turn_recap_if_applicable(&batch_box);
-        let (batch_tail_md, batch_swarm) = {
+        self.append_turn_recap_if_applicable(&turn_box);
+
+        let (tail_md, swarm_flush) = {
             let mut st = self.state.borrow_mut();
-            let swarm_flush = st.active_swarm_card.take().map(|sc| {
-                (
-                    sc,
-                    std::mem::take(&mut st.subagents),
-                    st.swarm_title.take(),
-                )
-            });
+            st.active_user_replay = None;
+            let swarm_flush = if isolated_batch {
+                st.active_swarm_card.take().map(|sc| {
+                    (
+                        sc,
+                        std::mem::take(&mut st.subagents),
+                        st.swarm_title.take(),
+                    )
+                })
+            } else {
+                st.active_swarm_card
+                    .take()
+                    .map(|sc| (sc, st.subagents.clone(), st.swarm_title.clone()))
+            };
             (std::mem::take(&mut st.last_turn_markdown), swarm_flush)
         };
-        if let Some((sc, mut subs, title)) = batch_swarm {
+
+        if let Some((sc, mut subs, title)) = swarm_flush {
             for sa in &mut subs {
                 if sa.status.is_active() {
                     sa.status = crate::state::SubagentStatus::Completed;
@@ -623,100 +840,432 @@ impl ChatView {
                 sc.render(&subs, title.as_deref(), true);
             }
         }
-        if !batch_tail_md.is_empty() {
-            self.append_turn_meta_row(&batch_box, batch_tail_md, None);
+        if !tail_md.is_empty() {
+            self.append_turn_meta_row(&turn_box, tail_md, None);
         }
 
-        // Restore live-turn state and check if any preview objects were added.
-        let dirty_objects = {
+        let dirty_objects = if let Some(s) = saved {
             let mut st = self.state.borrow_mut();
-            st.active_user_replay = saved.0;
-            st.active_thought = saved.1;
-            st.active_assistant = saved.2;
-            st.active_task_card = saved.3;
-            st.turn_task_cards = saved.4;
-            st.active_swarm_card = saved.5;
-            st.last_turn_markdown = saved.6;
-            st.latest_todos = saved.7;
-            st.subagents = saved.8;
-            st.swarm_title = saved.9;
-            st.tool_handles = saved.10;
-            st.dirty_todos = saved.11;
-            st.dirty_subagents = saved.12;
+            st.active_user_replay = s.0;
+            st.active_thought = s.1;
+            st.active_assistant = s.2;
+            st.active_task_card = s.3;
+            st.turn_task_cards = s.4;
+            st.active_swarm_card = s.5;
+            st.last_turn_markdown = s.6;
+            st.latest_todos = s.7;
+            st.subagents = s.8;
+            st.swarm_title = s.9;
+            st.tool_handles = s.10;
+            st.dirty_todos = s.11;
+            st.dirty_subagents = s.12;
             st.loading_archived_batch = false;
             st.suppress_callbacks = false;
             std::mem::take(&mut st.dirty_objects)
+        } else {
+            let mut st = self.state.borrow_mut();
+            for id in &tool_call_ids {
+                if !matches!(
+                    st.tool_handles.get(id),
+                    Some(ToolHandle::SubagentControl(_))
+                ) {
+                    st.tool_handles.remove(id);
+                }
+            }
+            false
         };
 
-        // Keep viewport anchored to the message the user was viewing once GTK4's frame clock
-        // measures the newly prepended widgets (`vadj.upper()` grows).
-        let handler_slot: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
-        let done_flag = Rc::new(Cell::new(false));
+        if dirty_objects {
+            (self.shared.on_objects_changed)();
+        }
+
+        let anchor_widget = anchors.into_iter().next().map(|(w, _)| w.downgrade());
+        MountedTurn {
+            root: turn_box,
+            anchor_widget,
+            tool_call_ids,
+            archive: TurnArchive::Snapshot(turn_updates),
+            finalized: true,
+        }
+    }
+
+    fn schedule_chunk_mount(&self, replay_gen: u64) {
         {
-            let prog = Rc::clone(&self.shared.programmatic_scroll);
-            let loading_flag = Rc::clone(&self.shared.loading_older);
-            let slot_ref = Rc::clone(&handler_slot);
-            let done_ref = Rc::clone(&done_flag);
-            let hid = vadj.connect_upper_notify(move |adj| {
-                if done_ref.get() {
-                    return;
-                }
-                let new_upper = adj.upper();
-                if new_upper > old_upper + 0.5 {
-                    done_ref.set(true);
-                    let delta = new_upper - old_upper;
-                    let max_val = (new_upper - adj.page_size()).max(0.0);
-                    prog.set(true);
-                    adj.set_value((old_val + delta).min(max_val));
-                    prog.set(false);
-                    loading_flag.set(false);
-                    let id_opt = slot_ref.borrow_mut().take();
-                    if let Some(id) = id_opt {
-                        adj.disconnect(id);
-                    }
-                }
-            });
-            if done_flag.get() {
-                vadj.disconnect(hid);
-            } else {
-                *handler_slot.borrow_mut() = Some(hid);
+            let st = self.state.borrow();
+            if st.chunk_mount_source.is_some()
+                || (st.pending_visible_turns.is_empty() && st.pending_older_batch.is_empty())
+            {
+                return;
             }
         }
-        {
+
+        let weak_view = self.downgrade();
+        let sid = glib::idle_add_local(move || {
+            let Some(view) = weak_view.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let more = view.process_chunk_mount_tick(replay_gen);
+            if more {
+                glib::ControlFlow::Continue
+            } else {
+                if let Ok(mut st) = view.state.try_borrow_mut()
+                    && st.replay_gen == replay_gen
+                {
+                    st.chunk_mount_source = None;
+                }
+                glib::ControlFlow::Break
+            }
+        });
+
+        let mut st = self.state.borrow_mut();
+        if st.replay_gen == replay_gen {
+            st.chunk_mount_source = Some(sid);
+        } else {
+            sid.remove();
+        }
+    }
+
+    fn process_chunk_mount_tick(&self, replay_gen: u64) -> bool {
+        let start = Instant::now();
+        let mut prepended_anchors: Vec<(gtk::Widget, String)> = Vec::new();
+        let mut finished_older_batch = false;
+
+        loop {
+            let (is_older, next_turn) = {
+                let mut st = self.state.borrow_mut();
+                if st.replay_gen != replay_gen {
+                    return false;
+                }
+                if let Some(t) = st.pending_visible_turns.pop() {
+                    (false, Some(t))
+                } else if let Some(t) = st.pending_older_batch.pop() {
+                    if st.pending_older_batch.is_empty() {
+                        finished_older_batch = true;
+                    }
+                    (true, Some(t))
+                } else {
+                    (false, None)
+                }
+            };
+
+            let Some(turn_updates) = next_turn else {
+                break;
+            };
+
+            if is_older && !self.shared.sticky_to_bottom.get() {
+                self.install_scroll_anchor();
+            }
+
+            let mounted = self.mount_single_replay_turn(turn_updates, true);
+            if let Some(w) = mounted.anchor_widget.as_ref().and_then(|wk| wk.upgrade()) {
+                let snippet = extract_turn_snippet(&mounted.archive);
+                prepended_anchors.push((w, snippet));
+            }
+            self.messages_box
+                .insert_child_after(&mounted.root, Some(&self.earlier_container));
+            self.state.borrow_mut().mounted_turns.push_front(mounted);
+
+            if start.elapsed() >= Duration::from_millis(REPLAY_CHUNK_BUDGET_MS) {
+                break;
+            }
+        }
+
+        if !prepended_anchors.is_empty() {
+            prepended_anchors.reverse();
+            self.timeline.prepend_turns(prepended_anchors);
+        }
+
+        let remaining = {
+            let st = self.state.borrow();
+            if st.replay_gen != replay_gen {
+                return false;
+            }
+            !st.pending_visible_turns.is_empty() || !st.pending_older_batch.is_empty()
+        };
+
+        if finished_older_batch || !remaining {
+            if self.state.borrow().pending_older_batch.is_empty() {
+                self.shared.loading_older.set(false);
+            }
+            self.refresh_load_older_banner();
+        }
+        if !remaining && self.shared.sticky_to_bottom.get() {
+            self.scroll_to_bottom();
+        }
+        remaining
+    }
+
+    fn refresh_load_older_banner(&self) {
+        let remaining = self.state.borrow().archived_older_turns.len();
+        if remaining > 0 {
+            let next_batch = remaining.min(REPLAY_LOAD_OLDER_BATCH);
+            self.load_older_label.set_label(&format!(
+                "Показать более ранние (+{next_batch} из {remaining})"
+            ));
+            self.load_older_btn.set_visible(true);
+            self.earlier_container.set_visible(true);
+        } else {
+            self.load_older_btn.set_visible(false);
+            self.earlier_container.set_visible(false);
+        }
+    }
+
+    fn install_scroll_anchor(&self) {
+        let vadj = self.scrolled.vadjustment();
+        let old_upper = vadj.upper();
+        let old_val = vadj.value();
+
+        let (prev_src, prev_hid) = {
+            let mut st = self.state.borrow_mut();
+            (
+                st.scroll_anchor_source.take(),
+                st.scroll_anchor_handler.take(),
+            )
+        };
+        if let Some(sid) = prev_src {
+            sid.remove();
+        }
+        if let Some(hid) = prev_hid {
+            vadj.disconnect(hid);
+        }
+
+        let done_flag = Rc::new(Cell::new(false));
+        let prog = Rc::clone(&self.shared.programmatic_scroll);
+        let loading_flag = Rc::clone(&self.shared.loading_older);
+        let state_weak = Rc::downgrade(&self.state);
+        let done_ref = Rc::clone(&done_flag);
+        let hid = vadj.connect_upper_notify(move |adj| {
+            if done_ref.get() {
+                return;
+            }
+            let new_upper = adj.upper();
+            if new_upper > old_upper + 0.5 {
+                done_ref.set(true);
+                let delta = new_upper - old_upper;
+                let max_val = (new_upper - adj.page_size()).max(0.0);
+                prog.set(true);
+                adj.set_value((old_val + delta).min(max_val));
+                prog.set(false);
+                if let Some(st_rc) = state_weak.upgrade()
+                    && let Ok(mut st) = st_rc.try_borrow_mut()
+                {
+                    if let Some(id) = st.scroll_anchor_handler.take() {
+                        adj.disconnect(id);
+                    }
+                    if let Some(sid) = st.scroll_anchor_source.take() {
+                        sid.remove();
+                    }
+                    if st.pending_older_batch.is_empty() {
+                        loading_flag.set(false);
+                    }
+                } else {
+                    loading_flag.set(false);
+                }
+            }
+        });
+
+        if !done_flag.get() {
             let vadj_weak = vadj.downgrade();
-            let prog = Rc::clone(&self.shared.programmatic_scroll);
-            let loading_flag = Rc::clone(&self.shared.loading_older);
-            let slot_ref = Rc::clone(&handler_slot);
-            let done_ref = Rc::clone(&done_flag);
-            glib::timeout_add_local_once(Duration::from_millis(250), move || {
-                if !done_ref.replace(true) {
+            let prog_t = Rc::clone(&self.shared.programmatic_scroll);
+            let loading_t = Rc::clone(&self.shared.loading_older);
+            let state_weak_t = Rc::downgrade(&self.state);
+            let done_t = Rc::clone(&done_flag);
+            let sid = glib::timeout_add_local_once(Duration::from_millis(250), move || {
+                if !done_t.replace(true) {
                     if let Some(adj) = vadj_weak.upgrade() {
                         let new_upper = adj.upper();
                         if new_upper > old_upper + 0.5 {
                             let delta = new_upper - old_upper;
                             let max_val = (new_upper - adj.page_size()).max(0.0);
-                            prog.set(true);
+                            prog_t.set(true);
                             adj.set_value((old_val + delta).min(max_val));
-                            prog.set(false);
+                            prog_t.set(false);
                         }
-                        let id_opt = slot_ref.borrow_mut().take();
-                        if let Some(id) = id_opt {
-                            adj.disconnect(id);
+                        if let Some(st_rc) = state_weak_t.upgrade()
+                            && let Ok(mut st) = st_rc.try_borrow_mut()
+                        {
+                            st.scroll_anchor_source = None;
+                            if let Some(id) = st.scroll_anchor_handler.take() {
+                                adj.disconnect(id);
+                            }
+                            if st.pending_older_batch.is_empty() {
+                                loading_t.set(false);
+                            }
+                            return;
                         }
                     }
-                    loading_flag.set(false);
+                    loading_t.set(false);
                 }
             });
+
+            let mut st = self.state.borrow_mut();
+            st.scroll_anchor_handler = Some(hid);
+            st.scroll_anchor_source = Some(sid);
+        } else {
+            vadj.disconnect(hid);
+        }
+    }
+
+    fn load_next_archived_batch(&self) {
+        if self.shared.loading_older.replace(true) {
+            return;
+        }
+        let (mut batch, replay_gen): (Vec<Vec<SessionUpdate>>, u64) = {
+            let mut st = self.state.borrow_mut();
+            if !st.pending_visible_turns.is_empty() {
+                let turns = std::mem::take(&mut st.pending_visible_turns);
+                (turns, st.replay_gen)
+            } else {
+                let len = st.archived_older_turns.len();
+                if len == 0 {
+                    self.shared.loading_older.set(false);
+                    return;
+                }
+                let start = len.saturating_sub(REPLAY_LOAD_OLDER_BATCH);
+                (st.archived_older_turns.split_off(start), st.replay_gen)
+            }
+        };
+
+        // Disengage sticky bottom before prepending so `connect_upper_notify` never yanks to bottom.
+        self.shared.sticky_to_bottom.set(false);
+        self.install_scroll_anchor();
+
+        let immediate_split = batch.len().saturating_sub(REPLAY_IMMEDIATE_VISIBLE_TURNS);
+        let immediate_slice = batch.split_off(immediate_split);
+        let mut anchors: Vec<(gtk::Widget, String)> = Vec::new();
+
+        for turn in immediate_slice.into_iter().rev() {
+            let mounted = self.mount_single_replay_turn(turn, true);
+            if let Some(w) = mounted.anchor_widget.as_ref().and_then(|wk| wk.upgrade()) {
+                let snippet = extract_turn_snippet(&mounted.archive);
+                anchors.push((w, snippet));
+            }
+            self.messages_box
+                .insert_child_after(&mounted.root, Some(&self.earlier_container));
+            self.state.borrow_mut().mounted_turns.push_front(mounted);
         }
 
-        self.earlier_container
-            .insert_child_after(&batch_box, Some(&self.load_older_btn));
-        self.earlier_container.set_visible(true);
-        self.timeline.prepend_turns(batch_anchors);
-        self.refresh_load_older_banner();
+        if !anchors.is_empty() {
+            anchors.reverse();
+            self.timeline.prepend_turns(anchors);
+        }
 
-        if dirty_objects {
-            (self.shared.on_objects_changed)();
+        if !batch.is_empty() {
+            self.state.borrow_mut().pending_older_batch = batch;
+            self.schedule_chunk_mount(replay_gen);
+        } else {
+            self.shared.loading_older.set(false);
+        }
+        self.refresh_load_older_banner();
+    }
+
+    pub(super) fn prune_excess_mounted_turns(&self) {
+        let sticky = self.shared.sticky_to_bottom.get();
+        let loading_older = self.shared.loading_older.get();
+        let (roots, anchors, archived_added) = {
+            let mut st = self.state.borrow_mut();
+            let has_pending_chunks =
+                !st.pending_visible_turns.is_empty() || !st.pending_older_batch.is_empty();
+            let to_prune = should_prune_mounted_turns(
+                sticky,
+                loading_older,
+                st.replaying,
+                has_pending_chunks,
+                st.mounted_turns.len(),
+                MAX_MOUNTED_TURNS,
+            );
+            if to_prune == 0 {
+                return;
+            }
+            let mut to_remove_anchors: Vec<gtk::Widget> = Vec::with_capacity(to_prune);
+            let mut to_remove_roots: Vec<gtk::Box> = Vec::with_capacity(to_prune);
+            let mut added_archived = false;
+
+            for _ in 0..to_prune {
+                let Some(old) = st.mounted_turns.pop_front() else {
+                    break;
+                };
+                if let Some(w) = old.anchor_widget.as_ref().and_then(|wk| wk.upgrade()) {
+                    to_remove_anchors.push(w);
+                }
+                for id in &old.tool_call_ids {
+                    if !matches!(
+                        st.tool_handles.get(id),
+                        Some(ToolHandle::SubagentControl(_))
+                    ) {
+                        st.tool_handles.remove(id);
+                    }
+                }
+                let updates = old.archive.into_updates();
+                if !updates.is_empty() {
+                    st.archived_older_turns.push(updates);
+                    added_archived = true;
+                }
+                to_remove_roots.push(old.root);
+            }
+
+            st.thought_containers.retain(|w| w.upgrade().is_some());
+            (to_remove_roots, to_remove_anchors, added_archived)
+        };
+
+        if !anchors.is_empty() {
+            self.timeline.remove_widgets(&anchors);
+        }
+        for root in roots {
+            self.messages_box.remove(&root);
+        }
+        if archived_added {
+            self.refresh_load_older_banner();
+        }
+    }
+
+    pub(super) fn ensure_current_live_turn_box(&self) -> gtk::Box {
+        let existing = {
+            let st = self.state.borrow();
+            st.mounted_turns
+                .back()
+                .filter(|t| !t.finalized)
+                .map(|t| t.root.clone())
+        };
+        if let Some(b) = existing {
+            return b;
+        }
+        let turn_box = build_turn_box();
+        self.messages_box.append(&turn_box);
+        let mut st = self.state.borrow_mut();
+        st.turn_gen = st.turn_gen.wrapping_add(1);
+        st.mounted_turns.push_back(MountedTurn {
+            root: turn_box.clone(),
+            anchor_widget: None,
+            tool_call_ids: Vec::new(),
+            archive: TurnArchive::Recorded(ReplayAccumulator::new()),
+            finalized: false,
+        });
+        turn_box
+    }
+
+    pub(super) fn start_new_live_turn(&self, anchor_widget: Option<&gtk::Widget>) -> gtk::Box {
+        let turn_box = build_turn_box();
+        self.messages_box.append(&turn_box);
+        let mut st = self.state.borrow_mut();
+        if let Some(prev) = st.mounted_turns.back_mut() {
+            prev.finalized = true;
+        }
+        st.turn_gen = st.turn_gen.wrapping_add(1);
+        st.mounted_turns.push_back(MountedTurn {
+            root: turn_box.clone(),
+            anchor_widget: anchor_widget.map(|w| w.downgrade()),
+            tool_call_ids: Vec::new(),
+            archive: TurnArchive::Recorded(ReplayAccumulator::new()),
+            finalized: false,
+        });
+        turn_box
+    }
+
+    pub(super) fn record_live_update_in_current_turn(&self, update: SessionUpdate) {
+        let mut st = self.state.borrow_mut();
+        if let Some(turn) = st.mounted_turns.back_mut() {
+            turn.archive.push_live(update);
         }
     }
 
@@ -876,9 +1425,22 @@ impl ChatView {
             text.to_string()
         };
 
-        self.messages_box.append(&card);
-        self.timeline.push_turn(card.upcast(), &turn_snippet);
+        let anchor: gtk::Widget = card.clone().upcast();
+        let turn_box = self.start_new_live_turn(Some(&anchor));
+        turn_box.append(&card);
+
+        let recorded_text = if text.trim().is_empty() {
+            turn_snippet.clone()
+        } else {
+            text.to_string()
+        };
+        self.record_live_update_in_current_turn(SessionUpdate::UserMessageChunk {
+            content: ContentBlock::text(recorded_text),
+        });
+
+        self.timeline.push_turn(&anchor, &turn_snippet);
         self.shared.sticky_to_bottom.set(true);
+        self.prune_excess_mounted_turns();
         self.scroll_to_bottom();
     }
 
@@ -990,7 +1552,8 @@ impl ChatView {
 
         card.append(&header);
         card.append(&body);
-        self.messages_box.append(&card);
+        let turn_box = self.ensure_current_live_turn_box();
+        turn_box.append(&card);
         self.shared.sticky_to_bottom.set(true);
         self.scroll_to_bottom();
     }
@@ -1005,33 +1568,59 @@ impl ChatView {
         }
 
         let weak_view = self.downgrade();
-        glib::timeout_add_local(Duration::from_millis(SMOOTH_STREAM_FRAME_MS), move || {
+        let sid = glib::timeout_add_local(Duration::from_millis(SMOOTH_STREAM_FRAME_MS), move || {
             let Some(this) = weak_view.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            let (more_work, pending_finish, thought_status_update) = {
-                let mut st_guard = this.state.borrow_mut();
-                let st = &mut *st_guard;
-                let mut more = false;
-                let mut thought_update = None;
-                if let Some(thought) = st.active_thought.as_mut() {
-                    more |= thought.step_smooth();
-                    if let Some(card) = st.active_task_card.clone() {
-                        thought_update = Some((card, thought.latest_summary_line()));
-                    }
+            let (mut thought_opt, mut assistant_opt, task_card_opt, turn_gen) = {
+                let mut st = this.state.borrow_mut();
+                (
+                    st.active_thought.take(),
+                    st.active_assistant.take(),
+                    st.active_task_card.clone(),
+                    st.turn_gen,
+                )
+            };
+
+            let mut more = false;
+            let mut thought_update = None;
+            if let Some(thought) = thought_opt.as_mut() {
+                more |= thought.step_smooth();
+                if let Some(card) = task_card_opt {
+                    thought_update = Some((card, thought.latest_summary_line()));
                 }
-                if let Some(assistant) = st.active_assistant.as_mut() {
-                    more |= assistant.step_smooth();
+            }
+            if let Some(assistant) = assistant_opt.as_mut() {
+                more |= assistant.step_smooth();
+            }
+
+            let pending_finish = {
+                let mut st = this.state.borrow_mut();
+                if st.turn_gen == turn_gen {
+                    if st.active_thought.is_none() {
+                        st.active_thought = thought_opt.take();
+                    }
+                    if st.active_assistant.is_none() {
+                        st.active_assistant = assistant_opt.take();
+                    }
                 }
                 if !more {
                     st.pacer_running = false;
-                    (false, st.pending_finish.take(), thought_update)
+                    st.pacer_source = None;
+                    st.pending_finish.take()
                 } else {
-                    (true, None, thought_update)
+                    None
                 }
             };
 
-            if let Some((card, summary)) = thought_status_update {
+            if let Some(mut displaced_t) = thought_opt {
+                displaced_t.finish();
+            }
+            if let Some(mut displaced_a) = assistant_opt {
+                displaced_a.finish();
+            }
+
+            if let Some((card, summary)) = thought_update {
                 card.borrow_mut()
                     .set_thinking_status(true, summary.as_deref());
             }
@@ -1040,21 +1629,54 @@ impl ChatView {
                 this.render_turn_finished(&reason, usage.as_ref());
             }
 
-            if more_work {
+            if more {
                 glib::ControlFlow::Continue
             } else {
                 glib::ControlFlow::Break
             }
         });
+
+        let mut st = self.state.borrow_mut();
+        if st.pacer_running {
+            if let Some(prev) = st.pacer_source.replace(sid) {
+                prev.remove();
+            }
+        } else {
+            sid.remove();
+        }
     }
 
     fn flush_now(&self) {
-        let mut st = self.state.borrow_mut();
-        if let Some(thought) = st.active_thought.as_mut() {
+        let (mut thought_opt, mut assistant_opt, turn_gen) = {
+            let mut st = self.state.borrow_mut();
+            (
+                st.active_thought.take(),
+                st.active_assistant.take(),
+                st.turn_gen,
+            )
+        };
+        if let Some(thought) = thought_opt.as_mut() {
             thought.flush();
         }
-        if let Some(assistant) = st.active_assistant.as_mut() {
+        if let Some(assistant) = assistant_opt.as_mut() {
             assistant.flush();
+        }
+        {
+            let mut st = self.state.borrow_mut();
+            if st.turn_gen == turn_gen {
+                if st.active_thought.is_none() {
+                    st.active_thought = thought_opt.take();
+                }
+                if st.active_assistant.is_none() {
+                    st.active_assistant = assistant_opt.take();
+                }
+            }
+        }
+        if let Some(mut displaced_t) = thought_opt {
+            displaced_t.finish();
+        }
+        if let Some(mut displaced_a) = assistant_opt {
+            displaced_a.finish();
         }
     }
 
@@ -1071,7 +1693,7 @@ impl ChatView {
         let lu = Rc::clone(&last_upper);
         let lp = Rc::clone(&last_page);
         let batch_queued = Rc::clone(&scroll_batch_queued);
-        vadj.connect_value_changed(move |adj| {
+        let val_hid = vadj.connect_value_changed(move |adj| {
             let Some(view) = weak_view.upgrade() else {
                 return;
             };
@@ -1095,10 +1717,13 @@ impl ChatView {
                 return;
             }
             // Seamless scroll-to-top auto-pagination for archived earlier turns.
+            let has_older = view.state.try_borrow().is_ok_and(|st| {
+                !st.archived_older_turns.is_empty() || !st.pending_visible_turns.is_empty()
+            });
             if val <= 120.0
                 && val < prev_val - 1.0
                 && !view.shared.loading_older.get()
-                && !view.state.borrow().archived_older_turns.is_empty()
+                && has_older
                 && !batch_queued.replace(true)
             {
                 let view_weak_idle = view.downgrade();
@@ -1130,7 +1755,7 @@ impl ChatView {
         let btn_weak = self.scroll_down_btn.downgrade();
         let pend = Rc::clone(&scroll_pending);
         let lv_u = Rc::clone(&last_value);
-        vadj.connect_upper_notify(move |adj| {
+        let upper_hid = vadj.connect_upper_notify(move |adj| {
             let overflow = adj.upper() - adj.page_size();
             if overflow <= 48.0
                 && let Some(btn) = btn_weak.upgrade()
@@ -1160,11 +1785,18 @@ impl ChatView {
             }
         });
 
+        {
+            let mut st = self.state.borrow_mut();
+            st.vadj_value_handler = Some(val_hid);
+            st.vadj_upper_handler = Some(upper_hid);
+        }
+
         let weak_down = self.downgrade();
         self.scroll_down_btn.connect_clicked(move |_| {
             if let Some(view) = weak_down.upgrade() {
                 view.shared.sticky_to_bottom.set(true);
                 view.scroll_down_btn.set_visible(false);
+                view.prune_excess_mounted_turns();
                 view.scroll_to_bottom();
             }
         });
@@ -1183,6 +1815,45 @@ impl ChatView {
             prog.set(false);
         });
     }
+}
+
+fn build_turn_box() -> gtk::Box {
+    gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .build()
+}
+
+fn extract_turn_snippet(archive: &TurnArchive) -> String {
+    let updates = match archive {
+        TurnArchive::Snapshot(v) => v.as_slice(),
+        TurnArchive::Recorded(_) => return String::new(),
+    };
+    for upd in updates {
+        if let SessionUpdate::UserMessageChunk { content } = upd {
+            match content {
+                ContentBlock::Text { text, .. } if !text.trim().is_empty() => return text.clone(),
+                ContentBlock::Image { .. } => return "[Изображение]".to_string(),
+                ContentBlock::Audio { .. } => return "[Аудио]".to_string(),
+                _ => {}
+            }
+        }
+    }
+    String::new()
+}
+
+pub(super) fn should_prune_mounted_turns(
+    sticky_to_bottom: bool,
+    loading_older: bool,
+    replaying: bool,
+    has_pending_chunks: bool,
+    mounted_len: usize,
+    budget: usize,
+) -> usize {
+    if !sticky_to_bottom || loading_older || replaying || has_pending_chunks || mounted_len <= budget {
+        return 0;
+    }
+    (mounted_len - budget).min(mounted_len.saturating_sub(1))
 }
 
 fn insert_preview_item(
@@ -1367,5 +2038,39 @@ mod tests {
         updated_arch.title = "stale".to_string();
         insert_preview_item(&mut items, updated_arch, true, 3);
         assert_eq!(items[0].title, "live-2");
+    }
+
+    #[test]
+    fn turn_budget_pruning_respects_scroll_state_and_active_turn_invariant() {
+        use std::collections::VecDeque;
+
+        use super::should_prune_mounted_turns;
+
+        // Never prune while user scrolled up reading history, loading older, replaying, or chunk-mounting.
+        assert_eq!(should_prune_mounted_turns(false, false, false, false, 80, 30), 0);
+        assert_eq!(should_prune_mounted_turns(true, true, false, false, 80, 30), 0);
+        assert_eq!(should_prune_mounted_turns(true, false, true, false, 80, 30), 0);
+        assert_eq!(should_prune_mounted_turns(true, false, false, true, 80, 30), 0);
+        assert_eq!(should_prune_mounted_turns(true, false, false, false, 30, 30), 0);
+
+        // Even with budget=0, the active/newest turn must never be pruned.
+        assert_eq!(should_prune_mounted_turns(true, false, false, false, 5, 0), 4);
+
+        // Simulate 100 live turns pruned under budget=30, then reloaded in order.
+        let mut archived: Vec<usize> = Vec::new();
+        let mut mounted: VecDeque<usize> = VecDeque::new();
+        for turn_id in 0..100 {
+            mounted.push_back(turn_id);
+            let k = should_prune_mounted_turns(true, false, false, false, mounted.len(), 30);
+            for _ in 0..k {
+                archived.push(mounted.pop_front().unwrap());
+            }
+        }
+        assert_eq!(mounted.len(), 30);
+        assert_eq!(archived.len(), 70);
+        assert_eq!(mounted.front().copied(), Some(70));
+        assert_eq!(mounted.back().copied(), Some(99));
+        assert_eq!(archived.first().copied(), Some(0));
+        assert_eq!(archived.last().copied(), Some(69));
     }
 }

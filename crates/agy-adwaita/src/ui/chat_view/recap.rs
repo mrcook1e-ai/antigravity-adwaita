@@ -311,8 +311,12 @@ fn build_recap_file_row(
     }
 
     let preview_target = file.preview.clone().or_else(|| {
-        let p = PathBuf::from(&file.path);
-        p.is_file().then(|| PreviewItem {
+        let trimmed = file.path.trim();
+        if trimmed.is_empty() || trimmed.ends_with('/') {
+            return None;
+        }
+        let p = PathBuf::from(trimmed);
+        Some(PreviewItem {
             id: format!("file:{}", file.path),
             title: file.display_name.clone(),
             subtitle: Some(compact.clone()),

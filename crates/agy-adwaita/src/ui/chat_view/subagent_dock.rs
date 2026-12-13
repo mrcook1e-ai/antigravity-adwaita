@@ -1,5 +1,7 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
 use gtk4 as gtk;
 use gtk::glib;
@@ -12,6 +14,44 @@ use crate::ui::swarm_style::{
     build_model_pill, build_status_indicator, build_worker_avatar, clean_single_line,
     worker_color_class_by_index, worker_role_icon,
 };
+
+const NEGATIVE_DISCOVERY_COOLDOWN: Duration = Duration::from_secs(5);
+
+#[derive(Clone, PartialEq, Eq)]
+struct DockHeaderState {
+    summary: String,
+    active_count: usize,
+    failed_count: usize,
+    any_swarm: bool,
+    reveal_child: Option<bool>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct DockRowFingerprint {
+    tool_call_id: String,
+    worker_idx: usize,
+    eff_status: SubagentStatus,
+    role: String,
+    roster_name: Option<String>,
+    model: Option<String>,
+    type_name: Option<String>,
+    sub_text: String,
+    resolved_cid: Option<String>,
+    prompt_preview: Option<String>,
+    output_preview: Option<String>,
+    is_swarm: bool,
+}
+
+impl DockRowFingerprint {
+    fn same_slot(&self, other: &Self) -> bool {
+        self.tool_call_id == other.tool_call_id && self.worker_idx == other.worker_idx
+    }
+}
+
+struct RenderedDockRow {
+    fp: DockRowFingerprint,
+    widget: gtk::Box,
+}
 
 /// Corner-pinned floating dock rendered over the top-right corner of [`super::ChatView`] for active
 /// and recent spawned subagents / `swarm` workers (`invoke_subagent`, `swarm`, `Agent`, `Task`),
@@ -30,6 +70,13 @@ pub(super) struct SubagentCornerDock {
     dismissed: Rc<Cell<bool>>,
     on_open_subagent: Rc<dyn Fn(String, String)>,
     on_preview: Option<Rc<dyn Fn(PreviewItem)>>,
+    discovered_cids: Rc<RefCell<HashMap<(String, String), String>>>,
+    missed_discovery_at: Rc<RefCell<HashMap<(String, String), Instant>>>,
+    discovery_in_flight: Rc<Cell<bool>>,
+    discovery_dirty: Rc<Cell<bool>>,
+    last_render: Rc<RefCell<Option<(Vec<SubagentItem>, Option<String>, bool)>>>,
+    last_header: Rc<RefCell<Option<DockHeaderState>>>,
+    rendered_rows: Rc<RefCell<Vec<RenderedDockRow>>>,
 }
 
 #[derive(Clone)]
@@ -46,6 +93,13 @@ pub(super) struct WeakSubagentCornerDock {
     dismissed: Weak<Cell<bool>>,
     on_open_subagent: Weak<dyn Fn(String, String)>,
     on_preview: Option<Weak<dyn Fn(PreviewItem)>>,
+    discovered_cids: Weak<RefCell<HashMap<(String, String), String>>>,
+    missed_discovery_at: Weak<RefCell<HashMap<(String, String), Instant>>>,
+    discovery_in_flight: Weak<Cell<bool>>,
+    discovery_dirty: Weak<Cell<bool>>,
+    last_render: Weak<RefCell<Option<(Vec<SubagentItem>, Option<String>, bool)>>>,
+    last_header: Weak<RefCell<Option<DockHeaderState>>>,
+    rendered_rows: Weak<RefCell<Vec<RenderedDockRow>>>,
 }
 
 impl WeakSubagentCornerDock {
@@ -67,6 +121,13 @@ impl WeakSubagentCornerDock {
             dismissed: self.dismissed.upgrade()?,
             on_open_subagent: self.on_open_subagent.upgrade()?,
             on_preview,
+            discovered_cids: self.discovered_cids.upgrade()?,
+            missed_discovery_at: self.missed_discovery_at.upgrade()?,
+            discovery_in_flight: self.discovery_in_flight.upgrade()?,
+            discovery_dirty: self.discovery_dirty.upgrade()?,
+            last_render: self.last_render.upgrade()?,
+            last_header: self.last_header.upgrade()?,
+            rendered_rows: self.rendered_rows.upgrade()?,
         })
     }
 }
@@ -215,6 +276,39 @@ impl SubagentCornerDock {
             });
         }
 
+        let discovered_cids = Rc::new(RefCell::new(HashMap::new()));
+        let missed_discovery_at = Rc::new(RefCell::new(HashMap::new()));
+        let discovery_in_flight = Rc::new(Cell::new(false));
+        let discovery_dirty = Rc::new(Cell::new(false));
+        let last_render = Rc::new(RefCell::new(None));
+        let last_header = Rc::new(RefCell::new(None));
+        let rendered_rows = Rc::new(RefCell::new(Vec::new()));
+
+        {
+            let cids_w = Rc::downgrade(&discovered_cids);
+            let missed_w = Rc::downgrade(&missed_discovery_at);
+            let last_w = Rc::downgrade(&last_render);
+            let rows_w = Rc::downgrade(&rendered_rows);
+            let dirty_w = Rc::downgrade(&discovery_dirty);
+            container.connect_destroy(move |_| {
+                if let Some(d) = dirty_w.upgrade() {
+                    d.set(false);
+                }
+                if let Some(c) = cids_w.upgrade() {
+                    c.borrow_mut().clear();
+                }
+                if let Some(m) = missed_w.upgrade() {
+                    m.borrow_mut().clear();
+                }
+                if let Some(l) = last_w.upgrade() {
+                    *l.borrow_mut() = None;
+                }
+                if let Some(r) = rows_w.upgrade() {
+                    r.borrow_mut().clear();
+                }
+            });
+        }
+
         container.append(&header_bar);
         container.append(&revealer);
 
@@ -231,6 +325,13 @@ impl SubagentCornerDock {
             dismissed,
             on_open_subagent,
             on_preview,
+            discovered_cids,
+            missed_discovery_at,
+            discovery_in_flight,
+            discovery_dirty,
+            last_render,
+            last_header,
+            rendered_rows,
         }
     }
 
@@ -248,6 +349,13 @@ impl SubagentCornerDock {
             dismissed: Rc::downgrade(&self.dismissed),
             on_open_subagent: Rc::downgrade(&self.on_open_subagent),
             on_preview: self.on_preview.as_ref().map(Rc::downgrade),
+            discovered_cids: Rc::downgrade(&self.discovered_cids),
+            missed_discovery_at: Rc::downgrade(&self.missed_discovery_at),
+            discovery_in_flight: Rc::downgrade(&self.discovery_in_flight),
+            discovery_dirty: Rc::downgrade(&self.discovery_dirty),
+            last_render: Rc::downgrade(&self.last_render),
+            last_header: Rc::downgrade(&self.last_header),
+            rendered_rows: Rc::downgrade(&self.rendered_rows),
         }
     }
 
@@ -257,12 +365,8 @@ impl SubagentCornerDock {
         swarm_title: Option<&str>,
         replaying: bool,
     ) {
-        while let Some(c) = self.rows_box.first_child() {
-            self.rows_box.remove(&c);
-        }
-
         if items.is_empty() {
-            self.container.set_visible(false);
+            self.hide_and_clear();
             return;
         }
 
@@ -274,17 +378,200 @@ impl SubagentCornerDock {
         // On replayed historical chats with no active workers, don't float a redundant
         // corner overlay over chat text (the inline Swarm Card & right-pane Agent tab remain).
         if replaying && active_count == 0 {
-            self.container.set_visible(false);
+            self.hide_and_clear();
             return;
         }
         if active_count > 0 {
             self.dismissed.set(false);
         }
         if self.dismissed.get() {
-            self.container.set_visible(false);
+            self.hide_and_clear();
             return;
         }
 
+        {
+            let prev = self.last_render.borrow();
+            if let Some((prev_items, prev_title, prev_replaying)) = prev.as_ref()
+                && prev_items.as_slice() == items
+                && prev_title.as_deref() == swarm_title
+                && *prev_replaying == replaying
+            {
+                return;
+            }
+        }
+
+        *self.last_render.borrow_mut() = Some((
+            items.to_vec(),
+            swarm_title.map(str::to_string),
+            replaying,
+        ));
+        self.render_from_caches(items, swarm_title, replaying);
+        self.schedule_background_discovery(items);
+    }
+
+    fn hide_and_clear(&self) {
+        *self.last_render.borrow_mut() = None;
+        *self.last_header.borrow_mut() = None;
+        self.discovery_dirty.set(false);
+        if !self.rendered_rows.borrow().is_empty() {
+            while let Some(c) = self.rows_box.first_child() {
+                self.rows_box.remove(&c);
+            }
+            self.rendered_rows.borrow_mut().clear();
+        }
+        if self.container.is_visible() {
+            self.container.set_visible(false);
+        }
+    }
+
+    fn schedule_background_discovery(&self, items: &[SubagentItem]) {
+        if self.discovery_in_flight.get() {
+            self.discovery_dirty.set(true);
+            return;
+        }
+
+        let now = Instant::now();
+        let queries: Vec<(String, String)> = {
+            let cids = self.discovered_cids.borrow();
+            let missed = self.missed_discovery_at.borrow();
+            let mut seen = std::collections::HashSet::new();
+            let mut out = Vec::new();
+            for sa in items {
+                if sa.child_session_id.is_some() || sa.parent_session_id.is_empty() {
+                    continue;
+                }
+                let lookup_key = sa.roster_name.as_deref().unwrap_or(&sa.role).to_string();
+                let cache_key = (sa.parent_session_id.clone(), lookup_key.clone());
+                if cids.contains_key(&cache_key) || !seen.insert(cache_key.clone()) {
+                    continue;
+                }
+                if let Some(t) = missed.get(&cache_key)
+                    && now.duration_since(*t) < NEGATIVE_DISCOVERY_COOLDOWN
+                {
+                    continue;
+                }
+                out.push(cache_key);
+            }
+            out
+        };
+
+        if queries.is_empty() {
+            return;
+        }
+
+        self.discovery_in_flight.set(true);
+        self.discovery_dirty.set(false);
+
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let mut resolved = Vec::with_capacity(queries.len());
+            for (parent_sid, lookup_key) in queries {
+                let cid = discover_child_conversation_id(&parent_sid, &lookup_key);
+                resolved.push((parent_sid, lookup_key, cid));
+            }
+            let _ = tx.send_blocking(resolved);
+        });
+
+        let weak_dock = self.downgrade();
+        let in_flight = Rc::clone(&self.discovery_in_flight);
+        glib::spawn_future_local(async move {
+            let recv_res = rx.recv().await;
+            in_flight.set(false);
+            let Some(dock) = weak_dock.upgrade() else {
+                return;
+            };
+            if let Ok(resolved) = recv_res {
+                let mut any_new = false;
+                {
+                    let mut cids = dock.discovered_cids.borrow_mut();
+                    let mut missed = dock.missed_discovery_at.borrow_mut();
+                    let now = Instant::now();
+                    for (parent_sid, lookup_key, cid_opt) in resolved {
+                        let key = (parent_sid, lookup_key);
+                        if let Some(cid) = cid_opt {
+                            missed.remove(&key);
+                            if cids.get(&key).map(String::as_str) != Some(cid.as_str()) {
+                                cids.insert(key, cid);
+                                any_new = true;
+                            }
+                        } else {
+                            missed.insert(key, now);
+                        }
+                    }
+                }
+                if any_new
+                    && !dock.dismissed.get()
+                    && let Some((saved_items, saved_title, saved_replaying)) =
+                        dock.last_render.borrow().clone()
+                {
+                    dock.render_from_caches(
+                        &saved_items,
+                        saved_title.as_deref(),
+                        saved_replaying,
+                    );
+                }
+            }
+            if dock.discovery_dirty.replace(false)
+                && let Some((saved_items, _, _)) = dock.last_render.borrow().clone()
+            {
+                dock.schedule_background_discovery(&saved_items);
+            }
+        });
+    }
+
+    fn apply_header_state(&self, next: DockHeaderState) {
+        {
+            let prev = self.last_header.borrow();
+            if prev.as_ref() == Some(&next) {
+                return;
+            }
+        }
+        *self.last_header.borrow_mut() = Some(next.clone());
+
+        if self.title_label.label().as_str() != next.summary.as_str() {
+            self.title_label.set_label(&next.summary);
+        }
+
+        self.spinner.set_visible(next.active_count > 0);
+        self.status_icon.set_visible(next.active_count == 0);
+        self.status_icon.remove_css_class("tool-status-ok");
+        self.status_icon.remove_css_class("tool-status-fail");
+        self.status_icon.remove_css_class("swarm-bee-tint");
+        if next.active_count == 0 {
+            if next.failed_count > 0 {
+                self.status_icon.set_icon_name(Some("agy-alert-circle-symbolic"));
+                self.status_icon.add_css_class("tool-status-fail");
+            } else if next.any_swarm {
+                self.status_icon.set_icon_name(Some("agy-bee-symbolic"));
+                self.status_icon.add_css_class("swarm-bee-tint");
+            } else {
+                self.status_icon.set_icon_name(Some("agy-robot-symbolic"));
+                self.status_icon.add_css_class("tool-status-ok");
+            }
+        }
+        self.dismiss_btn.set_visible(next.active_count == 0);
+
+        if let Some(reveal) = next.reveal_child {
+            self.revealer.set_reveal_child(reveal);
+            self.chevron.set_icon_name(Some(if reveal {
+                "agy-chevron-down-symbolic"
+            } else {
+                "agy-chevron-right-symbolic"
+            }));
+        }
+    }
+
+    fn render_from_caches(
+        &self,
+        items: &[SubagentItem],
+        swarm_title: Option<&str>,
+        replaying: bool,
+    ) {
+        let active_count = if replaying {
+            0
+        } else {
+            items.iter().filter(|s| s.status.is_active()).count()
+        };
         let failed_count = items
             .iter()
             .filter(|s| matches!(s.status, SubagentStatus::Failed))
@@ -310,191 +597,233 @@ impl SubagentCornerDock {
         } else {
             format!("{prefix} · {} готовы", items.len())
         };
-        self.title_label.set_label(&summary);
 
-        self.spinner.set_visible(active_count > 0);
-        self.status_icon.set_visible(active_count == 0);
-        self.status_icon.remove_css_class("tool-status-ok");
-        self.status_icon.remove_css_class("tool-status-fail");
-        self.status_icon.remove_css_class("swarm-bee-tint");
-        if active_count == 0 {
-            if failed_count > 0 {
-                self.status_icon.set_icon_name(Some("agy-alert-circle-symbolic"));
-                self.status_icon.add_css_class("tool-status-fail");
-            } else if any_swarm {
-                self.status_icon.set_icon_name(Some("agy-bee-symbolic"));
-                self.status_icon.add_css_class("swarm-bee-tint");
-            } else {
-                self.status_icon.set_icon_name(Some("agy-robot-symbolic"));
-                self.status_icon.add_css_class("tool-status-ok");
-            }
-        }
-        self.dismiss_btn.set_visible(active_count == 0);
+        let reveal_child = if !self.user_collapsed.get() {
+            Some(active_count > 0)
+        } else {
+            None
+        };
 
-        if active_count > 0 && !self.user_collapsed.get() {
-            self.revealer.set_reveal_child(true);
-            self.chevron.set_icon_name(Some("agy-chevron-down-symbolic"));
-        } else if active_count == 0 && !self.user_collapsed.get() {
-            self.revealer.set_reveal_child(false);
-            self.chevron.set_icon_name(Some("agy-chevron-right-symbolic"));
-        }
+        self.apply_header_state(DockHeaderState {
+            summary,
+            active_count,
+            failed_count,
+            any_swarm,
+            reveal_child,
+        });
 
-        for (idx, sa) in items.iter().enumerate() {
-            let eff_status = if replaying && sa.status.is_active() {
-                SubagentStatus::Completed
-            } else {
-                sa.status
-            };
-
-            let lookup_key = sa.roster_name.as_deref().unwrap_or(&sa.role);
-            let color_class = worker_color_class_by_index(idx);
-            let role_icon = worker_role_icon(sa);
-
-            let row = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(8)
-                .valign(gtk::Align::Center)
-                .css_classes(["subagent-corner-row", color_class])
-                .build();
-
-            let avatar = build_worker_avatar(
-                role_icon,
-                color_class,
-                matches!(eff_status, SubagentStatus::Running),
-            );
-            row.append(&avatar);
-
-            let text_col = gtk::Box::builder()
-                .orientation(gtk::Orientation::Vertical)
-                .spacing(1)
-                .hexpand(true)
-                .build();
-
-            let top_row = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(5)
-                .valign(gtk::Align::Center)
-                .build();
-
-            top_row.append(
-                &gtk::Label::builder()
-                    .label(&sa.role)
-                    .tooltip_text(&sa.role)
-                    .halign(gtk::Align::Start)
-                    .xalign(0.0)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .css_classes(["caption", "heading", "swarm-worker-name", color_class])
-                    .build(),
-            );
-            top_row.append(&build_status_indicator(eff_status));
-            top_row.append(&gtk::Box::builder().hexpand(true).build());
-
-            if let Some(m) = sa.model.as_deref().filter(|m| !m.is_empty() && *m != "inherit") {
-                top_row.append(&build_model_pill(m));
-            } else if let Some(kind) = sa.type_name.as_deref().filter(|t| !sa.is_swarm && !t.is_empty()) {
-                top_row.append(
-                    &gtk::Label::builder()
-                        .label(kind)
-                        .tooltip_text(kind)
-                        .ellipsize(gtk::pango::EllipsizeMode::End)
-                        .max_width_chars(14)
-                        .css_classes(["caption", "subagent-type-pill"])
-                        .build(),
-                );
-            }
-            text_col.append(&top_row);
-
-            let sub_text = match (&sa.output_preview, &sa.prompt_preview) {
-                (Some(out), _) if !out.trim().is_empty() => clean_single_line(out, 56),
-                (_, Some(pr)) if !pr.trim().is_empty() => clean_single_line(pr, 56),
-                _ => match eff_status {
-                    SubagentStatus::Running => "Работает в фоне…".to_string(),
-                    SubagentStatus::Waiting => "Ожидает ответа…".to_string(),
-                    SubagentStatus::Completed => "Готов".to_string(),
-                    SubagentStatus::Failed => "Ошибка".to_string(),
-                    SubagentStatus::Killed => "Остановлен".to_string(),
-                },
-            };
-            text_col.append(
-                &gtk::Label::builder()
-                    .label(&sub_text)
-                    .halign(gtk::Align::Start)
-                    .xalign(0.0)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .css_classes(["dim-label", "caption"])
-                    .build(),
-            );
-
-            row.append(&text_col);
-
-            let resolved_cid = sa.child_session_id.clone().or_else(|| {
-                if sa.parent_session_id.is_empty() {
-                    None
+        let cids = self.discovered_cids.borrow();
+        let desired: Vec<(DockRowFingerprint, usize, &SubagentItem)> = items
+            .iter()
+            .enumerate()
+            .map(|(idx, sa)| {
+                let eff_status = if replaying && sa.status.is_active() {
+                    SubagentStatus::Completed
                 } else {
-                    discover_child_conversation_id(&sa.parent_session_id, lookup_key)
-                }
-            });
-
-            if let Some(open_prev) = self.on_preview.clone() {
-                let eye_btn = gtk::Button::builder()
-                    .icon_name("agy-eye-symbolic")
-                    .tooltip_text("Открыть живой транскрипт субагента")
-                    .valign(gtk::Align::Center)
-                    .focus_on_click(false)
-                    .css_classes(["flat", "circular", "capsule-mini-btn"])
-                    .build();
-                let sa_clone = sa.clone();
-                let cid_for_log = resolved_cid.clone();
-                let is_active = eff_status.is_active();
-                eye_btn.connect_clicked(move |_| {
-                    let model = sa_clone
-                        .model
-                        .clone()
-                        .filter(|m| !m.trim().is_empty() && m != "inherit");
-                    open_prev(PreviewItem {
-                        id: format!("subagent-transcript:{}", sa_clone.tool_call_id),
-                        title: sa_clone.role.clone(),
-                        subtitle: Some(if sa_clone.is_swarm {
-                            "Swarm-воркер".into()
-                        } else {
-                            "Субагент".into()
-                        }),
-                        icon_name: "agy-subagent-symbolic",
-                        badge: model.clone().or_else(|| sa_clone.type_name.clone()),
-                        kind: PreviewObjectKind::SubagentTranscript {
-                            conversation_id: cid_for_log.clone(),
-                            parent_session_id: sa_clone.parent_session_id.clone(),
-                            role: sa_clone.role.clone(),
-                            roster_name: sa_clone.roster_name.clone(),
-                            type_name: sa_clone.type_name.clone(),
-                            model,
-                            prompt_preview: sa_clone.prompt_preview.clone(),
-                            output_preview: sa_clone.output_preview.clone(),
-                            is_swarm: sa_clone.is_swarm,
-                            is_active,
-                        },
-                    });
+                    sa.status
+                };
+                let lookup_key = sa.roster_name.as_deref().unwrap_or(&sa.role);
+                let resolved_cid = sa.child_session_id.clone().or_else(|| {
+                    if sa.parent_session_id.is_empty() {
+                        None
+                    } else {
+                        cids.get(&(sa.parent_session_id.clone(), lookup_key.to_string()))
+                            .cloned()
+                    }
                 });
-                row.append(&eye_btn);
-            }
+                let sub_text = match (&sa.output_preview, &sa.prompt_preview) {
+                    (Some(out), _) if !out.trim().is_empty() => clean_single_line(out, 56),
+                    (_, Some(pr)) if !pr.trim().is_empty() => clean_single_line(pr, 56),
+                    _ => match eff_status {
+                        SubagentStatus::Running => "Работает в фоне…".to_string(),
+                        SubagentStatus::Waiting => "Ожидает ответа…".to_string(),
+                        SubagentStatus::Completed => "Готов".to_string(),
+                        SubagentStatus::Failed => "Ошибка".to_string(),
+                        SubagentStatus::Killed => "Остановлен".to_string(),
+                    },
+                };
+                let model = sa
+                    .model
+                    .as_deref()
+                    .filter(|m| !m.is_empty() && *m != "inherit")
+                    .map(str::to_string);
+                let fp = DockRowFingerprint {
+                    tool_call_id: sa.tool_call_id.clone(),
+                    worker_idx: idx,
+                    eff_status,
+                    role: sa.role.clone(),
+                    roster_name: sa.roster_name.clone(),
+                    model,
+                    type_name: sa.type_name.clone(),
+                    sub_text,
+                    resolved_cid,
+                    prompt_preview: sa.prompt_preview.clone(),
+                    output_preview: sa.output_preview.clone(),
+                    is_swarm: sa.is_swarm,
+                };
+                (fp, idx, sa)
+            })
+            .collect();
+        drop(cids);
 
-            if let Some(child_sid) = resolved_cid {
-                let open_btn = gtk::Button::builder()
-                    .icon_name("agy-arrow-right-symbolic")
-                    .tooltip_text(format!("Открыть сессию ACP ({child_sid})"))
-                    .valign(gtk::Align::Center)
-                    .focus_on_click(false)
-                    .css_classes(["flat", "circular", "subagent-open-btn"])
-                    .build();
-                let cb = Rc::clone(&self.on_open_subagent);
-                let role_owned = sa.role.clone();
-                open_btn.connect_clicked(move |_| cb(child_sid.clone(), role_owned.clone()));
-                row.append(&open_btn);
-            }
+        let mut rendered = self.rendered_rows.borrow_mut();
+        let can_patch = rendered.len() == desired.len()
+            && rendered
+                .iter()
+                .zip(desired.iter())
+                .all(|(cur, (dfp, _, _))| cur.fp.same_slot(dfp));
 
-            self.rows_box.append(&row);
+        if can_patch {
+            for (existing, (desired_fp, _, sa)) in rendered.iter_mut().zip(desired.into_iter()) {
+                if existing.fp != desired_fp {
+                    let next_row = self.build_dock_row(sa, &desired_fp);
+                    self.rows_box
+                        .insert_child_after(&next_row, Some(&existing.widget));
+                    self.rows_box.remove(&existing.widget);
+                    existing.widget = next_row;
+                    existing.fp = desired_fp;
+                }
+            }
+        } else {
+            while let Some(c) = self.rows_box.first_child() {
+                self.rows_box.remove(&c);
+            }
+            rendered.clear();
+            for (fp, _, sa) in desired {
+                let row = self.build_dock_row(sa, &fp);
+                self.rows_box.append(&row);
+                rendered.push(RenderedDockRow { fp, widget: row });
+            }
         }
+        drop(rendered);
 
         self.container.set_visible(true);
+    }
+
+    fn build_dock_row(&self, sa: &SubagentItem, fp: &DockRowFingerprint) -> gtk::Box {
+        let color_class = worker_color_class_by_index(fp.worker_idx);
+        let role_icon = worker_role_icon(sa);
+
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .valign(gtk::Align::Center)
+            .css_classes(["subagent-corner-row", color_class])
+            .build();
+
+        let avatar = build_worker_avatar(
+            role_icon,
+            color_class,
+            matches!(fp.eff_status, SubagentStatus::Running),
+        );
+        row.append(&avatar);
+
+        let text_col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(1)
+            .hexpand(true)
+            .build();
+
+        let top_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(5)
+            .valign(gtk::Align::Center)
+            .build();
+
+        top_row.append(
+            &gtk::Label::builder()
+                .label(&sa.role)
+                .tooltip_text(&sa.role)
+                .halign(gtk::Align::Start)
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["caption", "heading", "swarm-worker-name", color_class])
+                .build(),
+        );
+        top_row.append(&build_status_indicator(fp.eff_status));
+        top_row.append(&gtk::Box::builder().hexpand(true).build());
+
+        if let Some(m) = fp.model.as_deref() {
+            top_row.append(&build_model_pill(m));
+        } else if let Some(kind) = sa.type_name.as_deref().filter(|t| !sa.is_swarm && !t.is_empty()) {
+            top_row.append(
+                &gtk::Label::builder()
+                    .label(kind)
+                    .tooltip_text(kind)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .max_width_chars(14)
+                    .css_classes(["caption", "subagent-type-pill"])
+                    .build(),
+            );
+        }
+        text_col.append(&top_row);
+
+        text_col.append(
+            &gtk::Label::builder()
+                .label(&fp.sub_text)
+                .halign(gtk::Align::Start)
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["dim-label", "caption"])
+                .build(),
+        );
+
+        row.append(&text_col);
+
+        if let Some(open_prev) = self.on_preview.clone() {
+            let eye_btn = gtk::Button::builder()
+                .icon_name("agy-eye-symbolic")
+                .tooltip_text("Открыть живой транскрипт субагента")
+                .valign(gtk::Align::Center)
+                .focus_on_click(false)
+                .css_classes(["flat", "circular", "capsule-mini-btn"])
+                .build();
+            let sa_clone = sa.clone();
+            let cid_for_log = fp.resolved_cid.clone();
+            let model_for_log = fp.model.clone();
+            let is_active = fp.eff_status.is_active();
+            eye_btn.connect_clicked(move |_| {
+                open_prev(PreviewItem {
+                    id: format!("subagent-transcript:{}", sa_clone.tool_call_id),
+                    title: sa_clone.role.clone(),
+                    subtitle: Some(if sa_clone.is_swarm {
+                        "Swarm-воркер".into()
+                    } else {
+                        "Субагент".into()
+                    }),
+                    icon_name: "agy-subagent-symbolic",
+                    badge: model_for_log.clone().or_else(|| sa_clone.type_name.clone()),
+                    kind: PreviewObjectKind::SubagentTranscript {
+                        conversation_id: cid_for_log.clone(),
+                        parent_session_id: sa_clone.parent_session_id.clone(),
+                        role: sa_clone.role.clone(),
+                        roster_name: sa_clone.roster_name.clone(),
+                        type_name: sa_clone.type_name.clone(),
+                        model: model_for_log.clone(),
+                        prompt_preview: sa_clone.prompt_preview.clone(),
+                        output_preview: sa_clone.output_preview.clone(),
+                        is_swarm: sa_clone.is_swarm,
+                        is_active,
+                    },
+                });
+            });
+            row.append(&eye_btn);
+        }
+
+        if let Some(child_sid) = fp.resolved_cid.clone() {
+            let open_btn = gtk::Button::builder()
+                .icon_name("agy-arrow-right-symbolic")
+                .tooltip_text(format!("Открыть сессию ACP ({child_sid})"))
+                .valign(gtk::Align::Center)
+                .focus_on_click(false)
+                .css_classes(["flat", "circular", "subagent-open-btn"])
+                .build();
+            let cb = Rc::clone(&self.on_open_subagent);
+            let role_owned = sa.role.clone();
+            open_btn.connect_clicked(move |_| cb(child_sid.clone(), role_owned.clone()));
+            row.append(&open_btn);
+        }
+
+        row
     }
 }

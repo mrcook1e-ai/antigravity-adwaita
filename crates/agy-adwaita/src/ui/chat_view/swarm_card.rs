@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk4 as gtk;
 use gtk::glib;
@@ -22,6 +22,123 @@ use crate::ui::swarm_style::{
 };
 
 const LIVE_POLL_INTERVAL_MS: u64 = 1500;
+const IO_COALESCE_MIN_MS: u64 = 350;
+
+struct PollTimerSlot(RefCell<Option<glib::SourceId>>);
+
+impl PollTimerSlot {
+    fn new() -> Self {
+        Self(RefCell::new(None))
+    }
+
+    fn take(&self) -> Option<glib::SourceId> {
+        self.0.borrow_mut().take()
+    }
+
+    fn is_some(&self) -> bool {
+        self.0.borrow().is_some()
+    }
+
+    fn replace(&self, sid: glib::SourceId) {
+        if let Some(prev) = self.0.borrow_mut().replace(sid) {
+            prev.remove();
+        }
+    }
+
+    fn stop(&self) {
+        if let Some(sid) = self.take() {
+            sid.remove();
+        }
+    }
+}
+
+impl Drop for PollTimerSlot {
+    fn drop(&mut self) {
+        if let Some(sid) = self.0.get_mut().take() {
+            sid.remove();
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct HeaderState {
+    title: String,
+    goal: Option<String>,
+    pill_text: String,
+    all_done: bool,
+    failed_count: usize,
+    active_count: usize,
+    any_swarm: bool,
+    total: usize,
+    done_count: usize,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct SectionKey {
+    id: String,
+    title: String,
+    goal: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct WorkerRowFingerprint {
+    tool_call_id: String,
+    worker_idx: usize,
+    eff_status: SubagentStatus,
+    role: String,
+    roster_name: Option<String>,
+    eff_model: Option<String>,
+    type_name: Option<String>,
+    calls: usize,
+    task_desc: Option<String>,
+    resolved_cid: Option<String>,
+    prompt_preview: Option<String>,
+    output_preview: Option<String>,
+    activity_text: String,
+    fallback_activity: String,
+    is_swarm: bool,
+    replaying: bool,
+}
+
+impl WorkerRowFingerprint {
+    fn same_layout(&self, other: &Self) -> bool {
+        self.tool_call_id == other.tool_call_id && self.worker_idx == other.worker_idx
+    }
+
+    fn only_activity_changed(&self, other: &Self) -> bool {
+        self.worker_idx == other.worker_idx
+            && self.eff_status == other.eff_status
+            && self.role == other.role
+            && self.roster_name == other.roster_name
+            && self.eff_model == other.eff_model
+            && self.type_name == other.type_name
+            && self.calls == other.calls
+            && self.task_desc == other.task_desc
+            && self.resolved_cid == other.resolved_cid
+            && self.prompt_preview == other.prompt_preview
+            && self.output_preview == other.output_preview
+            && self.is_swarm == other.is_swarm
+            && self.replaying == other.replaying
+            && self.activity_text != other.activity_text
+    }
+}
+
+struct RenderedWorkerRow {
+    fp: WorkerRowFingerprint,
+    widget: gtk::Box,
+    activity_label: Option<gtk::Label>,
+}
+
+struct RenderedSection {
+    key: SectionKey,
+    container: gtk::Box,
+    rows: Vec<RenderedWorkerRow>,
+}
+
+struct BuiltWorkerRow {
+    widget: gtk::Box,
+    activity_label: Option<gtk::Label>,
+}
 
 struct LiveActivityTarget {
     parent_session_id: String,
@@ -48,10 +165,15 @@ pub(super) struct InlineSwarmCard {
     on_open_subagent: Rc<dyn Fn(String, String)>,
     on_open_preview: Option<Rc<dyn Fn(PreviewItem)>>,
     live_targets: Rc<RefCell<Vec<LiveActivityTarget>>>,
-    poll_source: Rc<RefCell<Option<glib::SourceId>>>,
+    poll_source: Rc<PollTimerSlot>,
     has_active: Rc<Cell<bool>>,
     render_gen: Rc<Cell<u64>>,
     poll_in_flight: Rc<Cell<bool>>,
+    io_in_flight: Rc<Cell<bool>>,
+    io_dirty: Rc<Cell<bool>>,
+    last_io_at: Rc<Cell<Option<Instant>>>,
+    last_header: Rc<RefCell<Option<HeaderState>>>,
+    rendered_sections: Rc<RefCell<Vec<RenderedSection>>>,
     cached_plan: Rc<RefCell<Option<SwarmPlan>>>,
     discovered_cids: Rc<RefCell<HashMap<String, String>>>,
     cached_transcripts: Rc<RefCell<HashMap<String, TranscriptSummary>>>,
@@ -75,10 +197,15 @@ struct WeakInlineSwarmCard {
     on_open_subagent: Weak<dyn Fn(String, String)>,
     on_open_preview: Option<Weak<dyn Fn(PreviewItem)>>,
     live_targets: Weak<RefCell<Vec<LiveActivityTarget>>>,
-    poll_source: Weak<RefCell<Option<glib::SourceId>>>,
+    poll_source: Weak<PollTimerSlot>,
     has_active: Weak<Cell<bool>>,
     render_gen: Weak<Cell<u64>>,
     poll_in_flight: Weak<Cell<bool>>,
+    io_in_flight: Weak<Cell<bool>>,
+    io_dirty: Weak<Cell<bool>>,
+    last_io_at: Weak<Cell<Option<Instant>>>,
+    last_header: Weak<RefCell<Option<HeaderState>>>,
+    rendered_sections: Weak<RefCell<Vec<RenderedSection>>>,
     cached_plan: Weak<RefCell<Option<SwarmPlan>>>,
     discovered_cids: Weak<RefCell<HashMap<String, String>>>,
     cached_transcripts: Weak<RefCell<HashMap<String, TranscriptSummary>>>,
@@ -111,6 +238,11 @@ impl WeakInlineSwarmCard {
             has_active: self.has_active.upgrade()?,
             render_gen: self.render_gen.upgrade()?,
             poll_in_flight: self.poll_in_flight.upgrade()?,
+            io_in_flight: self.io_in_flight.upgrade()?,
+            io_dirty: self.io_dirty.upgrade()?,
+            last_io_at: self.last_io_at.upgrade()?,
+            last_header: self.last_header.upgrade()?,
+            rendered_sections: self.rendered_sections.upgrade()?,
             cached_plan: self.cached_plan.upgrade()?,
             discovered_cids: self.discovered_cids.upgrade()?,
             cached_transcripts: self.cached_transcripts.upgrade()?,
@@ -290,10 +422,15 @@ impl InlineSwarmCard {
             on_open_subagent,
             on_open_preview,
             live_targets: Rc::new(RefCell::new(Vec::new())),
-            poll_source: Rc::new(RefCell::new(None)),
+            poll_source: Rc::new(PollTimerSlot::new()),
             has_active: Rc::new(Cell::new(false)),
             render_gen: Rc::new(Cell::new(0)),
             poll_in_flight: Rc::new(Cell::new(false)),
+            io_in_flight: Rc::new(Cell::new(false)),
+            io_dirty: Rc::new(Cell::new(false)),
+            last_io_at: Rc::new(Cell::new(None)),
+            last_header: Rc::new(RefCell::new(None)),
+            rendered_sections: Rc::new(RefCell::new(Vec::new())),
             cached_plan: Rc::new(RefCell::new(None)),
             discovered_cids: Rc::new(RefCell::new(HashMap::new())),
             cached_transcripts: Rc::new(RefCell::new(HashMap::new())),
@@ -325,6 +462,11 @@ impl InlineSwarmCard {
             has_active: Rc::downgrade(&self.has_active),
             render_gen: Rc::downgrade(&self.render_gen),
             poll_in_flight: Rc::downgrade(&self.poll_in_flight),
+            io_in_flight: Rc::downgrade(&self.io_in_flight),
+            io_dirty: Rc::downgrade(&self.io_dirty),
+            last_io_at: Rc::downgrade(&self.last_io_at),
+            last_header: Rc::downgrade(&self.last_header),
+            rendered_sections: Rc::downgrade(&self.rendered_sections),
             cached_plan: Rc::downgrade(&self.cached_plan),
             discovered_cids: Rc::downgrade(&self.discovered_cids),
             cached_transcripts: Rc::downgrade(&self.cached_transcripts),
@@ -342,23 +484,76 @@ impl InlineSwarmCard {
         swarm_title: Option<&str>,
         replaying: bool,
     ) {
-        let render_seq = self.render_gen.get().wrapping_add(1);
-        self.render_gen.set(render_seq);
-
         if items.is_empty() {
+            self.render_gen.set(self.render_gen.get().wrapping_add(1));
+            self.io_dirty.set(false);
             *self.last_render.borrow_mut() = None;
             self.render_from_caches(items, swarm_title, replaying);
             return;
         }
 
+        {
+            let prev = self.last_render.borrow();
+            if let Some((prev_items, prev_title, prev_replaying)) = prev.as_ref()
+                && prev_items.as_slice() == items
+                && prev_title.as_deref() == swarm_title
+                && *prev_replaying == replaying
+            {
+                return;
+            }
+        }
+
+        let render_seq = self.render_gen.get().wrapping_add(1);
+        self.render_gen.set(render_seq);
         *self.last_render.borrow_mut() = Some((
             items.to_vec(),
             swarm_title.map(str::to_string),
             replaying,
         ));
         self.render_from_caches(items, swarm_title, replaying);
+        self.schedule_background_io(false);
+    }
 
-        // Offload plan/transcript disk I/O off the GTK main thread.
+    fn schedule_background_io(&self, force: bool) {
+        if self.io_in_flight.get() {
+            self.io_dirty.set(true);
+            return;
+        }
+        if !force
+            && let Some(last) = self.last_io_at.get()
+            && last.elapsed() < Duration::from_millis(IO_COALESCE_MIN_MS)
+        {
+            // Wait until active poll or next unthrottled update rather than spawning a thread
+            // per streaming token/tool update burst, while keeping dirty state clean once settled.
+            if !self.io_dirty.replace(true) {
+                let weak_card = self.downgrade();
+                let delay = Duration::from_millis(IO_COALESCE_MIN_MS)
+                    .saturating_sub(last.elapsed())
+                    .max(Duration::from_millis(20));
+                glib::timeout_add_local_once(delay, move || {
+                    if let Some(card) = weak_card.upgrade()
+                        && card.io_dirty.replace(false)
+                    {
+                        card.schedule_background_io(true);
+                    }
+                });
+            }
+            return;
+        }
+
+        let snapshot = self.last_render.borrow().clone();
+        let Some((items, _, _)) = snapshot else {
+            return;
+        };
+        if items.is_empty() {
+            return;
+        }
+
+        self.io_in_flight.set(true);
+        self.io_dirty.set(false);
+        self.last_io_at.set(Some(Instant::now()));
+
+        // Coalesced single-flight off-thread plan/transcript discovery.
         let parent_sid = self.parent_session_id.clone();
         let queries: Vec<(String, Option<String>)> = {
             let cids = self.discovered_cids.borrow();
@@ -389,54 +584,197 @@ impl InlineSwarmCard {
         });
 
         let weak_card = self.downgrade();
+        let in_flight = Rc::clone(&self.io_in_flight);
         glib::spawn_future_local(async move {
-            let Ok((plan, resolved)) = rx.recv().await else {
-                return;
-            };
+            let recv_res = rx.recv().await;
+            in_flight.set(false);
             let Some(card) = weak_card.upgrade() else {
                 return;
             };
-            if card.render_gen.get() != render_seq {
-                return;
-            }
-            let mut changed = *card.cached_plan.borrow() != plan;
-            if changed {
-                *card.cached_plan.borrow_mut() = plan;
-            }
-            {
-                let mut cids = card.discovered_cids.borrow_mut();
-                let mut transcripts = card.cached_transcripts.borrow_mut();
-                for (key, cid_opt, sum_opt) in resolved {
-                    if let Some(cid) = cid_opt {
-                        if cids.get(&key).map(String::as_str) != Some(cid.as_str()) {
-                            cids.insert(key, cid.clone());
-                            changed = true;
-                        }
-                        if let Some(sum) = sum_opt {
-                            let tr_changed = transcripts.get(&cid).is_none_or(|prev| {
-                                prev.byte_offset != sum.byte_offset
-                                    || prev.model != sum.model
-                                    || prev.current_activity != sum.current_activity
-                            });
-                            if tr_changed {
-                                transcripts.insert(cid, sum);
+            if let Ok((plan, resolved)) = recv_res {
+                let mut changed = *card.cached_plan.borrow() != plan;
+                if changed {
+                    *card.cached_plan.borrow_mut() = plan;
+                }
+                {
+                    let mut cids = card.discovered_cids.borrow_mut();
+                    let mut transcripts = card.cached_transcripts.borrow_mut();
+                    for (key, cid_opt, sum_opt) in resolved {
+                        if let Some(cid) = cid_opt {
+                            if cids.get(&key).map(String::as_str) != Some(cid.as_str()) {
+                                cids.insert(key, cid.clone());
                                 changed = true;
+                            }
+                            if let Some(sum) = sum_opt {
+                                let tr_changed = transcripts.get(&cid).is_none_or(|prev| {
+                                    prev.byte_offset != sum.byte_offset
+                                        || prev.total_tool_calls != sum.total_tool_calls
+                                        || prev.model != sum.model
+                                        || prev.current_activity != sum.current_activity
+                                });
+                                if tr_changed {
+                                    transcripts.insert(cid, sum);
+                                    changed = true;
+                                }
                             }
                         }
                     }
                 }
-            }
-            if changed {
-                let snapshot = card.last_render.borrow().clone();
-                if let Some((saved_items, saved_title, saved_replaying)) = snapshot {
-                    card.render_from_caches(
-                        &saved_items,
-                        saved_title.as_deref(),
-                        saved_replaying,
-                    );
+                if changed {
+                    let snapshot = card.last_render.borrow().clone();
+                    if let Some((saved_items, saved_title, saved_replaying)) = snapshot {
+                        card.render_from_caches(
+                            &saved_items,
+                            saved_title.as_deref(),
+                            saved_replaying,
+                        );
+                    }
                 }
             }
+            if card.io_dirty.replace(false) {
+                card.schedule_background_io(true);
+            }
         });
+    }
+
+    fn apply_header_state(&self, next: HeaderState) {
+        {
+            let prev = self.last_header.borrow();
+            if prev.as_ref() == Some(&next) {
+                return;
+            }
+        }
+        *self.last_header.borrow_mut() = Some(next.clone());
+
+        if self.title_label.label().as_str() != next.title.as_str() {
+            self.title_label.set_label(&next.title);
+        }
+        if let Some(goal) = &next.goal {
+            if self.goal_label.label().as_str() != goal.as_str() {
+                self.goal_label.set_label(goal);
+            }
+            self.goal_label.set_visible(true);
+        } else {
+            self.goal_label.set_visible(false);
+        }
+
+        if self.progress_pill.label().as_str() != next.pill_text.as_str() {
+            self.progress_pill.set_label(&next.pill_text);
+        }
+        self.progress_pill.remove_css_class("swarm-pill-done");
+        self.progress_pill.remove_css_class("swarm-pill-fail");
+        if next.all_done {
+            self.progress_pill.add_css_class("swarm-pill-done");
+            self.progress_bar.add_css_class("progress-complete");
+        } else {
+            self.progress_bar.remove_css_class("progress-complete");
+            if next.failed_count > 0 {
+                self.progress_pill.add_css_class("swarm-pill-fail");
+            }
+        }
+        self.progress_bar
+            .set_fraction((next.done_count as f64 / next.total.max(1) as f64).clamp(0.0, 1.0));
+
+        self.spinner.set_visible(next.active_count > 0);
+        self.status_icon.set_visible(next.active_count == 0);
+        self.status_icon.remove_css_class("tool-status-ok");
+        self.status_icon.remove_css_class("tool-status-fail");
+        self.status_icon.remove_css_class("swarm-bee-tint");
+        if next.active_count == 0 {
+            if next.failed_count > 0 {
+                self.status_icon.set_icon_name(Some("agy-alert-circle-symbolic"));
+                self.status_icon.add_css_class("tool-status-fail");
+            } else if next.any_swarm {
+                self.status_icon.set_icon_name(Some("agy-bee-symbolic"));
+                self.status_icon.add_css_class("swarm-bee-tint");
+            } else {
+                self.status_icon.set_icon_name(Some("agy-robot-symbolic"));
+                self.status_icon.add_css_class("tool-status-ok");
+            }
+        }
+    }
+
+    fn compute_worker_fingerprint(
+        &self,
+        worker_idx: usize,
+        sa: &SubagentItem,
+        plan: Option<&SwarmPlan>,
+        replaying: bool,
+        cids: &HashMap<String, String>,
+        transcripts: &HashMap<String, TranscriptSummary>,
+    ) -> (WorkerRowFingerprint, Option<TranscriptSummary>) {
+        let eff_status = if replaying && sa.status.is_active() {
+            SubagentStatus::Completed
+        } else {
+            sa.status
+        };
+        let lookup_key = sa.roster_name.as_deref().unwrap_or(&sa.role);
+        let resolved_cid = sa
+            .child_session_id
+            .clone()
+            .or_else(|| cids.get(lookup_key).cloned());
+        let transcript = resolved_cid
+            .as_deref()
+            .and_then(|cid| transcripts.get(cid).cloned());
+        let calls = transcript
+            .as_ref()
+            .map(|t| t.total_tool_calls)
+            .unwrap_or(0);
+        let eff_model = sa
+            .model
+            .clone()
+            .filter(|m| m != "inherit")
+            .or_else(|| transcript.as_ref().and_then(|t| t.model.clone()));
+        let task_desc = plan
+            .and_then(|p| {
+                sa.roster_name
+                    .as_deref()
+                    .and_then(|r| p.tasks.get(r))
+                    .or_else(|| p.tasks.get(&sa.role))
+            })
+            .map(|s| clean_single_line(s, 120))
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                sa.prompt_preview
+                    .as_deref()
+                    .map(|s| clean_single_line(s, 120))
+                    .filter(|s| !s.is_empty())
+            });
+        let fallback_activity = sa
+            .output_preview
+            .as_deref()
+            .map(|s| clean_single_line(s, 84))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| match eff_status {
+                SubagentStatus::Running => "Работает в фоне…".to_string(),
+                SubagentStatus::Waiting => "Ожидает ответа…".to_string(),
+                _ => String::new(),
+            });
+        let activity_text = if eff_status.is_active() {
+            format_live_activity(transcript.as_ref(), eff_status, &fallback_activity)
+        } else {
+            String::new()
+        };
+
+        let fp = WorkerRowFingerprint {
+            tool_call_id: sa.tool_call_id.clone(),
+            worker_idx,
+            eff_status,
+            role: sa.role.clone(),
+            roster_name: sa.roster_name.clone(),
+            eff_model,
+            type_name: sa.type_name.clone(),
+            calls,
+            task_desc,
+            resolved_cid,
+            prompt_preview: sa.prompt_preview.clone(),
+            output_preview: sa.output_preview.clone(),
+            activity_text,
+            fallback_activity,
+            is_swarm: sa.is_swarm,
+            replaying,
+        };
+        (fp, transcript)
     }
 
     fn render_from_caches(
@@ -445,12 +783,13 @@ impl InlineSwarmCard {
         swarm_title: Option<&str>,
         replaying: bool,
     ) {
-        while let Some(c) = self.body_box.first_child() {
-            self.body_box.remove(&c);
-        }
-        self.live_targets.borrow_mut().clear();
-
         if items.is_empty() {
+            while let Some(c) = self.body_box.first_child() {
+                self.body_box.remove(&c);
+            }
+            self.rendered_sections.borrow_mut().clear();
+            self.live_targets.borrow_mut().clear();
+            *self.last_header.borrow_mut() = None;
             self.has_active.set(false);
             self.stop_polling();
             self.container.set_visible(false);
@@ -500,7 +839,6 @@ impl InlineSwarmCard {
                     "Субагенты".to_string()
                 }
             });
-        self.title_label.set_label(&header_title);
 
         let goal_line = plan.as_ref().and_then(|p| p.goal.as_ref()).and_then(|g| {
             let line = g.line.trim();
@@ -515,12 +853,6 @@ impl InlineSwarmCard {
                 }
             }
         });
-        if let Some(goal) = goal_line {
-            self.goal_label.set_label(&goal);
-            self.goal_label.set_visible(true);
-        } else {
-            self.goal_label.set_visible(false);
-        }
 
         let total = items.len();
         let all_done = active_count == 0 && failed_count == 0 && done_count == total && total > 0;
@@ -531,46 +863,35 @@ impl InlineSwarmCard {
         } else {
             format!("{done_count}/{total} готово")
         };
-        self.progress_pill.set_label(&pill_text);
-        self.progress_pill.remove_css_class("swarm-pill-done");
-        self.progress_pill.remove_css_class("swarm-pill-fail");
-        if all_done {
-            self.progress_pill.add_css_class("swarm-pill-done");
-            self.progress_bar.add_css_class("progress-complete");
-        } else {
-            self.progress_bar.remove_css_class("progress-complete");
-            if failed_count > 0 {
-                self.progress_pill.add_css_class("swarm-pill-fail");
-            }
-        }
-        self.progress_bar
-            .set_fraction((done_count as f64 / total.max(1) as f64).clamp(0.0, 1.0));
 
-        self.spinner.set_visible(active_count > 0);
-        self.status_icon.set_visible(active_count == 0);
-        self.status_icon.remove_css_class("tool-status-ok");
-        self.status_icon.remove_css_class("tool-status-fail");
-        self.status_icon.remove_css_class("swarm-bee-tint");
-        if active_count == 0 {
-            if failed_count > 0 {
-                self.status_icon.set_icon_name(Some("agy-alert-circle-symbolic"));
-                self.status_icon.add_css_class("tool-status-fail");
-            } else if any_swarm {
-                self.status_icon.set_icon_name(Some("agy-bee-symbolic"));
-                self.status_icon.add_css_class("swarm-bee-tint");
-            } else {
-                self.status_icon.set_icon_name(Some("agy-robot-symbolic"));
-                self.status_icon.add_css_class("tool-status-ok");
-            }
-        }
+        self.apply_header_state(HeaderState {
+            title: header_title,
+            goal: goal_line,
+            pill_text,
+            all_done,
+            failed_count,
+            active_count,
+            any_swarm,
+            total,
+            done_count,
+        });
 
         if !self.user_collapsed.get() {
-            self.revealer.set_reveal_child(true);
+            if !self.revealer.reveals_child() {
+                self.revealer.set_reveal_child(true);
+            }
             self.chevron.set_icon_name(Some("agy-chevron-down-symbolic"));
         }
 
-        // Group workers by SwarmPlan threads when available, otherwise flat list.
+        // Compute desired section/row plan before touching GTK widget children.
+        let cids = self.discovered_cids.borrow();
+        let transcripts = self.cached_transcripts.borrow();
+        let mut desired_sections: Vec<(
+            SectionKey,
+            Vec<(usize, &SubagentItem, WorkerRowFingerprint)>,
+        )> = Vec::new();
         let mut rendered_indices: HashSet<usize> = HashSet::new();
+
         if let Some(plan_ref) = &plan
             && !plan_ref.threads.is_empty()
         {
@@ -585,97 +906,244 @@ impl InlineSwarmCard {
                     });
                     if matches_thread {
                         rendered_indices.insert(idx);
-                        matched.push((idx, sa));
+                        let (fp, _) = self.compute_worker_fingerprint(
+                            idx,
+                            sa,
+                            plan.as_ref(),
+                            replaying,
+                            &cids,
+                            &transcripts,
+                        );
+                        matched.push((idx, sa, fp));
                     }
                 }
-                if matched.is_empty() {
-                    continue;
+                if !matched.is_empty() {
+                    let st_title = if thread.title.trim().is_empty() {
+                        thread.id.as_str()
+                    } else {
+                        thread.title.trim()
+                    };
+                    desired_sections.push((
+                        SectionKey {
+                            id: thread.id.clone(),
+                            title: st_title.to_string(),
+                            goal: thread.goal.trim().to_string(),
+                        },
+                        matched,
+                    ));
                 }
-
-                let stage_box = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Vertical)
-                    .spacing(0)
-                    .css_classes(["swarm-thread-group"])
-                    .build();
-
-                let stage_hdr = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Vertical)
-                    .spacing(1)
-                    .css_classes(["swarm-thread-header"])
-                    .build();
-                let st_title = if thread.title.trim().is_empty() {
-                    thread.id.as_str()
-                } else {
-                    thread.title.trim()
-                };
-                let st_title_row = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Horizontal)
-                    .spacing(5)
-                    .valign(gtk::Align::Center)
-                    .build();
-                let st_ic = gtk::Image::from_icon_name("agy-hexagons-symbolic");
-                st_ic.set_pixel_size(12);
-                st_ic.add_css_class("dim-label");
-                st_title_row.append(&st_ic);
-                st_title_row.append(
-                    &gtk::Label::builder()
-                        .label(st_title)
-                        .halign(gtk::Align::Start)
-                        .xalign(0.0)
-                        .ellipsize(gtk::pango::EllipsizeMode::End)
-                        .css_classes(["caption", "dim-label", "task-section-kicker"])
-                        .build(),
-                );
-                stage_hdr.append(&st_title_row);
-                if !thread.goal.trim().is_empty() {
-                    stage_hdr.append(
-                        &gtk::Label::builder()
-                            .label(thread.goal.trim())
-                            .halign(gtk::Align::Fill)
-                            .xalign(0.0)
-                            .hexpand(true)
-                            .width_chars(0)
-                            .ellipsize(gtk::pango::EllipsizeMode::End)
-                            .css_classes(["caption", "dim-label", "swarm-thread-goal"])
-                            .build(),
-                    );
-                }
-                stage_box.append(&stage_hdr);
-
-                for (pos, (idx, sa)) in matched.into_iter().enumerate() {
-                    let row = self.build_worker_row(idx, sa, plan.as_ref(), replaying);
-                    if pos > 0 {
-                        row.add_css_class("swarm-worker-row-sep");
-                    }
-                    stage_box.append(&row);
-                }
-                self.body_box.append(&stage_box);
             }
         }
 
-        let remaining: Vec<(usize, &SubagentItem)> = items
+        let remaining: Vec<(usize, &SubagentItem, WorkerRowFingerprint)> = items
             .iter()
             .enumerate()
             .filter(|(idx, _)| !rendered_indices.contains(idx))
+            .map(|(idx, sa)| {
+                let (fp, _) = self.compute_worker_fingerprint(
+                    idx,
+                    sa,
+                    plan.as_ref(),
+                    replaying,
+                    &cids,
+                    &transcripts,
+                );
+                (idx, sa, fp)
+            })
             .collect();
         if !remaining.is_empty() {
-            if !rendered_indices.is_empty() {
-                self.body_box.append(
-                    &gtk::Label::builder()
-                        .label("Прочие воркеры")
-                        .halign(gtk::Align::Start)
-                        .css_classes(["caption", "dim-label", "task-section-kicker", "swarm-thread-header"])
-                        .build(),
-                );
-            }
-            for (pos, (idx, sa)) in remaining.into_iter().enumerate() {
-                let row = self.build_worker_row(idx, sa, plan.as_ref(), replaying);
-                if pos > 0 {
-                    row.add_css_class("swarm-worker-row-sep");
+            desired_sections.push((
+                SectionKey {
+                    id: if rendered_indices.is_empty() {
+                        "__flat".to_string()
+                    } else {
+                        "__other".to_string()
+                    },
+                    title: if rendered_indices.is_empty() {
+                        String::new()
+                    } else {
+                        "Прочие воркеры".to_string()
+                    },
+                    goal: String::new(),
+                },
+                remaining,
+            ));
+        }
+
+        drop(transcripts);
+        drop(cids);
+
+        let mut sections = self.rendered_sections.borrow_mut();
+        let can_patch_in_place = sections.len() == desired_sections.len()
+            && sections
+                .iter()
+                .zip(desired_sections.iter())
+                .all(|(cur, (d_key, d_rows))| {
+                    cur.key == *d_key
+                        && cur.rows.len() == d_rows.len()
+                        && cur
+                            .rows
+                            .iter()
+                            .zip(d_rows.iter())
+                            .all(|(r, (_, _, dfp))| r.fp.same_layout(dfp))
+                });
+
+        let mut next_live_targets = Vec::new();
+        if can_patch_in_place {
+            for (sec, (_, d_rows)) in sections.iter_mut().zip(desired_sections.iter()) {
+                for (pos, (existing, (_, sa, desired_fp))) in
+                    sec.rows.iter_mut().zip(d_rows.iter()).enumerate()
+                {
+                    if existing.fp != *desired_fp {
+                        if existing.fp.only_activity_changed(desired_fp)
+                            && let Some(lbl) = &existing.activity_label
+                        {
+                            if lbl.label().as_str() != desired_fp.activity_text.as_str() {
+                                lbl.set_label(&desired_fp.activity_text);
+                            }
+                            existing.fp = desired_fp.clone();
+                        } else {
+                            let built = self.build_worker_row(sa, desired_fp);
+                            if pos > 0 {
+                                built.widget.add_css_class("swarm-worker-row-sep");
+                            }
+                            sec.container
+                                .insert_child_after(&built.widget, Some(&existing.widget));
+                            sec.container.remove(&existing.widget);
+                            existing.widget = built.widget;
+                            existing.activity_label = built.activity_label;
+                            existing.fp = desired_fp.clone();
+                        }
+                    }
+
+                    if desired_fp.eff_status.is_active()
+                        && let Some(lbl) = &existing.activity_label
+                    {
+                        next_live_targets.push(LiveActivityTarget {
+                            parent_session_id: self.parent_session_id.clone(),
+                            lookup_key: sa
+                                .roster_name
+                                .as_deref()
+                                .unwrap_or(&sa.role)
+                                .to_string(),
+                            known_child_id: desired_fp.resolved_cid.clone(),
+                            fallback_text: desired_fp.fallback_activity.clone(),
+                            label: lbl.clone(),
+                        });
+                    }
                 }
-                self.body_box.append(&row);
+            }
+        } else {
+            while let Some(c) = self.body_box.first_child() {
+                self.body_box.remove(&c);
+            }
+            sections.clear();
+
+            for (sec_key, d_rows) in desired_sections {
+                let sec_container = if sec_key.id == "__flat" || sec_key.id == "__other" {
+                    if !sec_key.title.is_empty() {
+                        self.body_box.append(
+                            &gtk::Label::builder()
+                                .label(&sec_key.title)
+                                .halign(gtk::Align::Start)
+                                .css_classes([
+                                    "caption",
+                                    "dim-label",
+                                    "task-section-kicker",
+                                    "swarm-thread-header",
+                                ])
+                                .build(),
+                        );
+                    }
+                    self.body_box.clone()
+                } else {
+                    let stage_box = gtk::Box::builder()
+                        .orientation(gtk::Orientation::Vertical)
+                        .spacing(0)
+                        .css_classes(["swarm-thread-group"])
+                        .build();
+                    let stage_hdr = gtk::Box::builder()
+                        .orientation(gtk::Orientation::Vertical)
+                        .spacing(1)
+                        .css_classes(["swarm-thread-header"])
+                        .build();
+                    let st_title_row = gtk::Box::builder()
+                        .orientation(gtk::Orientation::Horizontal)
+                        .spacing(5)
+                        .valign(gtk::Align::Center)
+                        .build();
+                    let st_ic = gtk::Image::from_icon_name("agy-hexagons-symbolic");
+                    st_ic.set_pixel_size(12);
+                    st_ic.add_css_class("dim-label");
+                    st_title_row.append(&st_ic);
+                    st_title_row.append(
+                        &gtk::Label::builder()
+                            .label(&sec_key.title)
+                            .halign(gtk::Align::Start)
+                            .xalign(0.0)
+                            .ellipsize(gtk::pango::EllipsizeMode::End)
+                            .css_classes(["caption", "dim-label", "task-section-kicker"])
+                            .build(),
+                    );
+                    stage_hdr.append(&st_title_row);
+                    if !sec_key.goal.is_empty() {
+                        stage_hdr.append(
+                            &gtk::Label::builder()
+                                .label(&sec_key.goal)
+                                .halign(gtk::Align::Fill)
+                                .xalign(0.0)
+                                .hexpand(true)
+                                .width_chars(0)
+                                .ellipsize(gtk::pango::EllipsizeMode::End)
+                                .css_classes(["caption", "dim-label", "swarm-thread-goal"])
+                                .build(),
+                        );
+                    }
+                    stage_box.append(&stage_hdr);
+                    self.body_box.append(&stage_box);
+                    stage_box
+                };
+
+                let mut built_rows = Vec::with_capacity(d_rows.len());
+                for (pos, (_, sa, fp)) in d_rows.into_iter().enumerate() {
+                    let built = self.build_worker_row(sa, &fp);
+                    if pos > 0 {
+                        built.widget.add_css_class("swarm-worker-row-sep");
+                    }
+                    sec_container.append(&built.widget);
+
+                    if fp.eff_status.is_active()
+                        && let Some(lbl) = &built.activity_label
+                    {
+                        next_live_targets.push(LiveActivityTarget {
+                            parent_session_id: self.parent_session_id.clone(),
+                            lookup_key: sa
+                                .roster_name
+                                .as_deref()
+                                .unwrap_or(&sa.role)
+                                .to_string(),
+                            known_child_id: fp.resolved_cid.clone(),
+                            fallback_text: fp.fallback_activity.clone(),
+                            label: lbl.clone(),
+                        });
+                    }
+                    built_rows.push(RenderedWorkerRow {
+                        fp,
+                        widget: built.widget,
+                        activity_label: built.activity_label,
+                    });
+                }
+
+                sections.push(RenderedSection {
+                    key: sec_key,
+                    container: sec_container,
+                    rows: built_rows,
+                });
             }
         }
+        drop(sections);
+
+        *self.live_targets.borrow_mut() = next_live_targets;
 
         self.has_active.set(active_count > 0);
         if active_count > 0 && self.container.is_mapped() {
@@ -689,23 +1157,11 @@ impl InlineSwarmCard {
 
     fn build_worker_row(
         &self,
-        worker_idx: usize,
         sa: &SubagentItem,
-        plan: Option<&SwarmPlan>,
-        replaying: bool,
-    ) -> gtk::Box {
-        let eff_status = if replaying && sa.status.is_active() {
-            SubagentStatus::Completed
-        } else {
-            sa.status
-        };
-
-        let lookup_key = sa
-            .roster_name
-            .as_deref()
-            .unwrap_or(&sa.role)
-            .to_string();
-        let color_class = worker_color_class_by_index(worker_idx);
+        fp: &WorkerRowFingerprint,
+    ) -> BuiltWorkerRow {
+        let eff_status = fp.eff_status;
+        let color_class = worker_color_class_by_index(fp.worker_idx);
         let role_icon = worker_role_icon(sa);
 
         let row = gtk::Box::builder()
@@ -721,15 +1177,6 @@ impl InlineSwarmCard {
             matches!(eff_status, SubagentStatus::Running),
         );
         row.append(&avatar);
-
-        let resolved_cid = sa
-            .child_session_id
-            .clone()
-            .or_else(|| self.discovered_cids.borrow().get(&lookup_key).cloned());
-
-        let transcript = resolved_cid
-            .as_deref()
-            .and_then(|cid| self.cached_transcripts.borrow().get(cid).cloned());
 
         let col = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -756,20 +1203,11 @@ impl InlineSwarmCard {
 
         top.append(&build_status_indicator(eff_status));
 
-        if let Some(calls) = transcript
-            .as_ref()
-            .map(|t| t.total_tool_calls)
-            .filter(|&c| c > 0)
-        {
-            top.append(&build_calls_badge(calls));
+        if fp.calls > 0 {
+            top.append(&build_calls_badge(fp.calls));
         }
 
-        let eff_model = sa
-            .model
-            .clone()
-            .filter(|m| m != "inherit")
-            .or_else(|| transcript.as_ref().and_then(|t| t.model.clone()));
-        if let Some(m) = eff_model.as_deref() {
+        if let Some(m) = fp.eff_model.as_deref() {
             top.append(&build_model_pill(m));
         } else if let Some(kind) = sa.type_name.as_deref().filter(|t| !sa.is_swarm && !t.is_empty()) {
             top.append(
@@ -784,27 +1222,11 @@ impl InlineSwarmCard {
         }
         col.append(&top);
 
-        let task_desc = plan
-            .and_then(|p| {
-                sa.roster_name
-                    .as_deref()
-                    .and_then(|r| p.tasks.get(r))
-                    .or_else(|| p.tasks.get(&sa.role))
-            })
-            .map(|s| clean_single_line(s, 120))
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                sa.prompt_preview
-                    .as_deref()
-                    .map(|s| clean_single_line(s, 120))
-                    .filter(|s| !s.is_empty())
-            });
-
-        if let Some(desc) = task_desc {
+        if let Some(desc) = &fp.task_desc {
             col.append(
                 &gtk::Label::builder()
-                    .label(&desc)
-                    .tooltip_text(&desc)
+                    .label(desc)
+                    .tooltip_text(desc)
                     .halign(gtk::Align::Start)
                     .xalign(0.0)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -815,20 +1237,7 @@ impl InlineSwarmCard {
 
         // Only show a dedicated 3rd live activity line while the worker is actively running
         // (completed workers already show their tool-call count cleanly on Line 1).
-        if eff_status.is_active() {
-            let fallback_activity = sa
-                .output_preview
-                .as_deref()
-                .map(|s| clean_single_line(s, 84))
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| match eff_status {
-                    SubagentStatus::Running => "Работает в фоне…".to_string(),
-                    SubagentStatus::Waiting => "Ожидает ответа…".to_string(),
-                    _ => String::new(),
-                });
-
-            let activity_text =
-                format_live_activity(transcript.as_ref(), eff_status, &fallback_activity);
+        let activity_label = if eff_status.is_active() {
             let act_row = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(4)
@@ -840,7 +1249,7 @@ impl InlineSwarmCard {
             act_row.append(&act_ic);
 
             let activity_lbl = gtk::Label::builder()
-                .label(&activity_text)
+                .label(&fp.activity_text)
                 .halign(gtk::Align::Start)
                 .xalign(0.0)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -848,15 +1257,10 @@ impl InlineSwarmCard {
                 .build();
             act_row.append(&activity_lbl);
             col.append(&act_row);
-
-            self.live_targets.borrow_mut().push(LiveActivityTarget {
-                parent_session_id: self.parent_session_id.clone(),
-                lookup_key,
-                known_child_id: resolved_cid.clone(),
-                fallback_text: fallback_activity,
-                label: activity_lbl,
-            });
-        }
+            Some(activity_lbl)
+        } else {
+            None
+        };
 
         row.append(&col);
 
@@ -882,14 +1286,14 @@ impl InlineSwarmCard {
                     "Субагент".into()
                 }),
                 icon_name: role_icon,
-                badge: eff_model.clone().or_else(|| sa.type_name.clone()),
+                badge: fp.eff_model.clone().or_else(|| sa.type_name.clone()),
                 kind: PreviewObjectKind::SubagentTranscript {
-                    conversation_id: resolved_cid.clone(),
+                    conversation_id: fp.resolved_cid.clone(),
                     parent_session_id: self.parent_session_id.clone(),
                     role: sa.role.clone(),
                     roster_name: sa.roster_name.clone(),
                     type_name: sa.type_name.clone(),
-                    model: eff_model,
+                    model: fp.eff_model.clone(),
                     prompt_preview: sa.prompt_preview.clone(),
                     output_preview: sa.output_preview.clone(),
                     is_swarm: sa.is_swarm,
@@ -900,7 +1304,7 @@ impl InlineSwarmCard {
             actions.append(&log_btn);
         }
 
-        if let Some(cid) = resolved_cid {
+        if let Some(cid) = fp.resolved_cid.clone() {
             let chat_btn = build_icon_action_btn(
                 "agy-message-circle-symbolic",
                 "Чат",
@@ -914,7 +1318,10 @@ impl InlineSwarmCard {
         }
 
         row.append(&actions);
-        row
+        BuiltWorkerRow {
+            widget: row,
+            activity_label,
+        }
     }
 
     fn wire_lifecycle(&self) {
@@ -932,20 +1339,46 @@ impl InlineSwarmCard {
                 card.stop_polling();
             }
         });
+        let poll_slot = Rc::clone(&self.poll_source);
+        let live_targets = Rc::downgrade(&self.live_targets);
+        let rendered_sections = Rc::downgrade(&self.rendered_sections);
+        let last_render = Rc::downgrade(&self.last_render);
+        let render_gen = Rc::downgrade(&self.render_gen);
+        let io_dirty = Rc::downgrade(&self.io_dirty);
+        self.container.connect_destroy(move |_| {
+            poll_slot.stop();
+            if let Some(g) = render_gen.upgrade() {
+                g.set(g.get().wrapping_add(1));
+            }
+            if let Some(d) = io_dirty.upgrade() {
+                d.set(false);
+            }
+            if let Some(lt) = live_targets.upgrade() {
+                lt.borrow_mut().clear();
+            }
+            if let Some(rs) = rendered_sections.upgrade() {
+                rs.borrow_mut().clear();
+            }
+            if let Some(lr) = last_render.upgrade() {
+                *lr.borrow_mut() = None;
+            }
+        });
     }
 
     fn start_polling(&self) {
-        if self.poll_source.borrow().is_some() {
+        if self.poll_source.is_some() {
             return;
         }
         let weak_card = self.downgrade();
+        let poll_slot = Rc::clone(&self.poll_source);
 
         let sid = glib::timeout_add_local(Duration::from_millis(LIVE_POLL_INTERVAL_MS), move || {
             let Some(card) = weak_card.upgrade() else {
+                let _ = poll_slot.take();
                 return glib::ControlFlow::Break;
             };
             if !card.container.is_mapped() || !card.has_active.get() {
-                *card.poll_source.borrow_mut() = None;
+                let _ = poll_slot.take();
                 return glib::ControlFlow::Break;
             }
             if card.poll_in_flight.replace(true) {
@@ -1026,13 +1459,11 @@ impl InlineSwarmCard {
 
             glib::ControlFlow::Continue
         });
-        *self.poll_source.borrow_mut() = Some(sid);
+        self.poll_source.replace(sid);
     }
 
     fn stop_polling(&self) {
-        if let Some(sid) = self.poll_source.borrow_mut().take() {
-            sid.remove();
-        }
+        self.poll_source.stop();
     }
 }
 
