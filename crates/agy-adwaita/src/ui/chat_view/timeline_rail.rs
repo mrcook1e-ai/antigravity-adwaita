@@ -291,31 +291,59 @@ impl TimelineRail {
     }
 
     pub(super) fn sync_active_from_scroll(&self, vadj: &gtk::Adjustment, messages_box: &gtk::Box) {
-        let list = self.anchors.borrow();
-        let count = list.len();
-        if count < 2 {
-            return;
-        }
-        let best_idx = if self.sticky_to_bottom.get() {
-            count - 1
-        } else {
-            let last_ready = list
-                .last()
-                .and_then(|(w, _)| w.upgrade())
-                .and_then(|w| w.compute_bounds(messages_box))
-                .is_some();
-            if !last_ready {
+        let has_dead = {
+            let list = self.anchors.borrow();
+            let count = list.len();
+            if count < 2 {
                 return;
             }
-            let view_top = vadj.value() + 60.0;
-            let pos = list.partition_point(|(w_weak, _)| {
-                w_weak
-                    .upgrade()
-                    .and_then(|w| w.compute_bounds(messages_box))
-                    .is_some_and(|b| (b.y() as f64) <= view_top)
-            });
-            pos.saturating_sub(1)
+            if self.sticky_to_bottom.get() {
+                let best_idx = count - 1;
+                drop(list);
+                if self.active_idx.get() != best_idx {
+                    self.active_idx.set(best_idx);
+                    self.area.queue_draw();
+                }
+                return;
+            }
+            list.iter().any(|(w, _)| w.upgrade().is_none())
         };
+
+        if has_dead {
+            let new_count = {
+                let mut list = self.anchors.borrow_mut();
+                list.retain(|(w, _)| w.upgrade().is_some());
+                list.len()
+            };
+            self.refresh_geometry(new_count);
+            if new_count < 2 {
+                self.active_idx.set(0);
+                return;
+            }
+        }
+
+        let list = self.anchors.borrow();
+        let first_ready = list
+            .first()
+            .and_then(|(w, _)| w.upgrade())
+            .and_then(|w| w.compute_bounds(messages_box))
+            .is_some();
+        let last_ready = list
+            .last()
+            .and_then(|(w, _)| w.upgrade())
+            .and_then(|w| w.compute_bounds(messages_box))
+            .is_some();
+        if !first_ready || !last_ready {
+            return;
+        }
+        let view_top = vadj.value() + 60.0;
+        let pos = list.partition_point(|(w_weak, _)| {
+            w_weak
+                .upgrade()
+                .and_then(|w| w.compute_bounds(messages_box))
+                .is_some_and(|b| (b.y() as f64) <= view_top)
+        });
+        let best_idx = pos.saturating_sub(1);
         drop(list);
 
         if self.active_idx.get() != best_idx {

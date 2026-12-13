@@ -709,7 +709,9 @@ impl TaskActivityModel {
                     self.stats.total_added += added;
                     self.stats.total_removed += removed;
                     self.file_ref_counts[idx] += 1;
-                    if preview.is_some() && action_idx >= self.file_last_action_idx[idx] {
+                    if preview.is_some()
+                        && (entry.preview.is_none() || action_idx >= self.file_last_action_idx[idx])
+                    {
                         entry.preview = preview.clone();
                         self.file_last_action_idx[idx] = action_idx;
                     }
@@ -1402,8 +1404,10 @@ impl TaskActivityCard {
             Duration::from_millis(UI_REFRESH_COALESCE_MS),
             move || {
                 *refresh_src_cb.borrow_mut() = None;
-                if let Some(card) = weak.upgrade() {
-                    card.borrow_mut().flush_dirty_ui();
+                if let Some(card) = weak.upgrade()
+                    && let Ok(mut card_ref) = card.try_borrow_mut()
+                {
+                    card_ref.flush_dirty_ui();
                 }
             },
         );
@@ -2390,5 +2394,71 @@ mod tests {
         assert!(!model.is_running());
         let recap = model.snapshot_recap(Some(12.5));
         assert_eq!(recap.files.len(), 50);
+    }
+
+    #[test]
+    fn preserves_out_of_order_diff_preview_when_later_action_lacked_preview() {
+        let mut model = TaskActivityModel::new(false, None);
+        model.push_tool_call(
+            &ToolCallInfo {
+                tool_call_id: "m0".into(),
+                title: "Edit target.rs".into(),
+                kind: None,
+                status: Some(ToolCallStatus::InProgress),
+                content: Vec::new(),
+                locations: Vec::new(),
+                raw_input: None,
+                raw_output: None,
+                extra: Default::default(),
+            },
+            false,
+        );
+        model.push_tool_call(
+            &ToolCallInfo {
+                tool_call_id: "m1".into(),
+                title: "Edit target.rs".into(),
+                kind: None,
+                status: Some(ToolCallStatus::InProgress),
+                content: Vec::new(),
+                locations: Vec::new(),
+                raw_input: None,
+                raw_output: None,
+                extra: Default::default(),
+            },
+            false,
+        );
+
+        // Simulate `file_last_action_idx = 1` with `preview: None`, then an earlier action (idx 0)
+        // arriving later with `preview: Some(...)`.
+        model.actions[0].diffs = vec![ActionFileDiff {
+            path: "src/order.rs".into(),
+            display_name: "order.rs".into(),
+            added: 1,
+            removed: 0,
+            preview: Some(PreviewItem {
+                id: "diff:m0".into(),
+                title: "order.rs".into(),
+                subtitle: None,
+                icon_name: "agy-edit-symbolic",
+                badge: None,
+                kind: PreviewObjectKind::File {
+                    path: PathBuf::from("src/order.rs"),
+                },
+            }),
+        }];
+        model.file_indices.insert("src/order.rs".into(), 0);
+        model.file_ref_counts.push(1);
+        model.file_last_action_idx.push(1);
+        model.changed_files.push(ChangedFileEntry {
+            path: "src/order.rs".into(),
+            display_name: "order.rs".into(),
+            added: 0,
+            removed: 0,
+            preview: None,
+        });
+
+        model.apply_action_delta(0, true);
+        assert_eq!(model.changed_files[0].added, 1);
+        assert!(model.changed_files[0].preview.is_some());
     }
 }

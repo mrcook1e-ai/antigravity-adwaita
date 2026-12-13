@@ -655,13 +655,7 @@ impl ChatView {
                 self.refresh_load_older_banner();
 
                 for turn in immediate_turns {
-                    let mounted = self.mount_single_replay_turn(turn, false);
-                    let anchor_info = mounted.anchor_widget.as_ref().and_then(|w| {
-                        w.upgrade().map(|widget| {
-                            let label = extract_turn_snippet(&mounted.archive);
-                            (widget, label)
-                        })
-                    });
+                    let (mounted, anchor_info) = self.mount_single_replay_turn(turn, false);
                     self.messages_box.append(&mounted.root);
                     self.state.borrow_mut().mounted_turns.push_back(mounted);
                     if let Some((w, snippet)) = anchor_info {
@@ -717,7 +711,6 @@ impl ChatView {
         }
         let mut st_guard = self.state.borrow_mut();
         let st = &mut *st_guard;
-        let mut temp_handles: HashMap<String, SubagentToolRole> = HashMap::new();
         for turn in turns {
             for upd in turn {
                 match upd {
@@ -729,6 +722,8 @@ impl ChatView {
                         if let Some(todos) =
                             extract_todos_from_tool_call(&info.title, info.raw_input.as_ref())
                         {
+                            st.tool_handles
+                                .insert(info.tool_call_id.clone(), ToolHandle::TodoCheckpoint);
                             st.latest_todos = todos;
                             st.dirty_todos = true;
                         } else if let Some(action) =
@@ -741,20 +736,34 @@ impl ChatView {
                                 info,
                                 true,
                             );
-                            temp_handles.insert(info.tool_call_id.clone(), role);
+                            st.tool_handles
+                                .insert(info.tool_call_id.clone(), ToolHandle::SubagentControl(role));
                             st.dirty_subagents = true;
                         }
                     }
                     SessionUpdate::ToolCallUpdate(upd_info) => {
-                        if let Some(role) = temp_handles.get(&upd_info.tool_call_id) {
-                            apply_subagent_update(
-                                &mut st.subagents,
-                                &mut st.swarm_title,
-                                role,
-                                upd_info,
-                                true,
-                            );
-                            st.dirty_subagents = true;
+                        match st.tool_handles.get(&upd_info.tool_call_id) {
+                            Some(ToolHandle::SubagentControl(role)) => {
+                                let role = role.clone();
+                                apply_subagent_update(
+                                    &mut st.subagents,
+                                    &mut st.swarm_title,
+                                    &role,
+                                    upd_info,
+                                    true,
+                                );
+                                st.dirty_subagents = true;
+                            }
+                            Some(ToolHandle::TodoCheckpoint) => {
+                                if let Some(todos) = extract_todos_from_tool_call(
+                                    upd_info.title.as_deref().unwrap_or("update_steps"),
+                                    upd_info.raw_input.as_ref(),
+                                ) {
+                                    st.latest_todos = todos;
+                                    st.dirty_todos = true;
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     _ => {}
@@ -767,7 +776,7 @@ impl ChatView {
         &self,
         turn_updates: Vec<SessionUpdate>,
         isolated_batch: bool,
-    ) -> MountedTurn {
+    ) -> (MountedTurn, Option<(gtk::Widget, String)>) {
         let turn_box = build_turn_box();
         let mut anchors: Vec<(gtk::Widget, String)> = Vec::new();
         let mut tool_call_ids: Vec<String> = Vec::new();
@@ -870,7 +879,7 @@ impl ChatView {
             for id in &tool_call_ids {
                 if !matches!(
                     st.tool_handles.get(id),
-                    Some(ToolHandle::SubagentControl(_))
+                    Some(ToolHandle::SubagentControl(_) | ToolHandle::TodoCheckpoint)
                 ) {
                     st.tool_handles.remove(id);
                 }
@@ -882,15 +891,19 @@ impl ChatView {
             (self.shared.on_objects_changed)();
         }
 
-        let anchor_widget = anchors.into_iter().next().map(|(w, _)| w.downgrade());
-        MountedTurn {
-            root: turn_box,
-            anchor_widget,
-            tool_call_ids,
-            swarm_cards,
-            archive: TurnArchive::Snapshot(turn_updates),
-            finalized: true,
-        }
+        let primary_anchor = anchors.into_iter().next();
+        let anchor_widget = primary_anchor.as_ref().map(|(w, _)| w.downgrade());
+        (
+            MountedTurn {
+                root: turn_box,
+                anchor_widget,
+                tool_call_ids,
+                swarm_cards,
+                archive: TurnArchive::Snapshot(turn_updates),
+                finalized: true,
+            },
+            primary_anchor,
+        )
     }
 
     fn schedule_chunk_mount(&self, replay_gen: u64) {
@@ -962,10 +975,9 @@ impl ChatView {
                 anchor_installed_this_tick = true;
             }
 
-            let mounted = self.mount_single_replay_turn(turn_updates, true);
-            if let Some(w) = mounted.anchor_widget.as_ref().and_then(|wk| wk.upgrade()) {
-                let snippet = extract_turn_snippet(&mounted.archive);
-                prepended_anchors.push((w, snippet));
+            let (mounted, anchor_info) = self.mount_single_replay_turn(turn_updates, true);
+            if let Some(anchor) = anchor_info {
+                prepended_anchors.push(anchor);
             }
             self.messages_box
                 .insert_child_after(&mounted.root, Some(&self.earlier_container));
@@ -1150,10 +1162,9 @@ impl ChatView {
         let mut anchors: Vec<(gtk::Widget, String)> = Vec::new();
 
         for turn in immediate_slice.into_iter().rev() {
-            let mounted = self.mount_single_replay_turn(turn, true);
-            if let Some(w) = mounted.anchor_widget.as_ref().and_then(|wk| wk.upgrade()) {
-                let snippet = extract_turn_snippet(&mounted.archive);
-                anchors.push((w, snippet));
+            let (mounted, anchor_info) = self.mount_single_replay_turn(turn, true);
+            if let Some(anchor) = anchor_info {
+                anchors.push(anchor);
             }
             self.messages_box
                 .insert_child_after(&mounted.root, Some(&self.earlier_container));
@@ -1840,24 +1851,6 @@ fn build_turn_box() -> gtk::Box {
         .orientation(gtk::Orientation::Vertical)
         .spacing(10)
         .build()
-}
-
-fn extract_turn_snippet(archive: &TurnArchive) -> String {
-    let updates = match archive {
-        TurnArchive::Snapshot(v) => v.as_slice(),
-        TurnArchive::Recorded(_) => return String::new(),
-    };
-    for upd in updates {
-        if let SessionUpdate::UserMessageChunk { content } = upd {
-            match content {
-                ContentBlock::Text { text, .. } if !text.trim().is_empty() => return text.clone(),
-                ContentBlock::Image { .. } => return "[Изображение]".to_string(),
-                ContentBlock::Audio { .. } => return "[Аудио]".to_string(),
-                _ => {}
-            }
-        }
-    }
-    String::new()
 }
 
 pub(super) fn should_prune_mounted_turns(
