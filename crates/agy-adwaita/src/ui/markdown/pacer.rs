@@ -1,6 +1,10 @@
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 
+use super::inline::{ReferenceMap, extract_refs_from_parser};
 use super::md_options;
+
+const MAX_SMOOTH_CHARS_PER_FRAME: usize = 4096;
+const SMOOTH_CHAR_SCAN_CAP: usize = MAX_SMOOTH_CHARS_PER_FRAME * 4 + 1;
 
 /// Byte span of a top-level Markdown block within a slice, used for incremental streaming.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,9 +15,29 @@ pub struct TopBlockSpan {
     pub is_table: bool,
 }
 
+/// Metadata for an unclosed top-level fenced code block (` ``` ` or `~~~`) at column 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct OpenFenceHeader {
+    pub(super) fence_char: u8,
+    pub(super) fence_len: usize,
+    pub(super) body_rel_start: usize,
+}
+
 /// Splits `src` into top-level Markdown block byte ranges via `pulldown-cmark`, keeping
 /// multi-paragraph `<details>...</details>` blocks grouped as a single top-level span.
 pub fn split_top_level_blocks(src: &str) -> Vec<TopBlockSpan> {
+    split_top_level_blocks_with_refs(src, None)
+}
+
+pub(super) fn split_top_level_blocks_with_refs(
+    src: &str,
+    refs_out: Option<&mut ReferenceMap>,
+) -> Vec<TopBlockSpan> {
+    let parser = Parser::new_ext(src, md_options());
+    if let Some(out) = refs_out {
+        extract_refs_from_parser(&parser, out);
+    }
+
     let mut spans = Vec::new();
     let mut depth: usize = 0;
     let mut current_start: usize = 0;
@@ -22,7 +46,7 @@ pub fn split_top_level_blocks(src: &str) -> Vec<TopBlockSpan> {
     let mut details_depth: usize = 0;
     let mut details_start: usize = 0;
 
-    for (event, range) in Parser::new_ext(src, md_options()).into_offset_iter() {
+    for (event, range) in parser.into_offset_iter() {
         match event {
             Event::Start(tag) => {
                 if depth == 0 && details_depth == 0 {
@@ -99,26 +123,85 @@ pub fn split_top_level_blocks(src: &str) -> Vec<TopBlockSpan> {
 }
 
 pub(super) fn count_details_tag(haystack: &str, needle: &str) -> usize {
-    let lower = haystack.to_ascii_lowercase();
+    let h_bytes = haystack.as_bytes();
+    let n_bytes = needle.as_bytes();
+    if n_bytes.is_empty() || h_bytes.len() < n_bytes.len() {
+        return 0;
+    }
+    let check_boundary = needle != "</details>";
     let mut count = 0usize;
     let mut pos = 0usize;
-    while let Some(idx) = lower[pos..].find(needle) {
-        let abs = pos + idx;
-        let after = abs + needle.len();
-        let valid = if needle == "</details>" {
-            true
+    while pos + n_bytes.len() <= h_bytes.len() {
+        if h_bytes[pos..pos + n_bytes.len()].eq_ignore_ascii_case(n_bytes) {
+            let after = pos + n_bytes.len();
+            let valid = if !check_boundary {
+                true
+            } else {
+                haystack[after..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| c == '>' || c.is_ascii_whitespace())
+            };
+            if valid {
+                count += 1;
+            }
+            pos = after;
         } else {
-            lower[after..]
-                .chars()
-                .next()
-                .is_none_or(|c| c == '>' || c.is_ascii_whitespace())
-        };
-        if valid {
-            count += 1;
+            pos += 1;
         }
-        pos = after;
     }
     count
+}
+
+/// Detects an unclosed top-level fenced code block header starting at byte 0 of `src`.
+/// Returns `None` if indented, missing the header newline, or already containing a closing fence.
+pub(super) fn detect_open_fenced_code(src: &str) -> Option<OpenFenceHeader> {
+    let bytes = src.as_bytes();
+    let first = *bytes.first()?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let fence_len = bytes.iter().take_while(|&&b| b == first).count();
+    if fence_len < 3 {
+        return None;
+    }
+    let nl_pos = bytes[fence_len..].iter().position(|&b| b == b'\n')? + fence_len;
+    let info_slice = &src[fence_len..nl_pos];
+    if first == b'`' && info_slice.contains('`') {
+        return None;
+    }
+    let body_rel_start = nl_pos + 1;
+    let body = &src[body_rel_start..];
+    if body.contains('\r') || has_potential_closing_fence(body, first, fence_len) {
+        return None;
+    }
+    Some(OpenFenceHeader {
+        fence_char: first,
+        fence_len,
+        body_rel_start,
+    })
+}
+
+/// Returns `true` if any line in `slice` could be a CommonMark closing code fence for
+/// `(fence_char, fence_len)`.
+pub(super) fn has_potential_closing_fence(slice: &str, fence_char: u8, fence_len: usize) -> bool {
+    for line in slice.split('\n') {
+        let bytes = line.as_bytes();
+        let mut spaces = 0usize;
+        while spaces < 3 && bytes.get(spaces) == Some(&b' ') {
+            spaces += 1;
+        }
+        let rest = &bytes[spaces..];
+        let count = rest.iter().take_while(|&&b| b == fence_char).count();
+        if count >= fence_len
+            && rest[count..]
+                .iter()
+                .all(|b| matches!(b, b' ' | b'\t' | b'\r'))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Computes how many leading blocks in `blocks` are safe to permanently commit during streaming.
@@ -168,31 +251,26 @@ pub fn parse_single_code_block(block_src: &str) -> Option<(String, String)> {
     info.map(|i| (i, code))
 }
 
-/// Pops an adaptive smooth chunk from `pending` for ~60 FPS streaming.
-///
-/// Small tails drain gently (~3 chars/frame) while large bursts accelerate proportionally
-/// so the display never falls noticeably behind fast models. Avoids splitting `**` or `` ``` ``
-/// syntax delimiters mid-frame to prevent Markdown flicker.
-pub fn take_smooth_prefix(pending: &mut String) -> String {
-    if pending.is_empty() {
-        return String::new();
+fn next_smooth_end(rem: &str) -> usize {
+    if rem.is_empty() {
+        return 0;
     }
 
-    let char_count = pending.chars().count();
+    let char_count = rem.chars().take(SMOOTH_CHAR_SCAN_CAP).count();
     let target_chars = match char_count {
         0..=24 => 3,
         25..=120 => (char_count / 7).max(4),
         121..=400 => (char_count / 5).max(18),
-        _ => (char_count / 4).max(80),
+        _ => (char_count / 4).clamp(80, MAX_SMOOTH_CHARS_PER_FRAME),
     };
 
-    if target_chars >= char_count {
-        return std::mem::take(pending);
+    if char_count < SMOOTH_CHAR_SCAN_CAP && target_chars >= char_count {
+        return rem.len();
     }
 
-    let mut iter = pending.char_indices().peekable();
+    let mut iter = rem.char_indices().peekable();
     let mut last_char = '\0';
-    let mut byte_end = pending.len();
+    let mut byte_end = rem.len();
 
     for _ in 0..target_chars {
         if let Some((_, ch)) = iter.next() {
@@ -205,7 +283,7 @@ pub fn take_smooth_prefix(pending: &mut String) -> String {
         // Avoid splitting `**`, `~~`, or ``` mid-delimiter across frames
         if (last_char == '*' && next_ch == '*') || (last_char == '~' && next_ch == '~') {
             iter.next();
-            byte_end = iter.peek().map(|&(i, _)| i).unwrap_or(pending.len());
+            byte_end = iter.peek().map(|&(i, _)| i).unwrap_or(rem.len());
         } else if last_char == '`' && next_ch == '`' {
             while let Some(&(_, ch)) = iter.peek() {
                 if ch != '`' {
@@ -213,10 +291,40 @@ pub fn take_smooth_prefix(pending: &mut String) -> String {
                 }
                 iter.next();
             }
-            byte_end = iter.peek().map(|&(i, _)| i).unwrap_or(pending.len());
+            byte_end = iter.peek().map(|&(i, _)| i).unwrap_or(rem.len());
         }
     }
 
+    byte_end
+}
+
+/// Zero-copy smooth prefix advance from `pending[*offset..]`, avoiding O(M²) `drain` shifts.
+pub(super) fn take_smooth_slice<'a>(pending: &'a str, offset: &mut usize) -> &'a str {
+    let rem = pending.get(*offset..).unwrap_or("");
+    let rel_end = next_smooth_end(rem);
+    if rel_end == 0 {
+        return "";
+    }
+    let start = *offset;
+    let end = start + rel_end;
+    *offset = end;
+    &pending[start..end]
+}
+
+/// Pops an adaptive smooth chunk from `pending` for ~60 FPS streaming.
+///
+/// Small tails drain gently (~3 chars/frame) while large bursts accelerate proportionally
+/// so the display never falls noticeably behind fast models. Avoids splitting `**` or `` ``` ``
+/// syntax delimiters mid-frame to prevent Markdown flicker.
+#[allow(dead_code)]
+pub fn take_smooth_prefix(pending: &mut String) -> String {
+    let byte_end = next_smooth_end(pending);
+    if byte_end == 0 {
+        return String::new();
+    }
+    if byte_end >= pending.len() {
+        return std::mem::take(pending);
+    }
     pending.drain(..byte_end).collect()
 }
 
@@ -386,5 +494,37 @@ mod tests {
         assert_eq!(spans.len(), 2);
         let commit = streaming_commit_count(partial, &spans, false);
         assert_eq!(commit, 1, "only intro should commit while <details> is open");
+    }
+
+    #[test]
+    fn cursor_smooth_slice_matches_drain_pacer_and_handles_large_bursts_quickly() {
+        let original = "Привет **мир** ~~тест~~ ```rust\nfn main() {}\n``` 🚀 ".repeat(1500);
+        let mut cursor_out = String::with_capacity(original.len());
+        let mut offset = 0usize;
+        let t0 = std::time::Instant::now();
+        while offset < original.len() {
+            let piece = super::take_smooth_slice(&original, &mut offset);
+            assert!(!piece.is_empty());
+            cursor_out.push_str(piece);
+        }
+        let elapsed = t0.elapsed();
+        assert_eq!(cursor_out, original);
+        assert!(
+            elapsed.as_millis() < 200,
+            "100KB smooth slice drain took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn detects_open_fenced_code_and_closing_fences_accurately() {
+        assert!(super::detect_open_fenced_code("```rust").is_none());
+        let h = super::detect_open_fenced_code("```rust\nlet a = 1;\n").expect("open fence");
+        assert_eq!(h.fence_char, b'`');
+        assert_eq!(h.fence_len, 3);
+        assert!(!super::has_potential_closing_fence("    ```\nlet x = 2;", b'`', 3));
+        assert!(!super::has_potential_closing_fence("```nested_info\n", b'`', 3));
+        assert!(super::has_potential_closing_fence("  ```   \n", b'`', 3));
+        assert!(super::has_potential_closing_fence("````", b'`', 3));
+        assert!(super::detect_open_fenced_code("```rust\nlet x = 1;\n```").is_none());
     }
 }

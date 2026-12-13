@@ -12,11 +12,19 @@ use super::cards::{
     render_table, try_extract_local_image,
 };
 use super::inline::{
-    InlineMarkupBuilder, ReferenceMap, collect_events_with_refs, extract_summary_text,
-    is_details_open,
+    InlineMarkupBuilder, RefLookup, UnresolvedRefTracker, collect_events_with_lookup,
+    extract_summary_text, is_details_open,
 };
 use super::pacer::count_details_tag;
 use super::MarkdownCallbacks;
+
+pub(super) fn attach_link_handler(label: &gtk::Label, on_open_uri: &Rc<dyn Fn(&str)>) {
+    let open_cb = Rc::clone(on_open_uri);
+    label.connect_activate_link(move |_lbl, uri| {
+        open_cb(uri);
+        glib::Propagation::Stop
+    });
+}
 
 pub(super) fn build_markup_label(
     markup: &str,
@@ -50,24 +58,23 @@ pub(super) fn build_markup_label(
 
     label.set_markup(markup);
 
-    let open_cb = Rc::clone(on_open_uri);
-    label.connect_activate_link(move |_lbl, uri| {
-        open_cb(uri);
-        glib::Propagation::Stop
-    });
+    if markup.contains("<a ") {
+        attach_link_handler(&label, on_open_uri);
+    }
 
     label
 }
 
 /// Renders an arbitrary Markdown snippet into a list of native GTK4 block widgets,
 /// resolving document-wide reference link definitions via `refs`.
-pub(super) fn render_markdown_blocks_with_refs(
+pub(super) fn render_markdown_blocks_with_lookup(
     md: &str,
     callbacks: &MarkdownCallbacks,
     list_depth: usize,
-    refs: &ReferenceMap,
+    refs: RefLookup<'_>,
+    unresolved_out: Option<&mut UnresolvedRefTracker>,
 ) -> Vec<gtk::Widget> {
-    let events = collect_events_with_refs(md, refs);
+    let events = collect_events_with_lookup(md, refs, unresolved_out);
     let mut idx = 0;
     render_event_slice(&events, &mut idx, callbacks, list_depth)
 }
@@ -95,15 +102,17 @@ fn render_event_slice(
             Event::Start(Tag::Paragraph) => {
                 flush_loose(&mut loose_inline, &mut widgets);
                 *idx += 1;
-                let mut para_events: Vec<Event<'_>> = Vec::new();
+                let para_start = *idx;
+                let mut para_end = events.len();
                 while *idx < events.len() {
                     if matches!(events[*idx], Event::End(TagEnd::Paragraph)) {
+                        para_end = *idx;
                         *idx += 1;
                         break;
                     }
-                    para_events.push(events[*idx].clone());
                     *idx += 1;
                 }
+                let para_events = &events[para_start..para_end];
 
                 // Check for standalone DisplayMath block (`$$ ... $$`)
                 if para_events.len() == 1 {
@@ -123,14 +132,14 @@ fn render_event_slice(
 
                 // Check for standalone local image thumbnail (`![alt](/path/to/image.png)`)
                 if let Some((img_path, alt)) =
-                    try_extract_local_image(&para_events, callbacks.session_cwd.as_deref())
+                    try_extract_local_image(para_events, callbacks.session_cwd.as_deref())
                 {
                     widgets.push(build_image_preview_card(&img_path, &alt, callbacks).upcast());
                     continue;
                 }
 
                 let mut builder = InlineMarkupBuilder::new();
-                for ev in &para_events {
+                for ev in para_events {
                     builder.push_event(ev);
                 }
                 let markup = builder.finish();
@@ -209,7 +218,7 @@ fn render_event_slice(
                 flush_loose(&mut loose_inline, &mut widgets);
                 let kind = *bq_kind;
                 *idx += 1;
-                let inner_events = collect_until_matching_end(
+                let inner_events = slice_until_matching_end(
                     events,
                     idx,
                     |e| matches!(e, Event::Start(Tag::BlockQuote(_))),
@@ -217,7 +226,7 @@ fn render_event_slice(
                 );
                 let mut sub_idx = 0;
                 let children =
-                    render_event_slice(&inner_events, &mut sub_idx, callbacks, list_depth);
+                    render_event_slice(inner_events, &mut sub_idx, callbacks, list_depth);
                 if let Some(alert_kind) = kind {
                     widgets.push(build_alert_card(alert_kind, children).upcast());
                 } else {
@@ -236,7 +245,7 @@ fn render_event_slice(
                 flush_loose(&mut loose_inline, &mut widgets);
                 let fn_label = label.to_string();
                 *idx += 1;
-                let inner_events = collect_until_matching_end(
+                let inner_events = slice_until_matching_end(
                     events,
                     idx,
                     |e| matches!(e, Event::Start(Tag::FootnoteDefinition(_))),
@@ -244,7 +253,7 @@ fn render_event_slice(
                 );
                 let mut sub_idx = 0;
                 let children =
-                    render_event_slice(&inner_events, &mut sub_idx, callbacks, list_depth);
+                    render_event_slice(inner_events, &mut sub_idx, callbacks, list_depth);
                 let row = gtk::Box::builder()
                     .orientation(gtk::Orientation::Horizontal)
                     .spacing(8)
@@ -400,7 +409,7 @@ fn render_list(
                     }
                 }
 
-                let item_events = collect_until_matching_end(
+                let item_events = slice_until_matching_end(
                     events,
                     idx,
                     |e| matches!(e, Event::Start(Tag::Item)),
@@ -418,19 +427,19 @@ fn render_list(
                     }
                 }
 
-                let marker_str = if let Some(checked) = task_marker {
-                    if checked { "☑" } else { "☐" }.to_string()
+                let ordered_str: String;
+                let marker_str: &str = if let Some(checked) = task_marker {
+                    if checked { "☑" } else { "☐" }
                 } else if ordered_start.is_some() {
-                    let s = format!("{item_num}.");
+                    ordered_str = format!("{item_num}.");
                     item_num += 1;
-                    s
+                    &ordered_str
                 } else {
                     match list_depth % 3 {
                         0 => "•",
                         1 => "◦",
                         _ => "▪",
                     }
-                    .to_string()
                 };
 
                 let row = gtk::Box::builder()
@@ -440,25 +449,29 @@ fn render_list(
                     .build();
 
                 let marker_lbl = gtk::Label::builder()
-                    .label(&marker_str)
+                    .label(marker_str)
                     .valign(gtk::Align::Start)
                     .css_classes(["md-list-marker"])
                     .build();
 
-                let content_box = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Vertical)
-                    .spacing(4)
-                    .hexpand(true)
-                    .build();
-
-                let children =
-                    render_event_slice(&item_events, &mut sub_idx, callbacks, list_depth + 1);
-                for child in children {
-                    content_box.append(&child);
-                }
-
+                let mut children =
+                    render_event_slice(item_events, &mut sub_idx, callbacks, list_depth + 1);
                 row.append(&marker_lbl);
-                row.append(&content_box);
+                if children.len() == 1 {
+                    let single = children.pop().expect("len == 1");
+                    single.set_hexpand(true);
+                    row.append(&single);
+                } else {
+                    let content_box = gtk::Box::builder()
+                        .orientation(gtk::Orientation::Vertical)
+                        .spacing(4)
+                        .hexpand(true)
+                        .build();
+                    for child in children {
+                        content_box.append(&child);
+                    }
+                    row.append(&content_box);
+                }
                 list_box.append(&row);
             }
             _ => {
@@ -470,33 +483,31 @@ fn render_list(
     list_box
 }
 
-fn collect_until_matching_end<'a, FStart, FEnd>(
-    events: &[Event<'a>],
+fn slice_until_matching_end<'s, 'e, FStart, FEnd>(
+    events: &'s [Event<'e>],
     idx: &mut usize,
     is_start: FStart,
     is_end: FEnd,
-) -> Vec<Event<'a>>
+) -> &'s [Event<'e>]
 where
-    FStart: Fn(&Event<'a>) -> bool,
-    FEnd: Fn(&Event<'a>) -> bool,
+    FStart: Fn(&Event<'e>) -> bool,
+    FEnd: Fn(&Event<'e>) -> bool,
 {
-    let mut out = Vec::new();
+    let start = *idx;
+    let mut end = events.len();
     let mut depth: usize = 1;
     while *idx < events.len() {
         let ev = &events[*idx];
         *idx += 1;
         if is_start(ev) {
             depth += 1;
-            out.push(ev.clone());
         } else if is_end(ev) {
             depth -= 1;
             if depth == 0 {
+                end = *idx - 1;
                 break;
             }
-            out.push(ev.clone());
-        } else {
-            out.push(ev.clone());
         }
     }
-    out
+    &events[start..end]
 }

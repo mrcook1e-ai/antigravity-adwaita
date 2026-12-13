@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -18,6 +19,8 @@ const INLINE_TINY_COL_MAX_CHARS: usize = 6;
 const INLINE_TINY_COL_MIN_WIDTH: usize = 5;
 const HSCROLL_COL_MIN_CHARS: usize = 4;
 const HSCROLL_COL_MAX_CHARS: usize = 28;
+const INITIAL_VISIBLE_TABLE_ROWS: usize = 40;
+const EXPAND_TABLE_ROWS_BATCH: usize = 80;
 
 struct ParsedTableRow {
     is_header: bool,
@@ -165,35 +168,21 @@ pub(super) fn render_table(
         .build();
 
     let total_rows = rows.len();
-    for (r_idx, row) in rows.iter().enumerate() {
-        let is_last_row = r_idx + 1 == total_rows;
-        for c_idx in 0..col_count {
-            let markup = row
-                .cells
-                .get(c_idx)
-                .map(|(m, _)| m.as_str())
-                .unwrap_or("");
-            let expand = expand_flags.get(c_idx).copied().unwrap_or(true);
-            let col_chars = col_max_chars.get(c_idx).copied().unwrap_or(0);
-            let is_last_col = c_idx + 1 == col_count;
-            let cell = build_table_cell(
-                markup,
-                row.is_header,
-                r_idx as i32,
-                is_last_row,
-                is_last_col,
-                expand,
-                col_chars,
-                needs_hscroll,
-                alignments.get(c_idx).copied(),
-                &callbacks.on_open_uri,
-            );
-            grid.attach(&cell, c_idx as i32, r_idx as i32, 1, 1);
-        }
-    }
+    let initial_rows = initial_visible_row_count(total_rows);
+    let layout_ctx = TableLayoutCtx {
+        col_count,
+        col_max_chars: &col_max_chars,
+        expand_flags: &expand_flags,
+        needs_hscroll,
+        alignments,
+        on_open_uri: &callbacks.on_open_uri,
+    };
+    let last_row_cells = attach_table_rows(&grid, &rows, 0, initial_rows, initial_rows, &layout_ctx);
 
-    if needs_hscroll {
-        gtk::ScrolledWindow::builder()
+    let has_more = total_rows > initial_rows;
+
+    let table_body: gtk::Widget = if needs_hscroll {
+        let mut sc_builder = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Automatic)
             .vscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_width(false)
@@ -202,11 +191,12 @@ pub(super) fn render_table(
             .vexpand(false)
             .valign(gtk::Align::Start)
             .overflow(gtk::Overflow::Hidden)
-            .css_classes(["md-table-wrap"])
-            .child(&grid)
-            .build()
-            .upcast()
-    } else {
+            .child(&grid);
+        if !has_more {
+            sc_builder = sc_builder.css_classes(["md-table-wrap"]);
+        }
+        sc_builder.build().upcast()
+    } else if !has_more {
         // Direct container without ScrolledWindow preserves exact GTK4 height-for-width
         // measurement for wrapped labels: zero trailing empty void and zero runaway columns.
         let frame = gtk::Box::builder()
@@ -219,8 +209,173 @@ pub(super) fn render_table(
             .css_classes(["md-table-wrap"])
             .build();
         frame.append(&grid);
-        frame.upcast()
+        return frame.upcast();
+    } else {
+        grid.clone().upcast()
+    };
+
+    if !has_more {
+        return table_body;
     }
+
+    let frame = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .halign(gtk::Align::Fill)
+        .vexpand(false)
+        .valign(gtk::Align::Start)
+        .overflow(gtk::Overflow::Hidden)
+        .css_classes(["md-table-wrap"])
+        .build();
+    frame.append(&table_body);
+
+    let more_btn = gtk::Button::builder()
+        .label(format_table_more_label(initial_rows, total_rows))
+        .focus_on_click(false)
+        .hexpand(true)
+        .css_classes(["flat", "caption", "md-table-more-btn"])
+        .build();
+
+    let state = Rc::new(RefCell::new(TablePaginationState {
+        rows,
+        shown: initial_rows,
+        col_count,
+        col_max_chars,
+        expand_flags,
+        needs_hscroll,
+        alignments: alignments.to_vec(),
+        last_row_cells,
+    }));
+    let grid_ref = grid;
+    let open_cb = Rc::clone(&callbacks.on_open_uri);
+    let btn_weak = more_btn.downgrade();
+    more_btn.connect_clicked(move |_| {
+        let mut st = state.borrow_mut();
+        if st.shown >= st.rows.len() {
+            return;
+        }
+        for cell in st.last_row_cells.drain(..) {
+            cell.remove_css_class("md-table-last-row");
+        }
+        let next_end = next_table_expand_end(st.shown, st.rows.len());
+        let ctx = TableLayoutCtx {
+            col_count: st.col_count,
+            col_max_chars: &st.col_max_chars,
+            expand_flags: &st.expand_flags,
+            needs_hscroll: st.needs_hscroll,
+            alignments: &st.alignments,
+            on_open_uri: &open_cb,
+        };
+        let new_last = attach_table_rows(&grid_ref, &st.rows, st.shown, next_end, next_end, &ctx);
+        st.shown = next_end;
+        st.last_row_cells = new_last;
+
+        let done = st.shown >= st.rows.len();
+        let next_label = if done {
+            st.rows.clear();
+            st.rows.shrink_to_fit();
+            st.last_row_cells.clear();
+            None
+        } else {
+            Some(format_table_more_label(st.shown, st.rows.len()))
+        };
+        drop(st);
+
+        if let Some(btn) = btn_weak.upgrade() {
+            if let Some(lbl) = next_label {
+                btn.set_label(&lbl);
+            } else if let Some(parent) = btn.parent().and_then(|p| p.downcast::<gtk::Box>().ok()) {
+                parent.remove(&btn);
+            } else {
+                btn.set_visible(false);
+            }
+        }
+    });
+    frame.append(&more_btn);
+    frame.upcast()
+}
+
+struct TableLayoutCtx<'a> {
+    col_count: usize,
+    col_max_chars: &'a [usize],
+    expand_flags: &'a [bool],
+    needs_hscroll: bool,
+    alignments: &'a [Alignment],
+    on_open_uri: &'a Rc<dyn Fn(&str)>,
+}
+
+struct TablePaginationState {
+    rows: Vec<ParsedTableRow>,
+    shown: usize,
+    col_count: usize,
+    col_max_chars: Vec<usize>,
+    expand_flags: Vec<bool>,
+    needs_hscroll: bool,
+    alignments: Vec<Alignment>,
+    last_row_cells: Vec<gtk::Label>,
+}
+
+fn initial_visible_row_count(total_rows: usize) -> usize {
+    total_rows.min(INITIAL_VISIBLE_TABLE_ROWS)
+}
+
+fn next_table_expand_end(shown: usize, total_rows: usize) -> usize {
+    shown.saturating_add(EXPAND_TABLE_ROWS_BATCH).min(total_rows)
+}
+
+fn format_table_more_label(shown: usize, total_rows: usize) -> String {
+    let remaining = total_rows.saturating_sub(shown);
+    if remaining <= EXPAND_TABLE_ROWS_BATCH {
+        format!("Показать ещё {remaining} строк…")
+    } else {
+        format!("Показать ещё {EXPAND_TABLE_ROWS_BATCH} из {remaining} строк…")
+    }
+}
+
+fn attach_table_rows(
+    grid: &gtk::Grid,
+    rows: &[ParsedTableRow],
+    start_row: usize,
+    end_row: usize,
+    visible_total_rows: usize,
+    ctx: &TableLayoutCtx<'_>,
+) -> Vec<gtk::Label> {
+    let mut last_row_cells = Vec::new();
+    for (r_idx, row) in rows
+        .iter()
+        .enumerate()
+        .take(end_row)
+        .skip(start_row)
+    {
+        let is_last_row = r_idx + 1 == visible_total_rows;
+        for c_idx in 0..ctx.col_count {
+            let markup = row
+                .cells
+                .get(c_idx)
+                .map(|(m, _)| m.as_str())
+                .unwrap_or("");
+            let expand = ctx.expand_flags.get(c_idx).copied().unwrap_or(true);
+            let col_chars = ctx.col_max_chars.get(c_idx).copied().unwrap_or(0);
+            let is_last_col = c_idx + 1 == ctx.col_count;
+            let cell = build_table_cell(
+                markup,
+                row.is_header,
+                r_idx as i32,
+                is_last_row,
+                is_last_col,
+                expand,
+                col_chars,
+                ctx.needs_hscroll,
+                ctx.alignments.get(c_idx).copied(),
+                ctx.on_open_uri,
+            );
+            grid.attach(&cell, c_idx as i32, r_idx as i32, 1, 1);
+            if is_last_row {
+                last_row_cells.push(cell);
+            }
+        }
+    }
+    last_row_cells
 }
 
 pub(super) fn build_alert_card(kind: BlockQuoteKind, children: Vec<gtk::Widget>) -> gtk::Box {
@@ -402,7 +557,11 @@ pub(super) fn try_extract_local_image(
 
     let raw = url?;
     let trimmed = raw.trim();
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    if trimmed.is_empty()
+        || trimmed.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || trimmed.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+        || trimmed.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+    {
         return None;
     }
     let candidate = if let Some(stripped) = trimmed.strip_prefix("file://") {
@@ -418,7 +577,7 @@ pub(super) fn try_extract_local_image(
         }
     };
 
-    if candidate.is_file() && is_image_extension(&candidate) {
+    if is_image_extension(&candidate) && candidate.is_file() {
         Some((candidate, alt))
     } else {
         None
@@ -587,20 +746,27 @@ fn build_table_cell(
 
     lbl.set_markup(markup);
 
-    let open_cb = Rc::clone(on_open_uri);
-    lbl.connect_activate_link(move |_, uri| {
-        open_cb(uri);
-        glib::Propagation::Stop
-    });
+    if markup.contains("<a ") {
+        let open_cb = Rc::clone(on_open_uri);
+        lbl.connect_activate_link(move |_, uri| {
+            open_cb(uri);
+            glib::Propagation::Stop
+        });
+    }
 
     lbl
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use pulldown_cmark::{Event, Tag};
+
     use super::{
-        compute_column_expand_flags, should_use_hscroll_table, table_cell_char_bounds,
-        visible_markup_char_len,
+        compute_column_expand_flags, format_table_more_label, initial_visible_row_count,
+        next_table_expand_end, should_use_hscroll_table, table_cell_char_bounds,
+        try_extract_local_image, visible_markup_char_len,
     };
 
     #[test]
@@ -646,5 +812,41 @@ mod tests {
         assert_eq!(table_cell_char_bounds(3, true), (4, Some(4)));
         assert_eq!(table_cell_char_bounds(14, true), (14, Some(14)));
         assert_eq!(table_cell_char_bounds(56, true), (28, Some(28)));
+    }
+
+    #[test]
+    fn paginates_huge_tables_above_40_rows_in_bounded_batches() {
+        assert_eq!(initial_visible_row_count(12), 12);
+        assert_eq!(initial_visible_row_count(40), 40);
+        assert_eq!(initial_visible_row_count(200), 40);
+
+        assert_eq!(format_table_more_label(40, 75), "Показать ещё 35 строк…");
+        assert_eq!(
+            format_table_more_label(40, 200),
+            "Показать ещё 80 из 160 строк…"
+        );
+
+        let step1 = next_table_expand_end(40, 200);
+        assert_eq!(step1, 120);
+        assert_eq!(
+            format_table_more_label(step1, 200),
+            "Показать ещё 80 строк…"
+        );
+        assert_eq!(next_table_expand_end(step1, 200), 200);
+    }
+
+    #[test]
+    fn non_image_extensions_short_circuit_without_disk_stat() {
+        let events = vec![
+            Event::Start(Tag::Image {
+                link_type: pulldown_cmark::LinkType::Inline,
+                dest_url: "/definitely/nonexistent/file.rs".into(),
+                title: "".into(),
+                id: "".into(),
+            }),
+            Event::Text("src".into()),
+            Event::End(pulldown_cmark::TagEnd::Image),
+        ];
+        assert!(try_extract_local_image(&events, Some(Path::new("/tmp"))).is_none());
     }
 }

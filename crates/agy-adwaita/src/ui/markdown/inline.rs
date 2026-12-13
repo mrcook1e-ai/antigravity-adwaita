@@ -6,57 +6,180 @@ use super::md_options;
 
 pub(super) type ReferenceMap = HashMap<String, (String, String)>;
 
+const MAX_TRACKED_UNRESOLVED_REFS: usize = 2048;
+
+/// Tracks reference link labels in committed blocks that were unresolved or depended on
+/// uncommitted `tail_refs`, so late/evolving trailing definitions trigger a rebuild if and
+/// only if an already-committed block's resolved target actually changes.
+#[derive(Default, Debug, Clone)]
+pub(super) struct UnresolvedRefTracker {
+    deps: HashMap<String, Option<(String, String)>>,
+    overflowed: bool,
+}
+
+impl UnresolvedRefTracker {
+    pub(super) fn record(&mut self, key: String, resolved_from_tail: Option<&(String, String)>) {
+        if self.overflowed {
+            return;
+        }
+        let val = resolved_from_tail.cloned();
+        if let Some(existing) = self.deps.get(&key) {
+            if *existing == val {
+                return;
+            }
+        } else if self.deps.len() >= MAX_TRACKED_UNRESOLVED_REFS {
+            self.overflowed = true;
+            self.deps.clear();
+            return;
+        }
+        self.deps.insert(key, val);
+    }
+
+    pub(super) fn changed_against(
+        &self,
+        committed: &ReferenceMap,
+        next_tail: &ReferenceMap,
+    ) -> bool {
+        if self.overflowed {
+            return !next_tail.is_empty();
+        }
+        self.deps.iter().any(|(k, prev)| {
+            let now = committed.get(k).or_else(|| next_tail.get(k));
+            now != prev.as_ref()
+        })
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.deps.clear();
+        self.overflowed = false;
+    }
+}
+
+/// Read-only view across committed and uncommitted reference link maps without merging.
+#[derive(Clone, Copy)]
+pub(super) struct RefLookup<'a> {
+    pub(super) committed: &'a ReferenceMap,
+    pub(super) tail: &'a ReferenceMap,
+}
+
+impl<'a> RefLookup<'a> {
+    pub(super) fn new(committed: &'a ReferenceMap, tail: &'a ReferenceMap) -> Self {
+        Self { committed, tail }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.committed.is_empty() && self.tail.is_empty()
+    }
+
+    pub(super) fn get(&self, key: &str) -> Option<&'a (String, String)> {
+        self.committed.get(key).or_else(|| self.tail.get(key))
+    }
+}
+
 pub(super) fn normalize_ref_label(label: &str) -> String {
-    label
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    let mut out = String::with_capacity(label.len());
+    for word in label.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        for ch in word.chars() {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn extract_refs_from_parser(parser: &Parser<'_>, out: &mut ReferenceMap) {
+    for (label, def) in parser.reference_definitions().iter() {
+        out.entry(normalize_ref_label(label)).or_insert_with(|| {
+            (
+                def.dest.to_string(),
+                def.title.as_deref().unwrap_or("").to_string(),
+            )
+        });
+    }
 }
 
 pub(super) fn collect_reference_definitions(src: &str) -> ReferenceMap {
     let parser = Parser::new_ext(src, md_options());
     let mut map = ReferenceMap::new();
-    for (label, def) in parser.reference_definitions().iter() {
-        map.insert(
-            normalize_ref_label(label),
-            (
-                def.dest.to_string(),
-                def.title.as_deref().unwrap_or("").to_string(),
-            ),
-        );
-    }
+    extract_refs_from_parser(&parser, &mut map);
     map
 }
 
-pub(super) fn collect_events_with_refs<'a>(
+pub(super) fn collect_events_with_lookup<'a>(
     md: &'a str,
-    refs: &'a ReferenceMap,
+    refs: RefLookup<'a>,
+    mut unresolved_out: Option<&mut UnresolvedRefTracker>,
 ) -> Vec<Event<'a>> {
-    if refs.is_empty() {
+    if refs.is_empty() && unresolved_out.is_none() {
         return Parser::new_ext(md, md_options()).collect();
     }
     let cb = |broken: BrokenLink<'a>| -> Option<(CowStr<'a>, CowStr<'a>)> {
         let key = normalize_ref_label(broken.reference.as_ref());
-        refs.get(&key)
-            .map(|(url, title)| (CowStr::from(url.clone()), CowStr::from(title.clone())))
+        if let Some((url, title)) = refs.committed.get(&key) {
+            Some((
+                CowStr::Borrowed(url.as_str()),
+                CowStr::Borrowed(title.as_str()),
+            ))
+        } else if let Some(pair @ (url, title)) = refs.tail.get(&key) {
+            if let Some(tracker) = unresolved_out.as_deref_mut() {
+                tracker.record(key, Some(pair));
+            }
+            Some((
+                CowStr::Borrowed(url.as_str()),
+                CowStr::Borrowed(title.as_str()),
+            ))
+        } else {
+            if let Some(tracker) = unresolved_out.as_deref_mut() {
+                tracker.record(key, None);
+            }
+            None
+        }
     };
     Parser::new_with_broken_link_callback(md, md_options(), Some(cb)).collect()
 }
 
+#[cfg(test)]
+pub(super) fn collect_events_with_refs<'a>(
+    md: &'a str,
+    refs: &'a ReferenceMap,
+) -> Vec<Event<'a>> {
+    static EMPTY: std::sync::LazyLock<ReferenceMap> = std::sync::LazyLock::new(ReferenceMap::new);
+    collect_events_with_lookup(md, RefLookup::new(refs, &EMPTY), None)
+}
+
+/// Appends XML/Pango-escaped text directly into `out` without allocating an intermediate `String`.
+pub(super) fn push_escaped_pango(out: &mut String, input: &str) {
+    let bytes = input.as_bytes();
+    let mut last = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        let repl = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#39;",
+            _ => continue,
+        };
+        if last < i {
+            out.push_str(&input[last..i]);
+        }
+        out.push_str(repl);
+        last = i + 1;
+    }
+    if last < input.len() {
+        out.push_str(&input[last..]);
+    }
+}
+
 /// Pure XML/Pango markup escaper (usable in headless unit tests without GTK init).
+#[allow(dead_code)]
 pub fn escape_pango_markup(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 8);
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
+    push_escaped_pango(&mut out, input);
     out
 }
 
@@ -86,69 +209,80 @@ impl InlineMarkupBuilder {
         Self::default()
     }
 
+    fn has_open_anchor(&self) -> bool {
+        self.stack
+            .iter()
+            .any(|t| matches!(t, InlineTag::Link | InlineTag::Image))
+    }
+
     pub fn push_event(&mut self, event: &Event<'_>) {
         match event {
-            Event::Text(text) => self.buf.push_str(&escape_pango_markup(text)),
+            Event::Text(text) => push_escaped_pango(&mut self.buf, text),
             Event::Code(code) => {
                 self.buf.push_str(
                     "<span font_family=\"monospace\" background=\"#808080\" background_alpha=\"16%\">\u{200A}",
                 );
-                self.buf.push_str(&escape_pango_markup(code));
+                push_escaped_pango(&mut self.buf, code);
                 self.buf.push_str("\u{200A}</span>");
             }
             Event::InlineMath(tex) | Event::DisplayMath(tex) => {
                 self.buf.push_str(
                     "<span font_family=\"monospace\" background=\"#808080\" background_alpha=\"12%\">\u{200A}",
                 );
-                self.buf.push_str(&escape_pango_markup(tex.trim()));
+                push_escaped_pango(&mut self.buf, tex.trim());
                 self.buf.push_str("\u{200A}</span>");
             }
             Event::FootnoteReference(name) => {
                 self.buf.push_str("<span size=\"smaller\" rise=\"4500\">[");
-                self.buf.push_str(&escape_pango_markup(name));
+                push_escaped_pango(&mut self.buf, name);
                 self.buf.push_str("]</span>");
             }
             Event::SoftBreak | Event::HardBreak => self.buf.push('\n'),
             Event::InlineHtml(html) | Event::Html(html) => {
-                let compact = html.trim().to_ascii_lowercase();
-                match compact.as_str() {
-                    "<br>" | "<br/>" | "<br />" => self.buf.push('\n'),
-                    "<kbd>" => {
-                        self.buf.push_str(
-                            "<span font_family=\"monospace\" size=\"smaller\" weight=\"semibold\" background=\"#808080\" background_alpha=\"22%\">\u{200A}",
-                        );
-                        self.stack.push(InlineTag::Kbd);
+                let trimmed = html.trim();
+                if trimmed.eq_ignore_ascii_case("<br>")
+                    || trimmed.eq_ignore_ascii_case("<br/>")
+                    || trimmed.eq_ignore_ascii_case("<br />")
+                {
+                    self.buf.push('\n');
+                } else if trimmed.eq_ignore_ascii_case("<kbd>") {
+                    self.buf.push_str(
+                        "<span font_family=\"monospace\" size=\"smaller\" weight=\"semibold\" background=\"#808080\" background_alpha=\"22%\">\u{200A}",
+                    );
+                    self.stack.push(InlineTag::Kbd);
+                } else if trimmed.eq_ignore_ascii_case("</kbd>") {
+                    if self.stack.contains(&InlineTag::Kbd) {
+                        self.buf.push('\u{200A}');
+                        self.close_tag(InlineTag::Kbd);
                     }
-                    "</kbd>" => {
-                        if self.stack.contains(&InlineTag::Kbd) {
-                            self.buf.push('\u{200A}');
-                            self.close_tag(InlineTag::Kbd);
-                        }
-                    }
-                    "<sup>" => {
-                        self.buf.push_str("<span size=\"smaller\" rise=\"4500\">");
-                        self.stack.push(InlineTag::Superscript);
-                    }
-                    "</sup>" => self.close_tag(InlineTag::Superscript),
-                    "<sub>" => {
-                        self.buf.push_str("<span size=\"smaller\" rise=\"-3000\">");
-                        self.stack.push(InlineTag::Subscript);
-                    }
-                    "</sub>" => self.close_tag(InlineTag::Subscript),
-                    "<mark>" => {
-                        self.buf.push_str(
-                            "<span background=\"#e5a50a\" background_alpha=\"26%\">",
-                        );
-                        self.stack.push(InlineTag::Mark);
-                    }
-                    "</mark>" => self.close_tag(InlineTag::Mark),
-                    "<u>" => {
-                        self.buf.push_str("<u>");
-                        self.stack.push(InlineTag::Underline);
-                    }
-                    "</u>" => self.close_tag(InlineTag::Underline),
-                    "</details>" | "</summary>" => {}
-                    _ => self.buf.push_str(&escape_pango_markup(html)),
+                } else if trimmed.eq_ignore_ascii_case("<sup>") {
+                    self.buf.push_str("<span size=\"smaller\" rise=\"4500\">");
+                    self.stack.push(InlineTag::Superscript);
+                } else if trimmed.eq_ignore_ascii_case("</sup>") {
+                    self.close_tag(InlineTag::Superscript);
+                } else if trimmed.eq_ignore_ascii_case("<sub>") {
+                    self.buf.push_str("<span size=\"smaller\" rise=\"-3000\">");
+                    self.stack.push(InlineTag::Subscript);
+                } else if trimmed.eq_ignore_ascii_case("</sub>") {
+                    self.close_tag(InlineTag::Subscript);
+                } else if trimmed.eq_ignore_ascii_case("<mark>") {
+                    self.buf.push_str(
+                        "<span background=\"#e5a50a\" background_alpha=\"26%\">",
+                    );
+                    self.stack.push(InlineTag::Mark);
+                } else if trimmed.eq_ignore_ascii_case("</mark>") {
+                    self.close_tag(InlineTag::Mark);
+                } else if trimmed.eq_ignore_ascii_case("<u>") {
+                    self.buf.push_str("<u>");
+                    self.stack.push(InlineTag::Underline);
+                } else if trimmed.eq_ignore_ascii_case("</u>") {
+                    self.close_tag(InlineTag::Underline);
+                } else if trimmed.eq_ignore_ascii_case("</details>")
+                    || trimmed.eq_ignore_ascii_case("</summary>")
+                {
+                    // Handled by block details wrapper
+                } else {
+                    push_escaped_pango(&mut self.buf, html);
                 }
             }
             Event::Start(Tag::Strong) => {
@@ -178,9 +312,9 @@ impl InlineMarkupBuilder {
             Event::End(TagEnd::Subscript) => self.close_tag(InlineTag::Subscript),
             Event::Start(Tag::Link { dest_url, .. }) => {
                 let url = dest_url.trim();
-                if !url.is_empty() && !self.stack.contains(&InlineTag::Link) {
+                if !url.is_empty() && !self.has_open_anchor() {
                     self.buf.push_str("<a href=\"");
-                    self.buf.push_str(&escape_pango_markup(url));
+                    push_escaped_pango(&mut self.buf, url);
                     self.buf.push_str("\">");
                     self.stack.push(InlineTag::Link);
                 }
@@ -190,9 +324,9 @@ impl InlineMarkupBuilder {
                 let url = dest_url.trim();
                 // Pango/GtkLabel forbids nested `<a href="...">` tags, so render linked
                 // images (`[![badge](img)](url)`) as plain `[🖼 alt]` inside the outer `<a>`.
-                if !url.is_empty() && !self.stack.contains(&InlineTag::Link) {
+                if !url.is_empty() && !self.has_open_anchor() {
                     self.buf.push_str("<a href=\"");
-                    self.buf.push_str(&escape_pango_markup(url));
+                    push_escaped_pango(&mut self.buf, url);
                     self.buf.push_str("\">🖼 ");
                     self.stack.push(InlineTag::Image);
                 } else {
@@ -200,7 +334,7 @@ impl InlineMarkupBuilder {
                 }
             }
             Event::End(TagEnd::Image) => {
-                if self.stack.last() == Some(&InlineTag::Image) {
+                if self.stack.contains(&InlineTag::Image) {
                     self.close_tag(InlineTag::Image);
                 } else {
                     self.buf.push(']');
@@ -255,20 +389,42 @@ pub fn inline_markdown_to_pango(md: &str) -> String {
     builder.finish()
 }
 
-pub(super) fn try_extract_simple_text_block_with_refs(
+pub(super) fn try_extract_simple_text_block_with_lookup(
     block_src: &str,
-    refs: &ReferenceMap,
+    refs: RefLookup<'_>,
 ) -> Option<(Option<HeadingLevel>, String)> {
-    let events = collect_events_with_refs(block_src, refs);
-    let first = events.first()?;
+    if refs.is_empty() {
+        extract_simple_text_from_iter(Parser::new_ext(block_src, md_options()))
+    } else {
+        let cb = |broken: BrokenLink<'_>| -> Option<(CowStr<'_>, CowStr<'_>)> {
+            let key = normalize_ref_label(broken.reference.as_ref());
+            refs.get(&key).map(|(url, title)| {
+                (
+                    CowStr::Borrowed(url.as_str()),
+                    CowStr::Borrowed(title.as_str()),
+                )
+            })
+        };
+        extract_simple_text_from_iter(Parser::new_with_broken_link_callback(
+            block_src,
+            md_options(),
+            Some(cb),
+        ))
+    }
+}
+
+fn extract_simple_text_from_iter<'a>(
+    mut parser: impl Iterator<Item = Event<'a>>,
+) -> Option<(Option<HeadingLevel>, String)> {
+    let first = parser.next()?;
     let heading = match first {
         Event::Start(Tag::Paragraph) => None,
-        Event::Start(Tag::Heading { level, .. }) => Some(*level),
+        Event::Start(Tag::Heading { level, .. }) => Some(level),
         _ => return None,
     };
 
     let mut builder = InlineMarkupBuilder::new();
-    for ev in &events[1..] {
+    for ev in parser {
         match ev {
             Event::End(TagEnd::Paragraph) if heading.is_none() => {}
             Event::End(TagEnd::Heading(_)) if heading.is_some() => {}
@@ -283,7 +439,10 @@ pub(super) fn try_extract_simple_text_block_with_refs(
                 | Tag::FootnoteDefinition(_),
             )
             | Event::DisplayMath(_) => return None,
-            other => builder.push_event(other),
+            Event::Html(ref html) | Event::InlineHtml(ref html) if is_details_open(html) => {
+                return None;
+            }
+            other => builder.push_event(&other),
         }
     }
     Some((heading, builder.finish()))
@@ -302,15 +461,25 @@ pub(super) fn collect_cell_markup(events: &[Event<'_>], idx: &mut usize) -> Stri
     builder.finish()
 }
 
+pub(super) fn find_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> Option<usize> {
+    if needle_lower.is_empty() {
+        return Some(0);
+    }
+    haystack
+        .windows(needle_lower.len())
+        .position(|w| w.eq_ignore_ascii_case(needle_lower))
+}
+
 pub(super) fn is_details_open(html: &str) -> bool {
-    html.to_ascii_lowercase().contains("<details")
+    find_ascii_ci(html.as_bytes(), b"<details").is_some()
 }
 
 pub(super) fn extract_summary_text(html: &str) -> Option<String> {
-    let lower = html.to_ascii_lowercase();
-    let start_tag = lower.find("<summary")?;
+    let bytes = html.as_bytes();
+    let start_tag = find_ascii_ci(bytes, b"<summary")?;
     let after_open = html[start_tag..].find('>')? + start_tag + 1;
-    let end_tag = lower[after_open..].find("</summary>")? + after_open;
+    let end_rel = find_ascii_ci(&bytes[after_open..], b"</summary>")?;
+    let end_tag = after_open + end_rel;
     let inner = html[after_open..end_tag].trim();
     if inner.is_empty() {
         None
@@ -439,5 +608,28 @@ mod tests {
         assert!(markup.contains("<a href=\"https://example.com/docs\">документацию</a>"));
         assert!(markup.contains("<a href=\"https://example.com/src\">исходник</a>"));
         assert_valid_pango_markup(&markup);
+    }
+
+    #[test]
+    fn image_with_nested_link_and_unclosed_html_emits_valid_single_anchor_pango() {
+        let md1 = "![[inner](https://inner.example)](https://outer.example)";
+        let m1 = inline_markdown_to_pango(md1);
+        assert_eq!(m1.matches("<a ").count(), 1, "m1: {m1}");
+        assert_eq!(m1.matches("</a>").count(), 1, "m1: {m1}");
+        assert!(m1.contains("https://outer.example"));
+        assert!(!m1.contains("https://inner.example"));
+        assert_valid_pango_markup(&m1);
+
+        let md2 = "![<u>unclosed](https://img.example) trailing";
+        let m2 = inline_markdown_to_pango(md2);
+        assert_eq!(m2.matches("<a ").count(), 1, "m2: {m2}");
+        assert_eq!(m2.matches("</a>").count(), 1, "m2: {m2}");
+        assert_valid_pango_markup(&m2);
+
+        let md3 = "[outer ![<u>badge](https://img.example) text](https://link.example)";
+        let m3 = inline_markdown_to_pango(md3);
+        assert_eq!(m3.matches("<a ").count(), 1, "m3: {m3}");
+        assert_eq!(m3.matches("</a>").count(), 1, "m3: {m3}");
+        assert_valid_pango_markup(&m3);
     }
 }
