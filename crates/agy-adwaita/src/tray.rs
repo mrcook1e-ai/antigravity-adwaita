@@ -17,6 +17,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use tracing::{debug, warn};
 
+use crate::i18n;
 use crate::ui::stats_window::quota_rgb;
 
 const SNI_PATH: &str = "/StatusNotifierItem";
@@ -364,7 +365,7 @@ fn sni_property_variant(st: &TrayState, prop_name: &str) -> glib::Variant {
     match prop_name {
         "Category" => "ApplicationStatus".to_variant(),
         "Id" => "agy-adwaita".to_variant(),
-        "Title" => "Agy Desktop — Лимиты".to_variant(),
+        "Title" => i18n::t("common.tray.title").to_variant(),
         "Status" => "Active".to_variant(),
         "WindowId" => 0i32.to_variant(),
         "IconThemePath" => "".to_variant(),
@@ -410,12 +411,18 @@ fn build_menu_rows(
         for group in &q.groups {
             let h5 = group
                 .five_hour()
-                .map(|b| format!("5ч: {:.0}%", b.remaining_percent()))
-                .unwrap_or_else(|| "5ч: —".into());
+                .map(|b| {
+                    let pct = format!("{:.0}", b.remaining_percent());
+                    i18n::tf("common.tray.quota_5h", &[("pct", &pct)])
+                })
+                .unwrap_or_else(|| i18n::t("common.tray.quota_5h_unknown").to_string());
             let wk = group
                 .weekly()
-                .map(|b| format!("Нед: {:.0}%", b.remaining_percent()))
-                .unwrap_or_else(|| "Нед: —".into());
+                .map(|b| {
+                    let pct = format!("{:.0}", b.remaining_percent());
+                    i18n::tf("common.tray.quota_weekly", &[("pct", &pct)])
+                })
+                .unwrap_or_else(|| i18n::t("common.tray.quota_weekly_unknown").to_string());
             rows.push(MenuRowKind::Info {
                 id: info_id,
                 label: format!("{}  ·  {h5}  |  {wk}", group.name),
@@ -425,7 +432,7 @@ fn build_menu_rows(
     } else {
         rows.push(MenuRowKind::Info {
             id: info_id,
-            label: "Лимиты загружаются…".to_string(),
+            label: i18n::t("common.tray.loading_quotas").to_string(),
         });
         info_id += 1;
     }
@@ -440,20 +447,20 @@ fn build_menu_rows(
     rows.push(MenuRowKind::Separator { id: 50 });
     rows.push(MenuRowKind::Action {
         id: MENU_ID_OPEN_STATS,
-        label: "Лимиты и статистика".to_string(),
+        label: i18n::t("common.tray.open_stats").to_string(),
     });
     rows.push(MenuRowKind::Action {
         id: MENU_ID_REFRESH,
-        label: "Обновить лимиты".to_string(),
+        label: i18n::t("common.tray.refresh_quotas").to_string(),
     });
     rows.push(MenuRowKind::Action {
         id: MENU_ID_OPEN_MAIN,
-        label: "Открыть Agy Desktop".to_string(),
+        label: i18n::t("common.tray.open_app").to_string(),
     });
     rows.push(MenuRowKind::Separator { id: 51 });
     rows.push(MenuRowKind::Action {
         id: MENU_ID_QUIT,
-        label: "Выход".to_string(),
+        label: i18n::t("common.tray.quit").to_string(),
     });
 
     rows

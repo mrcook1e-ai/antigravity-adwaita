@@ -1,6 +1,8 @@
 use std::path::Path;
 use std::time::Duration;
 
+use crate::i18n;
+
 pub(super) async fn run_local_shell_async(cwd: &Path, command: &str) -> (String, bool) {
     let res = tokio::time::timeout(
         Duration::from_secs(30),
@@ -28,14 +30,19 @@ pub(super) async fn run_local_shell_async(cwd: &Path, command: &str) -> (String,
             }
             if combined.is_empty() {
                 combined = if out.status.success() {
-                    "(выполнено без вывода)".to_string()
+                    i18n::t("common.shell.no_output").to_string()
+                } else if let Some(code) = out.status.code() {
+                    i18n::tf("common.shell.exit_code", &[("code", &code.to_string())])
                 } else {
-                    format!("Команда завершилась с кодом {:?}", out.status.code())
+                    i18n::t("common.shell.terminated").to_string()
                 };
             }
             (combined, !out.status.success())
         }
-        Ok(Err(err)) => (format!("Не удалось запустить команду: {err}"), true),
-        Err(_) => ("Таймаут выполнения команды (30 сек)".to_string(), true),
+        Ok(Err(err)) => (
+            i18n::tf("common.shell.spawn_failed", &[("err", &err.to_string())]),
+            true,
+        ),
+        Err(_) => (i18n::t("common.shell.timeout").to_string(), true),
     }
 }

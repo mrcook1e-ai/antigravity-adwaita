@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::i18n;
+
 use super::session::{SessionStatus, SessionSummaryItem};
 use super::util::folder_display_name;
 
@@ -14,9 +16,9 @@ pub enum InboxKind {
 impl InboxKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::AwaitingPermission => "Ждёт подтверждения",
-            Self::Error => "Ошибка",
-            Self::Done => "Готово",
+            Self::AwaitingPermission => i18n::t("common.inbox.awaiting_permission"),
+            Self::Error => i18n::t("common.inbox.error"),
+            Self::Done => i18n::t("common.inbox.done"),
         }
     }
 

@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use crate::i18n;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CustomizationScope {
     Workspace,
@@ -17,10 +19,10 @@ pub enum CustomizationScope {
 impl CustomizationScope {
     pub fn label(&self) -> String {
         match self {
-            Self::Workspace => "Проект".to_string(),
-            Self::Global => "Глобальный".to_string(),
-            Self::Builtin => "Встроенный".to_string(),
-            Self::Plugin(p) => format!("Плагин: {p}"),
+            Self::Workspace => i18n::t("common.cust.scope_workspace").to_string(),
+            Self::Global => i18n::t("common.cust.scope_global").to_string(),
+            Self::Builtin => i18n::t("common.cust.scope_builtin").to_string(),
+            Self::Plugin(p) => i18n::tf("common.cust.scope_plugin", &[("name", p)]),
         }
     }
 }
@@ -334,11 +336,11 @@ pub fn toggle_mcp_server_in_json(
     let mut root = serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::Object(Map::new()));
     let servers = root
         .as_object_mut()
-        .ok_or_else(|| std::io::Error::other("mcp_config.json root is not an object"))?
+        .ok_or_else(|| std::io::Error::other(i18n::t("common.cust.err.mcp_root_not_object")))?
         .entry("mcpServers")
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
-        .ok_or_else(|| std::io::Error::other("mcpServers is not an object"))?;
+        .ok_or_else(|| std::io::Error::other(i18n::t("common.cust.err.mcp_servers_not_object")))?;
 
     if let Some(entry) = servers.get_mut(server_name).and_then(Value::as_object_mut) {
         if enabled {
@@ -362,7 +364,7 @@ pub fn add_mcp_server(
     if clean_name.is_empty() || target.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "Имя и команда/URL MCP-сервера обязательны",
+            i18n::t("common.cust.err.mcp_name_command_required"),
         ));
     }
 
@@ -370,11 +372,11 @@ pub fn add_mcp_server(
     let mut root = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| Value::Object(Map::new()));
     let servers = root
         .as_object_mut()
-        .ok_or_else(|| std::io::Error::other("mcp_config.json root is not an object"))?
+        .ok_or_else(|| std::io::Error::other(i18n::t("common.cust.err.mcp_root_not_object")))?
         .entry("mcpServers")
         .or_insert_with(|| Value::Object(Map::new()))
         .as_object_mut()
-        .ok_or_else(|| std::io::Error::other("mcpServers is not an object"))?;
+        .ok_or_else(|| std::io::Error::other(i18n::t("common.cust.err.mcp_servers_not_object")))?;
 
     let mut entry = Map::new();
     if target.starts_with("http://") || target.starts_with("https://") {
@@ -423,7 +425,7 @@ pub fn toggle_skill_in_json(raw: &str, skill_name: &str, enabled: bool) -> std::
     let mut root = serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::Object(Map::new()));
     let obj = root
         .as_object_mut()
-        .ok_or_else(|| std::io::Error::other("skills.json root is not an object"))?;
+        .ok_or_else(|| std::io::Error::other(i18n::t("common.cust.err.skills_root_not_object")))?;
 
     let mut excludes: Vec<String> = obj
         .get("exclude")

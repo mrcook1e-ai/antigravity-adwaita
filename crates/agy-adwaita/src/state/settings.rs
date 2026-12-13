@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use agy_acp::ProxyConfig;
 use serde::{Deserialize, Serialize};
 
+use crate::i18n;
+
 use super::util::{app_cache_dir, app_config_dir, write_json_atomic};
 
 pub use cli::{
@@ -117,19 +119,19 @@ impl AppIconPref {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::DarkSquircle => "Тёмная",
-            Self::LightSquircle => "Светлая",
-            Self::MonoSquircle => "Монохром",
-            Self::Bare => "Без рамки",
+            Self::DarkSquircle => i18n::t("common.icon.dark"),
+            Self::LightSquircle => i18n::t("common.icon.light"),
+            Self::MonoSquircle => i18n::t("common.icon.mono"),
+            Self::Bare => i18n::t("common.icon.bare"),
         }
     }
 
     pub fn tooltip(self) -> &'static str {
         match self {
-            Self::DarkSquircle => "Тёмный macOS / Colloid квадратик с цветным логотипом",
-            Self::LightSquircle => "Светлый macOS / Colloid квадратик с цветным логотипом",
-            Self::MonoSquircle => "Тёмный квадратик с монохромным логотипом",
-            Self::Bare => "Оригинальный логотип Antigravity без подложки",
+            Self::DarkSquircle => i18n::t("common.icon.dark_tooltip"),
+            Self::LightSquircle => i18n::t("common.icon.light_tooltip"),
+            Self::MonoSquircle => i18n::t("common.icon.mono_tooltip"),
+            Self::Bare => i18n::t("common.icon.bare_tooltip"),
         }
     }
 }

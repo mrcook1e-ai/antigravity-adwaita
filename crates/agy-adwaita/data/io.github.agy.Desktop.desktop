@@ -1,8 +1,11 @@
 [Desktop Entry]
 Name=Agy Desktop
 GenericName=AI Coding Assistant
+GenericName[ru]=ИИ-ассистент для разработки
+GenericName[zh_CN]=AI 编程助手
 Comment=Native GTK4 / Libadwaita client for Google Antigravity (agy acp) and ACP agents
 Comment[ru]=Нативный GTK4 / Libadwaita клиент для Google Antigravity (agy acp) и ACP-агентов
+Comment[zh_CN]=面向 Google Antigravity (agy acp) 与 ACP 代理的原生 GTK4 / Libadwaita 客户端
 Exec=agy-adwaita %F
 Icon=io.github.agy.Desktop-dark
 Terminal=false

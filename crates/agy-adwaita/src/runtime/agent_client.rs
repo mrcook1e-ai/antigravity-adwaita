@@ -14,6 +14,7 @@ use tokio::io::BufReader;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tracing::debug;
 
+use crate::i18n;
 use crate::state::{AcpProfileKind, ComposerAttachment, LaunchConfig};
 
 use super::BackendEvent;
@@ -442,8 +443,9 @@ async fn build_prompt_blocks(
                 }
             }
             ComposerAttachment::ShellOutput { command, output } => {
-                inline_prefix.push_str(&format!(
-                    "Результат локальной команды `$ {command}`:\n```\n{output}\n```\n\n"
+                inline_prefix.push_str(&i18n::tf(
+                    "common.acp.prompt.shell_output",
+                    &[("cmd", &command), ("output", &output)],
                 ));
             }
             ComposerAttachment::Image {
@@ -455,7 +457,11 @@ async fn build_prompt_blocks(
                 if supports_image && !bytes.is_empty() {
                     blocks.push(ContentBlock::image(encode_base64(&bytes), mime_type));
                 } else {
-                    inline_prefix.push_str(&format!("[Изображение: {name}]\n"));
+                    inline_prefix.push_str(&i18n::tf(
+                        "common.acp.prompt.image_placeholder",
+                        &[("name", &name)],
+                    ));
+                    inline_prefix.push('\n');
                 }
             }
         }
@@ -593,7 +599,7 @@ pub fn parse_shell_command(raw: &str) -> Result<Vec<String>, String> {
                     }
                     Some(_) => current.push('\\'),
                     None => {
-                        return Err("Незавершённое экранирование `\\` в команде ACP".to_string());
+                        return Err(i18n::t("common.acp.err.dangling_escape").to_string());
                     }
                 },
                 _ => current.push(ch),
@@ -616,7 +622,7 @@ pub fn parse_shell_command(raw: &str) -> Result<Vec<String>, String> {
                     token_started = true;
                 }
                 None => {
-                    return Err("Незавершённое экранирование `\\` в конце команды ACP".to_string());
+                    return Err(i18n::t("common.acp.err.trailing_escape").to_string());
                 }
             },
             c if c.is_whitespace() => {
@@ -633,10 +639,10 @@ pub fn parse_shell_command(raw: &str) -> Result<Vec<String>, String> {
     }
 
     if in_single {
-        return Err("Незакрытая одинарная кавычка `'` в команде ACP".to_string());
+        return Err(i18n::t("common.acp.err.unclosed_single_quote").to_string());
     }
     if in_double {
-        return Err("Незакрытая двойная кавычка `\"` в команде ACP".to_string());
+        return Err(i18n::t("common.acp.err.unclosed_double_quote").to_string());
     }
     if token_started {
         args.push(current);
@@ -723,16 +729,13 @@ pub(super) async fn connect_agent(
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        "Укажите команду запуска для пользовательского ACP-профиля в Настройках"
-                            .to_string()
-                    })?;
+                    .ok_or_else(|| i18n::t("common.acp.err.custom_cmd_missing").to_string())?;
                 let parsed = parse_shell_command(raw)?;
                 let mut parts = parsed.into_iter();
                 let prog = parts
                     .next()
                     .filter(|p| !p.is_empty())
-                    .ok_or_else(|| "Пустая команда ACP".to_string())?;
+                    .ok_or_else(|| i18n::t("common.acp.err.empty_cmd").to_string())?;
                 let mut cmd = AgentCommand::new(prog)
                     .args(parts)
                     .cwd(cfg.initial_cwd.clone());
@@ -744,9 +747,10 @@ pub(super) async fn connect_agent(
         };
 
         let (client, events) = AcpClient::spawn(&cmd, transport_cfg).map_err(|e| {
-            format!(
-                "Не удалось запустить `{}`: {e}",
-                cmd.program.display()
+            let prog = cmd.program.display().to_string();
+            i18n::tf(
+                "common.acp.err.spawn_failed",
+                &[("prog", &prog), ("err", &e.to_string())],
             )
         })?;
         (client, events, resolved_proxy)
@@ -773,17 +777,24 @@ pub(super) async fn connect_agent(
         ))
         .await
         .map_err(|err| {
+            let msg = i18n::tf(
+                "common.acp.err.init_failed",
+                &[("err", &err.to_string())],
+            );
             let stderr = client.stderr_lines().join("\n");
             if stderr.is_empty() {
-                format!("Ошибка initialize ACP: {err}")
+                msg
             } else {
-                format!("Ошибка initialize ACP: {err}\n{stderr}")
+                format!("{msg}\n{stderr}")
             }
         })?;
 
     let (agent_name, agent_version) = match init.agent_info() {
         Some(info) => (info.name.clone(), info.version.clone()),
-        None => ("ACP Agent".to_string(), String::new()),
+        None => (
+            i18n::t("common.acp.default_agent_name").to_string(),
+            String::new(),
+        ),
     };
 
     let caps = init.capabilities();
@@ -875,11 +886,22 @@ pub(super) async fn run_event_forwarder(
                     reported_exit = true;
                     if active_gen.load(Ordering::Acquire) == connection_gen {
                         let reason = match status {
-                            Some(st) => format!(
-                                "Процесс агента завершился (code={:?}, signal={:?})",
-                                st.code, st.signal
-                            ),
-                            None => "Процесс агента завершился".to_string(),
+                            Some(st) => match (st.code, st.signal) {
+                                (Some(code), Some(sig)) => i18n::tf(
+                                    "common.acp.err.process_exited_code_signal",
+                                    &[("code", &code.to_string()), ("signal", &sig.to_string())],
+                                ),
+                                (Some(code), None) => i18n::tf(
+                                    "common.acp.err.process_exited_code",
+                                    &[("code", &code.to_string())],
+                                ),
+                                (None, Some(sig)) => i18n::tf(
+                                    "common.acp.err.process_exited_signal",
+                                    &[("signal", &sig.to_string())],
+                                ),
+                                (None, None) => i18n::t("common.acp.err.process_exited").to_string(),
+                            },
+                            None => i18n::t("common.acp.err.process_exited").to_string(),
                         };
                         let _ = forward_tx
                             .send(BackendEvent::Disconnected {
@@ -894,7 +916,7 @@ pub(super) async fn run_event_forwarder(
                     if !reported_exit && active_gen.load(Ordering::Acquire) == connection_gen {
                         let _ = forward_tx
                             .send(BackendEvent::Disconnected {
-                                reason: "Соединение ACP закрыто".to_string(),
+                                reason: i18n::t("common.acp.err.transport_closed").to_string(),
                                 stderr_tail: String::new(),
                             })
                             .await;

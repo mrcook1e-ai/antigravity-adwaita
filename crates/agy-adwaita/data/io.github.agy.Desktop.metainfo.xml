@@ -6,6 +6,7 @@
   <name>Agy Desktop</name>
   <summary>Native GTK4 / Libadwaita client for Google Antigravity and ACP agents</summary>
   <summary xml:lang="ru">Нативный GTK4 / Libadwaita клиент для Google Antigravity и ACP-агентов</summary>
+  <summary xml:lang="zh-CN">面向 Google Antigravity 与 ACP 代理的原生 GTK4 / Libadwaita 客户端</summary>
   <developer id="io.github.agy">
     <name>Agy Desktop Contributors</name>
   </developer>
@@ -22,6 +23,12 @@
       Google Antigravity (agy acp), OpenCode и другими ACP-совместимыми агентами.
       Поддерживает стриминг Markdown, блоки рассуждений, интерактивные диффы,
       мониторинг субагентов и swarm, палитру команд, Git-инспектор и встроенный терминал.
+    </p>
+    <p xml:lang="zh-CN">
+      基于 Rust、GTK4 和 Libadwaita 构建的轻量原生 Linux 桌面应用，支持
+      Google Antigravity (agy acp)、OpenCode 及其他兼容 ACP 的编程代理。
+      具备流式 Markdown 渲染、思考过程折叠块、交互式差异对比、Swarm 与子代理监控、
+      命令面板、Git 审查以及集成 VTE4 终端等功能。
     </p>
   </description>
   <launchable type="desktop-id">io.github.agy.Desktop.desktop</launchable>

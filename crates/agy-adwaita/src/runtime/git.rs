@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
 
+use crate::i18n;
 use crate::state::{
     GitCommitEntry, GitFileChange, GitHunkAction, GitRepoInfo, GitStashAction, GitStashEntry,
     GitSyncAction, GitWorktreeEntry, normalize_dir_path,
@@ -50,8 +51,8 @@ async fn run_git_res(
             .output(),
     )
     .await
-    .map_err(|_| format!("Таймаут {timeout_label}"))?
-    .map_err(|e| format!("Не удалось запустить git: {e}"))
+    .map_err(|_| i18n::tf("common.git.err.timeout", &[("op", timeout_label)]))?
+    .map_err(|e| i18n::tf("common.git.err.spawn", &[("err", &e.to_string())]))
 }
 
 fn extract_git_error(out: &std::process::Output, fallback: &str) -> String {
@@ -452,7 +453,10 @@ pub(super) async fn checkout_git_branch_async(cwd: &Path, branch: &str) -> Resul
     } else {
         Err(extract_git_error(
             &out,
-            &format!("git checkout {branch} завершился с ошибкой"),
+            &i18n::tf(
+                "common.git.err.cmd_failed",
+                &[("cmd", &format!("git checkout {branch}"))],
+            ),
         ))
     }
 }
@@ -460,7 +464,7 @@ pub(super) async fn checkout_git_branch_async(cwd: &Path, branch: &str) -> Resul
 pub(super) async fn create_git_branch_async(cwd: &Path, branch: &str) -> Result<(), String> {
     let clean = branch.trim();
     if clean.is_empty() {
-        return Err("Имя ветки не может быть пустым".into());
+        return Err(i18n::t("common.git.err.empty_branch").to_string());
     }
     let out = run_git_res(cwd, &["checkout", "-b", clean], 5, "git checkout -b").await?;
     if out.status.success() {
@@ -468,7 +472,7 @@ pub(super) async fn create_git_branch_async(cwd: &Path, branch: &str) -> Result<
     } else {
         Err(extract_git_error(
             &out,
-            &format!("Не удалось создать ветку {clean}"),
+            &i18n::tf("common.git.err.create_branch", &[("branch", clean)]),
         ))
     }
 }
@@ -476,13 +480,13 @@ pub(super) async fn create_git_branch_async(cwd: &Path, branch: &str) -> Result<
 pub(super) async fn create_git_worktree_async(cwd: &Path, branch: &str) -> Result<PathBuf, String> {
     let clean = branch.trim();
     if clean.is_empty() {
-        return Err("Имя ветки для worktree не может быть пустым".into());
+        return Err(i18n::t("common.git.err.empty_worktree_branch").to_string());
     }
     let Some(info) = resolve_git_info(cwd).await else {
-        return Err("Папка не является Git-репозиторием".into());
+        return Err(i18n::t("common.git.err.not_a_repo").to_string());
     };
     if info.is_unborn {
-        return Err("Для создания Git worktree нужен хотя бы один коммит".into());
+        return Err(i18n::t("common.git.err.worktree_needs_commit").to_string());
     }
     let safe_suffix: String = clean
         .chars()
@@ -516,15 +520,15 @@ pub(super) async fn create_git_worktree_async(cwd: &Path, branch: &str) -> Resul
 
     let out = tokio::time::timeout(Duration::from_secs(10), cmd.output())
         .await
-        .map_err(|_| "Таймаут git worktree add".to_string())?
-        .map_err(|e| format!("Не удалось запустить git: {e}"))?;
+        .map_err(|_| i18n::tf("common.git.err.timeout", &[("op", "git worktree add")]))?
+        .map_err(|e| i18n::tf("common.git.err.spawn", &[("err", &e.to_string())]))?;
 
     if out.status.success() {
         Ok(normalize_dir_path(&target_dir))
     } else {
         Err(extract_git_error(
             &out,
-            "git worktree add завершился с ошибкой",
+            &i18n::tf("common.git.err.cmd_failed", &[("cmd", "git worktree add")]),
         ))
     }
 }
@@ -616,7 +620,7 @@ pub(super) async fn apply_git_hunk_async(
     action: GitHunkAction,
 ) -> Result<String, String> {
     if patch.trim().is_empty() {
-        return Err("Пустой патч фрагмента".into());
+        return Err(i18n::t("common.git.err.empty_hunk_patch").to_string());
     }
 
     let mut payload = patch.to_string();
@@ -640,30 +644,33 @@ pub(super) async fn apply_git_hunk_async(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Не удалось запустить git apply: {e}"))?;
+        .map_err(|e| i18n::tf("common.git.err.spawn_apply", &[("err", &e.to_string())]))?;
 
     if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(payload.as_bytes())
             .await
-            .map_err(|e| format!("Не удалось передать патч в git apply: {e}"))?;
+            .map_err(|e| i18n::tf("common.git.err.write_apply", &[("err", &e.to_string())]))?;
         let _ = stdin.shutdown().await;
     }
 
     let out = tokio::time::timeout(Duration::from_secs(6), child.wait_with_output())
         .await
-        .map_err(|_| "Таймаут git apply".to_string())?
-        .map_err(|e| format!("Ошибка ожидания git apply: {e}"))?;
+        .map_err(|_| i18n::tf("common.git.err.timeout", &[("op", "git apply")]))?
+        .map_err(|e| i18n::tf("common.git.err.wait_apply", &[("err", &e.to_string())]))?;
 
     if out.status.success() {
-        let msg = match action {
-            GitHunkAction::Stage => format!("Фрагмент добавлен в индекс: {rel_path}"),
-            GitHunkAction::Unstage => format!("Фрагмент убран из индекса: {rel_path}"),
-            GitHunkAction::Revert => format!("Фрагмент отменён: {rel_path}"),
+        let key = match action {
+            GitHunkAction::Stage => "common.git.hunk_staged",
+            GitHunkAction::Unstage => "common.git.hunk_unstaged",
+            GitHunkAction::Revert => "common.git.hunk_reverted",
         };
-        Ok(msg)
+        Ok(i18n::tf(key, &[("path", rel_path)]))
     } else {
-        Err(extract_git_error(&out, "git apply завершился с ошибкой"))
+        Err(extract_git_error(
+            &out,
+            &i18n::tf("common.git.err.cmd_failed", &[("cmd", "git apply")]),
+        ))
     }
 }
 
@@ -674,7 +681,7 @@ pub(super) async fn commit_git_async(
 ) -> Result<String, String> {
     let trimmed = message.trim();
     if trimmed.is_empty() {
-        return Err("Введите сообщение коммита".into());
+        return Err(i18n::t("common.git.err.empty_commit_msg").to_string());
     }
 
     let mut args = vec!["commit"];
@@ -687,12 +694,15 @@ pub(super) async fn commit_git_async(
     let out = run_git_res(cwd, &args, 10, "git commit").await?;
     if out.status.success() {
         Ok(if amend {
-            "Коммит обновлён (amend)".to_string()
+            i18n::t("common.git.commit_amended").to_string()
         } else {
-            "Коммит создан".to_string()
+            i18n::t("common.git.commit_created").to_string()
         })
     } else {
-        Err(extract_git_error(&out, "git commit завершился с ошибкой"))
+        Err(extract_git_error(
+            &out,
+            &i18n::tf("common.git.err.cmd_failed", &[("cmd", "git commit")]),
+        ))
     }
 }
 
@@ -701,24 +711,31 @@ pub(super) async fn git_sync_async(cwd: &Path, action: GitSyncAction) -> Result<
         GitSyncAction::Fetch => {
             let out = run_git_res(cwd, &["fetch", "--prune"], 30, "git fetch").await?;
             if out.status.success() {
-                Ok("Remote обновлён (git fetch --prune)".into())
+                Ok(i18n::t("common.git.fetch_ok").to_string())
             } else {
-                Err(extract_git_error(&out, "git fetch завершился с ошибкой"))
+                Err(extract_git_error(
+                    &out,
+                    &i18n::tf("common.git.err.cmd_failed", &[("cmd", "git fetch")]),
+                ))
             }
         }
         GitSyncAction::Pull => {
             let out = run_git_res(cwd, &["pull", "--ff-only"], 30, "git pull").await?;
             if out.status.success() {
-                Ok("Ветка обновлена (git pull --ff-only)".into())
+                Ok(i18n::t("common.git.pull_ok").to_string())
             } else {
-                let detail = extract_git_error(&out, "git pull --ff-only завершился с ошибкой");
+                let detail = extract_git_error(
+                    &out,
+                    &i18n::tf("common.git.err.cmd_failed", &[("cmd", "git pull --ff-only")]),
+                );
                 let lower = detail.to_ascii_lowercase();
                 if lower.contains("not possible to fast-forward")
                     || lower.contains("diverging")
                     || lower.contains("divergent")
                 {
-                    Err(format!(
-                        "Ветки разошлись: fast-forward pull невозможен (выполните rebase или merge).\n{detail}"
+                    Err(i18n::tf(
+                        "common.git.err.pull_diverged",
+                        &[("detail", &detail)],
                     ))
                 } else {
                     Err(detail)
@@ -774,9 +791,12 @@ pub(super) async fn git_sync_async(cwd: &Path, action: GitSyncAction) -> Result<
             };
 
             if out.status.success() {
-                Ok("Изменения отправлены (git push)".into())
+                Ok(i18n::t("common.git.push_ok").to_string())
             } else {
-                Err(extract_git_error(&out, "git push завершился с ошибкой"))
+                Err(extract_git_error(
+                    &out,
+                    &i18n::tf("common.git.err.cmd_failed", &[("cmd", "git push")]),
+                ))
             }
         }
     }
@@ -799,49 +819,61 @@ pub(super) async fn git_stash_async(cwd: &Path, action: GitStashAction) -> Resul
             if out.status.success() {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 if stdout.contains("No local changes to save") {
-                    Ok("Нет локальных изменений для сохранения в stash".into())
+                    Ok(i18n::t("common.git.stash_nothing").to_string())
                 } else {
-                    Ok("Изменения сохранены в stash".into())
+                    Ok(i18n::t("common.git.stash_pushed").to_string())
                 }
             } else {
-                Err(extract_git_error(&out, "git stash push завершился с ошибкой"))
+                Err(extract_git_error(
+                    &out,
+                    &i18n::tf("common.git.err.cmd_failed", &[("cmd", "git stash push")]),
+                ))
             }
         }
         GitStashAction::Pop => {
             let out = run_git_res(cwd, &["stash", "pop"], 10, "git stash pop").await?;
             if out.status.success() {
-                Ok("Последний stash применён и удалён (pop)".into())
+                Ok(i18n::t("common.git.stash_popped").to_string())
             } else {
-                Err(extract_git_error(&out, "git stash pop завершился с ошибкой"))
+                Err(extract_git_error(
+                    &out,
+                    &i18n::tf("common.git.err.cmd_failed", &[("cmd", "git stash pop")]),
+                ))
             }
         }
         GitStashAction::Apply(idx) => {
             let clean = idx.trim();
             if clean.is_empty() {
-                return Err("Не указан индекс stash".into());
+                return Err(i18n::t("common.git.err.empty_stash_index").to_string());
             }
             let out = run_git_res(cwd, &["stash", "apply", clean], 10, "git stash apply").await?;
             if out.status.success() {
-                Ok(format!("Stash применён: {clean}"))
+                Ok(i18n::tf("common.git.stash_applied", &[("index", clean)]))
             } else {
                 Err(extract_git_error(
                     &out,
-                    &format!("git stash apply {clean} завершился с ошибкой"),
+                    &i18n::tf(
+                        "common.git.err.cmd_failed",
+                        &[("cmd", &format!("git stash apply {clean}"))],
+                    ),
                 ))
             }
         }
         GitStashAction::Drop(idx) => {
             let clean = idx.trim();
             if clean.is_empty() {
-                return Err("Не указан индекс stash".into());
+                return Err(i18n::t("common.git.err.empty_stash_index").to_string());
             }
             let out = run_git_res(cwd, &["stash", "drop", clean], 10, "git stash drop").await?;
             if out.status.success() {
-                Ok(format!("Stash удалён: {clean}"))
+                Ok(i18n::tf("common.git.stash_dropped", &[("index", clean)]))
             } else {
                 Err(extract_git_error(
                     &out,
-                    &format!("git stash drop {clean} завершился с ошибкой"),
+                    &i18n::tf(
+                        "common.git.err.cmd_failed",
+                        &[("cmd", &format!("git stash drop {clean}"))],
+                    ),
                 ))
             }
         }
@@ -869,7 +901,10 @@ pub(super) async fn load_git_log_async(
     if out.status.success() {
         Ok(parse_git_log(&String::from_utf8_lossy(&out.stdout)))
     } else {
-        let detail = extract_git_error(&out, "git log завершился с ошибкой");
+        let detail = extract_git_error(
+            &out,
+            &i18n::tf("common.git.err.cmd_failed", &[("cmd", "git log")]),
+        );
         let lower = detail.to_ascii_lowercase();
         if lower.contains("does not have any commits yet") || lower.contains("bad default revision")
         {
@@ -883,7 +918,7 @@ pub(super) async fn load_git_log_async(
 pub(super) async fn load_git_commit_diff_async(cwd: &Path, hash: &str) -> Result<String, String> {
     let clean = hash.trim();
     if clean.is_empty() {
-        return Err("Не указан хеш коммита".into());
+        return Err(i18n::t("common.git.err.empty_commit_hash").to_string());
     }
     let out = run_git_res(
         cwd,
@@ -906,7 +941,7 @@ pub(super) async fn load_git_commit_diff_async(cwd: &Path, hash: &str) -> Result
     } else {
         Err(extract_git_error(
             &out,
-            &format!("Не удалось загрузить коммит {clean}"),
+            &i18n::tf("common.git.err.load_commit", &[("hash", clean)]),
         ))
     }
 }
@@ -917,7 +952,7 @@ pub(super) async fn load_branch_diff_async(
 ) -> Result<(String, Option<String>), String> {
     let base = base_branch.trim();
     if base.is_empty() {
-        return Err("Не указана базовая ветка".into());
+        return Err(i18n::t("common.git.err.empty_base_branch").to_string());
     }
 
     let current_branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"], 2)
@@ -971,7 +1006,7 @@ pub(super) async fn load_branch_diff_async(
             if !fallback.status.success() {
                 return Err(extract_git_error(
                     &fallback,
-                    &format!("Не удалось получить diff между {base} и HEAD"),
+                    &i18n::tf("common.git.err.branch_diff", &[("base", base)]),
                 ));
             }
             fallback
@@ -1000,7 +1035,7 @@ pub(super) async fn create_pull_request_async(
 ) -> (Option<String>, String, bool) {
     let base = base_branch.trim();
     if base.is_empty() {
-        return (None, "Укажите базовую ветку для Pull Request".into(), true);
+        return (None, i18n::t("common.git.err.pr_empty_base").to_string(), true);
     }
 
     let prefer_glab = run_git(cwd, &["remote", "get-url", "origin"], 2)
@@ -1051,9 +1086,9 @@ pub(super) async fn create_pull_request_async(
                 if out.status.success() {
                     let url = extract_first_http_url(&combined);
                     let msg = match &url {
-                        Some(u) => format!("Pull Request создан: {u}"),
+                        Some(u) => i18n::tf("common.git.pr_created_url", &[("url", u)]),
                         None if !combined.is_empty() => combined,
-                        None => "Pull Request создан".to_string(),
+                        None => i18n::t("common.git.pr_created").to_string(),
                     };
                     return (url, msg, false);
                 }
@@ -1063,11 +1098,18 @@ pub(super) async fn create_pull_request_async(
                     || lower.contains("not logged")
                     || lower.contains("authentication")
                 {
-                    format!(
-                        "CLI «{bin}» не авторизован. Выполните `{bin} auth login` в терминале.\n{combined}"
+                    i18n::tf(
+                        "common.git.err.cli_not_authed",
+                        &[("bin", bin), ("detail", &combined)],
                     )
                 } else if combined.is_empty() {
-                    format!("{bin} завершился с ошибкой (код {:?})", out.status.code())
+                    match out.status.code() {
+                        Some(code) => i18n::tf(
+                            "common.git.err.cli_failed_code",
+                            &[("bin", bin), ("code", &code.to_string())],
+                        ),
+                        None => i18n::tf("common.git.err.cmd_failed", &[("cmd", bin)]),
+                    }
                 } else {
                     combined
                 };
@@ -1079,12 +1121,15 @@ pub(super) async fn create_pull_request_async(
             }
             Ok(Err(err)) => {
                 installed_any = true;
-                last_error = Some(format!("Ошибка запуска {bin}: {err}"));
+                last_error = Some(i18n::tf(
+                    "common.git.err.cli_spawn",
+                    &[("bin", bin), ("err", &err.to_string())],
+                ));
                 break;
             }
             Err(_) => {
                 installed_any = true;
-                last_error = Some(format!("Таймаут выполнения {bin}"));
+                last_error = Some(i18n::tf("common.git.err.timeout", &[("op", bin)]));
                 break;
             }
         }
@@ -1093,14 +1138,14 @@ pub(super) async fn create_pull_request_async(
     if !installed_any {
         return (
             None,
-            "Не найден GitHub CLI (gh) или GitLab CLI (glab). Установите gh/glab и выполните вход (`gh auth login`).".into(),
+            i18n::t("common.git.err.pr_cli_missing").to_string(),
             true,
         );
     }
 
     (
         None,
-        last_error.unwrap_or_else(|| "Не удалось создать Pull Request".into()),
+        last_error.unwrap_or_else(|| i18n::t("common.git.err.pr_failed").to_string()),
         true,
     )
 }

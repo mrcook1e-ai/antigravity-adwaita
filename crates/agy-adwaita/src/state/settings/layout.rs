@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n;
+
 /// Modular sections available inside the right auxiliary workspace sidebar.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
@@ -42,12 +44,12 @@ impl RightModuleId {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Preview => "Просмотр",
-            Self::Files => "Файлы",
-            Self::Objects => "Объекты",
-            Self::Git => "Git",
-            Self::Agent => "Агент",
-            Self::Terminal => "Терминал",
+            Self::Preview => i18n::t("common.module.preview"),
+            Self::Files => i18n::t("common.module.files"),
+            Self::Objects => i18n::t("common.module.objects"),
+            Self::Git => i18n::t("common.module.git"),
+            Self::Agent => i18n::t("common.module.agent"),
+            Self::Terminal => i18n::t("common.module.terminal"),
         }
     }
 

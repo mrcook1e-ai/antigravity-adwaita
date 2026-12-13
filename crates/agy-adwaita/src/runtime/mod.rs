@@ -18,6 +18,7 @@ use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
 
 use crate::customizations::CustomizationsInventory;
+use crate::i18n;
 use crate::state::{
     ComposerAttachment, GitCommitEntry, GitHunkAction, GitRepoInfo, GitStashAction, GitStashEntry,
     GitSyncAction, LaunchConfig, write_bytes_atomic,
@@ -457,16 +458,18 @@ impl BackendController {
                     }
                     Err(err) => {
                         tracing::error!(error = %err, "Failed to build Tokio runtime");
-                        let _ = event_tx.send_blocking(BackendEvent::ConnectionError(format!(
-                            "Не удалось инициализировать фоновый runtime: {err}"
+                        let _ = event_tx.send_blocking(BackendEvent::ConnectionError(i18n::tf(
+                            "common.runtime.err.init_tokio",
+                            &[("err", &err.to_string())],
                         )));
                     }
                 }
             })
         {
             tracing::error!(error = %err, "Failed to spawn Tokio runtime thread");
-            let _ = event_tx_spawn_err.try_send(BackendEvent::ConnectionError(format!(
-                "Не удалось запустить фоновый поток ACP: {err}"
+            let _ = event_tx_spawn_err.try_send(BackendEvent::ConnectionError(i18n::tf(
+                "common.runtime.err.spawn_thread",
+                &[("err", &err.to_string())],
             )));
         }
 

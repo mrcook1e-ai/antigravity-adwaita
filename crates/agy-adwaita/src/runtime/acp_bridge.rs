@@ -11,6 +11,8 @@ use agy_acp::{
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
+use crate::i18n;
+
 use super::agent_client::{LoadTracker, connect_agent, run_prompt_turn};
 use super::git::{
     apply_git_hunk_async, checkout_git_branch_async, commit_git_async, create_git_branch_async,
@@ -228,9 +230,9 @@ pub(super) async fn backend_loop(
                     let (message, is_error) = match res {
                         Some(out) if out.status.success() => (
                             if stage {
-                                format!("Файл добавлен в индекс (stage): {rel_path}")
+                                i18n::tf("common.git.stage_ok", &[("path", &rel_path)])
                             } else {
-                                format!("Файл убран из индекса (unstage): {rel_path}")
+                                i18n::tf("common.git.unstage_ok", &[("path", &rel_path)])
                             },
                             false,
                         ),
@@ -238,7 +240,7 @@ pub(super) async fn backend_loop(
                             String::from_utf8_lossy(&out.stderr).trim().to_string(),
                             true,
                         ),
-                        None => ("Ошибка выполнения git".into(), true),
+                        None => (i18n::t("common.git.err.exec").to_string(), true),
                     };
                     let _ = tx
                         .send(BackendEvent::GitFileActionFinished { message, is_error })
@@ -262,19 +264,35 @@ pub(super) async fn backend_loop(
                             tokio::fs::remove_file(&target).await
                         };
                         match rm {
-                            Ok(()) => (format!("Удалён неотслеживаемый файл: {rel_path}"), false),
-                            Err(e) => (format!("Не удалось удалить {rel_path}: {e}"), true),
+                            Ok(()) => (
+                                i18n::tf("common.git.removed_untracked", &[("path", &rel_path)]),
+                                false,
+                            ),
+                            Err(e) => (
+                                i18n::tf(
+                                    "common.git.err.remove_failed",
+                                    &[("path", &rel_path), ("err", &e.to_string())],
+                                ),
+                                true,
+                            ),
                         }
                     } else {
                         match run_git(&cwd, &["checkout", "--", &rel_path], 4).await {
-                            Some(out) if out.status.success() => {
-                                (format!("Изменения отменены: {rel_path}"), false)
-                            }
+                            Some(out) if out.status.success() => (
+                                i18n::tf("common.git.reverted_file", &[("path", &rel_path)]),
+                                false,
+                            ),
                             Some(out) => (
                                 String::from_utf8_lossy(&out.stderr).trim().to_string(),
                                 true,
                             ),
-                            None => ("Ошибка git checkout --".into(), true),
+                            None => (
+                                i18n::tf(
+                                    "common.git.err.cmd_failed",
+                                    &[("cmd", "git checkout --")],
+                                ),
+                                true,
+                            ),
                         }
                     };
                     let _ = tx
@@ -607,7 +625,7 @@ pub(super) async fn backend_loop(
                 let Some(client) = active_client.clone() else {
                     let _ = event_tx
                         .send(BackendEvent::SessionError(
-                            "ACP-агент не подключён".into(),
+                            i18n::t("common.acp.err.not_connected").to_string(),
                         ))
                         .await;
                     continue;
@@ -646,8 +664,9 @@ pub(super) async fn backend_loop(
                         }
                         Err(err) => {
                             let _ = tx
-                                .send(BackendEvent::SessionError(format!(
-                                    "Не удалось ответвить чат (fork): {err}"
+                                .send(BackendEvent::SessionError(i18n::tf(
+                                    "common.acp.err.fork_failed",
+                                    &[("err", &err.to_string())],
                                 )))
                                 .await;
                         }
@@ -745,7 +764,7 @@ pub(super) async fn backend_loop(
                 let Some(client) = active_client.clone() else {
                     let _ = event_tx
                         .send(BackendEvent::SessionError(
-                            "ACP-агент не подключён. Нажмите «Переподключить».".into(),
+                            i18n::t("common.acp.err.not_connected_reconnect").to_string(),
                         ))
                         .await;
                     continue;
@@ -820,8 +839,9 @@ pub(super) async fn backend_loop(
                         Err(err) => {
                             if active_gen_ref.load(Ordering::Acquire) == conn_gen {
                                 let _ = tx
-                                    .send(BackendEvent::SessionError(format!(
-                                        "Не удалось создать сессию: {err}"
+                                    .send(BackendEvent::SessionError(i18n::tf(
+                                        "common.acp.err.create_session_failed",
+                                        &[("err", &err.to_string())],
                                     )))
                                     .await;
                             }
@@ -885,7 +905,7 @@ pub(super) async fn backend_loop(
                         .send(BackendEvent::SessionLoadError {
                             session_id,
                             load_gen,
-                            message: "ACP-агент не подключён".into(),
+                            message: i18n::t("common.acp.err.not_connected").to_string(),
                         })
                         .await;
                     continue;
@@ -941,7 +961,7 @@ pub(super) async fn backend_loop(
                             .await
                     } else {
                         Err(agy_acp::AcpError::Protocol(
-                            "Агент не поддерживает загрузку истории сессий".into(),
+                            i18n::t("common.acp.err.history_unsupported").to_string(),
                         ))
                     };
 
@@ -984,7 +1004,10 @@ pub(super) async fn backend_loop(
                                 .send(BackendEvent::SessionLoadError {
                                     session_id: session_id.clone(),
                                     load_gen,
-                                    message: format!("Не удалось загрузить чат: {err}"),
+                                    message: i18n::tf(
+                                        "common.acp.err.load_chat_failed",
+                                        &[("err", &err.to_string())],
+                                    ),
                                 })
                                 .await;
                         }
@@ -1003,7 +1026,7 @@ pub(super) async fn backend_loop(
                     let _ = event_tx
                         .send(BackendEvent::PromptError {
                             session_id,
-                            message: "ACP-агент не подключён".into(),
+                            message: i18n::t("common.acp.err.not_connected").to_string(),
                             auth_required: false,
                         })
                         .await;
@@ -1090,7 +1113,7 @@ pub(super) async fn backend_loop(
                     let _ = event_tx
                         .send(BackendEvent::Authenticated {
                             method_id,
-                            error: Some("ACP-агент не подключён".into()),
+                            error: Some(i18n::t("common.acp.err.not_connected").to_string()),
                         })
                         .await;
                     continue;
@@ -1117,23 +1140,19 @@ pub(super) async fn backend_loop(
             BackendCommand::TogglePluginCli { name, enabled } => {
                 spawn_toggle_customization_cli(
                     event_tx.clone(),
-                    "plugin",
-                    "Плагин",
+                    CustomizationCliTarget::Plugin,
                     name,
                     enabled,
                     10,
-                    "переподключите ACP для применения",
                 );
             }
             BackendCommand::ToggleMcpCli { name, enabled } => {
                 spawn_toggle_customization_cli(
                     event_tx.clone(),
-                    "mcp",
-                    "MCP",
+                    CustomizationCliTarget::Mcp,
                     name,
                     enabled,
                     8,
-                    "применится в новой сессии / при переподключении",
                 );
             }
             BackendCommand::Shutdown => {
@@ -1153,17 +1172,42 @@ pub(super) async fn backend_loop(
     debug!("Backend Tokio loop exited");
 }
 
+#[derive(Clone, Copy)]
+enum CustomizationCliTarget {
+    Plugin,
+    Mcp,
+}
+
+impl CustomizationCliTarget {
+    fn subcmd(self) -> &'static str {
+        match self {
+            Self::Plugin => "plugin",
+            Self::Mcp => "mcp",
+        }
+    }
+
+    fn success_message(self, name: &str, enabled: bool) -> String {
+        let key = match (self, enabled) {
+            (Self::Plugin, true) => "common.acp.plugin_enabled",
+            (Self::Plugin, false) => "common.acp.plugin_disabled",
+            (Self::Mcp, true) => "common.acp.mcp_enabled",
+            (Self::Mcp, false) => "common.acp.mcp_disabled",
+        };
+        i18n::tf(key, &[("name", name)])
+    }
+}
+
 fn spawn_toggle_customization_cli(
     tx: async_channel::Sender<BackendEvent>,
-    subcmd: &'static str,
-    label: &'static str,
+    target: CustomizationCliTarget,
     name: String,
     enabled: bool,
     timeout_secs: u64,
-    success_hint: &'static str,
 ) {
     tokio::spawn(async move {
+        let subcmd = target.subcmd();
         let action = if enabled { "enable" } else { "disable" };
+        let cmd = format!("agy {subcmd} {action} {name}");
         let res = tokio::time::timeout(
             Duration::from_secs(timeout_secs),
             tokio::process::Command::new("agy")
@@ -1172,34 +1216,36 @@ fn spawn_toggle_customization_cli(
         )
         .await;
         let (message, is_error) = match res {
-            Ok(Ok(out)) if out.status.success() => (
-                format!(
-                    "{label} «{name}» {} ({success_hint})",
-                    if enabled { "включён" } else { "отключён" }
-                ),
-                false,
-            ),
+            Ok(Ok(out)) if out.status.success() => (target.success_message(&name, enabled), false),
             Ok(Ok(out)) => {
                 let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                 let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 let detail = match (err.is_empty(), stdout.is_empty()) {
                     (false, _) => err,
                     (true, false) => stdout,
-                    (true, true) => format!("код выхода {:?}", out.status.code()),
+                    (true, true) => match out.status.code() {
+                        Some(code) => {
+                            i18n::tf("common.acp.err.exit_code", &[("code", &code.to_string())])
+                        }
+                        None => i18n::t("common.acp.err.terminated_by_signal").to_string(),
+                    },
                 };
                 (
-                    format!("Ошибка agy {subcmd} {action} {name}: {detail}"),
+                    i18n::tf(
+                        "common.acp.err.cli_failed",
+                        &[("cmd", &cmd), ("detail", &detail)],
+                    ),
                     true,
                 )
             }
             Ok(Err(err)) => (
-                format!("Не удалось запустить agy {subcmd} {action} {name}: {err}"),
+                i18n::tf(
+                    "common.acp.err.cli_spawn",
+                    &[("cmd", &cmd), ("err", &err.to_string())],
+                ),
                 true,
             ),
-            Err(_) => (
-                format!("Таймаут выполнения agy {subcmd} {action} {name}"),
-                true,
-            ),
+            Err(_) => (i18n::tf("common.acp.err.cli_timeout", &[("cmd", &cmd)]), true),
         };
         let _ = tx
             .send(BackendEvent::CustomizationCliResult { message, is_error })

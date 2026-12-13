@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use agy_acp::{SessionConfigOption, SessionModesState, TokenUsage};
 use serde::{Deserialize, Serialize};
 
+use crate::i18n;
+
 use super::util::{
     app_data_dir, current_unix_iso, format_relative_iso, format_tokens, normalize_dir_path,
     truncate_chars, write_json_atomic,
@@ -73,23 +75,29 @@ impl SessionUsageStats {
 
         if let Some(last) = &self.last_turn {
             if let Some(hit) = last.cache_hit_percent() {
-                chip_parts.push(format!("Кэш {hit:.0}%"));
+                let hit_int = format!("{hit:.0}");
+                let hit_dec = format!("{hit:.1}");
+                let read_tok = format_tokens(last.cached_read_tokens);
+                let in_tok = format_tokens(last.effective_input_tokens());
+                let out_tok = format_tokens(last.output_tokens);
+                let thought_tok = format_tokens(last.thought_tokens);
+
+                chip_parts.push(i18n::tf("common.usage.cache_chip", &[("pct", &hit_int)]));
                 good_hit = hit >= 50.0;
-                tooltip_lines.push(format!(
-                    "Последний ход: кэш {hit:.1}% (read {} / in {})",
-                    format_tokens(last.cached_read_tokens),
-                    format_tokens(last.effective_input_tokens()),
+                tooltip_lines.push(i18n::tf(
+                    "common.usage.last_turn_cache",
+                    &[("pct", &hit_dec), ("read", &read_tok), ("in_tok", &in_tok)],
                 ));
                 if last.cached_write_tokens > 0 {
-                    tooltip_lines.push(format!(
-                        "  Запись в кэш: {}",
-                        format_tokens(last.cached_write_tokens)
+                    let write_tok = format_tokens(last.cached_write_tokens);
+                    tooltip_lines.push(i18n::tf(
+                        "common.usage.cache_write",
+                        &[("tokens", &write_tok)],
                     ));
                 }
-                tooltip_lines.push(format!(
-                    "  Вывод: {} · Мысли: {}",
-                    format_tokens(last.output_tokens),
-                    format_tokens(last.thought_tokens),
+                tooltip_lines.push(i18n::tf(
+                    "common.usage.output_thought",
+                    &[("out", &out_tok), ("thought", &thought_tok)],
                 ));
             }
         }
@@ -97,15 +105,13 @@ impl SessionUsageStats {
         if self.context_size > 0 && self.context_used > 0 {
             let pct =
                 (self.context_used as f64 / self.context_size as f64 * 100.0).clamp(0.0, 100.0);
-            chip_parts.push(format!(
-                "{}/{}",
-                format_tokens(self.context_used),
-                format_tokens(self.context_size),
-            ));
-            tooltip_lines.push(format!(
-                "Контекстное окно: {} / {} ({pct:.1}%)",
-                format_tokens(self.context_used),
-                format_tokens(self.context_size),
+            let used_tok = format_tokens(self.context_used);
+            let size_tok = format_tokens(self.context_size);
+            let pct_str = format!("{pct:.1}");
+            chip_parts.push(format!("{used_tok}/{size_tok}"));
+            tooltip_lines.push(i18n::tf(
+                "common.usage.context_window",
+                &[("used", &used_tok), ("size", &size_tok), ("pct", &pct_str)],
             ));
         }
 
@@ -113,11 +119,18 @@ impl SessionUsageStats {
             let total_hit = (self.cumulative_cached_read as f64 / self.cumulative_input as f64
                 * 100.0)
                 .clamp(0.0, 100.0);
-            tooltip_lines.push(format!(
-                "За сессию: кэш {total_hit:.1}% (read {} / in {}, out {})",
-                format_tokens(self.cumulative_cached_read),
-                format_tokens(self.cumulative_input),
-                format_tokens(self.cumulative_output),
+            let pct_str = format!("{total_hit:.1}");
+            let read_tok = format_tokens(self.cumulative_cached_read);
+            let in_tok = format_tokens(self.cumulative_input);
+            let out_tok = format_tokens(self.cumulative_output);
+            tooltip_lines.push(i18n::tf(
+                "common.usage.session_cache",
+                &[
+                    ("pct", &pct_str),
+                    ("read", &read_tok),
+                    ("in_tok", &in_tok),
+                    ("out", &out_tok),
+                ],
             ));
         }
 
@@ -319,7 +332,7 @@ impl SessionSummaryItem {
         Self {
             session_id,
             cwd: normalize_dir_path(&cwd),
-            title: "Новый чат".to_string(),
+            title: i18n::t("common.session.new_chat").to_string(),
             has_custom_title: false,
             updated_at: Some(current_unix_iso()),
             status: SessionStatus::Idle,
@@ -352,7 +365,7 @@ impl SessionSummaryItem {
         Self {
             session_id,
             cwd: normalize_dir_path(&cwd),
-            title: clean_title.unwrap_or_else(|| "Предыдущий чат".to_string()),
+            title: clean_title.unwrap_or_else(|| i18n::t("common.session.previous_chat").to_string()),
             has_custom_title,
             updated_at,
             status: SessionStatus::Idle,

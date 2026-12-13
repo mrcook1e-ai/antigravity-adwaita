@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
+use crate::i18n;
+
 static ATOMIC_TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Returns `~/.config/agy-adwaita` (respecting `XDG_CONFIG_HOME`).
@@ -230,32 +232,43 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     era * 146_097 + doe as i64 - 719_468
 }
 
-/// Formats an ISO-8601 timestamp into a compact relative label (`сейчас`, `5м`, `2ч`, `3д`, `2н`).
+/// Formats an ISO-8601 timestamp into a localized compact relative label (`just now`, `5m ago`, `2h ago`, `3d ago`).
 pub fn format_relative_iso(ts: &str) -> Option<String> {
     let then = parse_iso_to_unix(ts)?;
     Some(format_relative_delta(current_unix_secs().saturating_sub(then)))
 }
 
-pub fn format_relative_delta(delta_secs: i64) -> String {
+pub fn format_relative_delta_for(lang: i18n::Lang, delta_secs: i64) -> String {
     let secs = delta_secs.max(0);
     if secs < 90 {
-        "сейчас".to_string()
+        i18n::t_for(lang, "common.time.just_now").to_string()
     } else if secs < 3_600 {
-        format!("{}м", secs / 60)
+        let n = (secs / 60).to_string();
+        i18n::tf_for(lang, "common.time.minutes_ago", &[("n", &n)])
     } else if secs < 86_400 {
-        format!("{}ч", secs / 3_600)
+        let n = (secs / 3_600).to_string();
+        i18n::tf_for(lang, "common.time.hours_ago", &[("n", &n)])
     } else if secs < 86_400 * 14 {
-        format!("{}д", secs / 86_400)
+        let n = (secs / 86_400).to_string();
+        i18n::tf_for(lang, "common.time.days_ago", &[("n", &n)])
     } else if secs < 86_400 * 60 {
-        format!("{}н", secs / (86_400 * 7))
+        let n = (secs / (86_400 * 7)).to_string();
+        i18n::tf_for(lang, "common.time.weeks_ago", &[("n", &n)])
     } else {
-        format!("{}мес", secs / (86_400 * 30))
+        let n = (secs / (86_400 * 30)).to_string();
+        i18n::tf_for(lang, "common.time.months_ago", &[("n", &n)])
     }
+}
+
+pub fn format_relative_delta(delta_secs: i64) -> String {
+    format_relative_delta_for(i18n::current_lang(), delta_secs)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{format_relative_delta, parse_iso_to_unix};
+    use crate::i18n::Lang;
+
+    use super::{format_relative_delta, format_relative_delta_for, parse_iso_to_unix};
 
     #[test]
     fn parses_rfc3339_and_formats_relative_time() {
@@ -264,10 +277,36 @@ mod tests {
             parse_iso_to_unix("2026-12-08T14:00:00+03:00"),
             parse_iso_to_unix("2026-12-08T11:00:00.500Z")
         );
-        assert_eq!(format_relative_delta(20), "сейчас");
-        assert_eq!(format_relative_delta(300), "5м");
-        assert_eq!(format_relative_delta(7_200), "2ч");
-        assert_eq!(format_relative_delta(86_400 * 3), "3д");
+
+        // Default test language is deterministic English.
+        assert_eq!(format_relative_delta(20), "just now");
+        assert_eq!(format_relative_delta(300), "5m ago");
+        assert_eq!(format_relative_delta(7_200), "2h ago");
+        assert_eq!(format_relative_delta(86_400 * 3), "3d ago");
+        assert_eq!(format_relative_delta(86_400 * 21), "3w ago");
+        assert_eq!(format_relative_delta(86_400 * 90), "3mo ago");
+
+        // Verify all 3 languages deterministically without mutating global ACTIVE_LANG.
+        assert_eq!(format_relative_delta_for(Lang::En, 20), "just now");
+        assert_eq!(format_relative_delta_for(Lang::En, 300), "5m ago");
+        assert_eq!(format_relative_delta_for(Lang::En, 7_200), "2h ago");
+        assert_eq!(format_relative_delta_for(Lang::En, 86_400 * 3), "3d ago");
+        assert_eq!(format_relative_delta_for(Lang::En, 86_400 * 21), "3w ago");
+        assert_eq!(format_relative_delta_for(Lang::En, 86_400 * 90), "3mo ago");
+
+        assert_eq!(format_relative_delta_for(Lang::Ru, 20), "только что");
+        assert_eq!(format_relative_delta_for(Lang::Ru, 300), "5м назад");
+        assert_eq!(format_relative_delta_for(Lang::Ru, 7_200), "2ч назад");
+        assert_eq!(format_relative_delta_for(Lang::Ru, 86_400 * 3), "3д назад");
+        assert_eq!(format_relative_delta_for(Lang::Ru, 86_400 * 21), "3н назад");
+        assert_eq!(format_relative_delta_for(Lang::Ru, 86_400 * 90), "3 мес назад");
+
+        assert_eq!(format_relative_delta_for(Lang::ZhCn, 20), "刚刚");
+        assert_eq!(format_relative_delta_for(Lang::ZhCn, 300), "5 分钟前");
+        assert_eq!(format_relative_delta_for(Lang::ZhCn, 7_200), "2 小时前");
+        assert_eq!(format_relative_delta_for(Lang::ZhCn, 86_400 * 3), "3 天前");
+        assert_eq!(format_relative_delta_for(Lang::ZhCn, 86_400 * 21), "3 周前");
+        assert_eq!(format_relative_delta_for(Lang::ZhCn, 86_400 * 90), "3 个月前");
     }
 
     #[test]
