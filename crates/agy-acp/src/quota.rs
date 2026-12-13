@@ -211,7 +211,7 @@ impl AccountInfo {
             return email.clone();
         }
         if let Some(tier) = &self.tier_name {
-            return format!("Аккаунт · {tier}");
+            return format!("Account · {tier}");
         }
         "Google Antigravity".to_string()
     }

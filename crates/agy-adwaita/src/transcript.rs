@@ -12,6 +12,7 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::i18n;
 use crate::state::{TodoItem, TodoStatus, truncate_chars};
 
 const MAX_TRANSCRIPT_LINE_BYTES: usize = 4 * 1024 * 1024;
@@ -303,16 +304,23 @@ fn format_activity_summary(
             .iter()
             .filter(|s| matches!(s.status, TodoStatus::Done))
             .count();
-        parts.push(format!("{done}/{} шагов", latest_steps.len()));
+        let total = latest_steps.len();
+        let done_s = done.to_string();
+        let total_s = total.to_string();
+        let suffix = i18n::plural_suffix(i18n::current_lang(), total);
+        let key = format!("common.transcript.steps_progress.{suffix}");
+        parts.push(i18n::tf(&key, &[("done", &done_s), ("total", &total_s)]));
     }
     if is_active {
         if let Some(act) = current_activity {
             parts.push(act.to_string());
         } else if total_tool_calls > 0 {
-            parts.push(format!("вызовов: {total_tool_calls}"));
+            let calls_s = total_tool_calls.to_string();
+            parts.push(i18n::tf("common.transcript.calls_count", &[("n", &calls_s)]));
         }
     } else if total_tool_calls > 0 {
-        parts.push(format!("вызовов: {total_tool_calls}"));
+        let calls_s = total_tool_calls.to_string();
+        parts.push(i18n::tf("common.transcript.calls_count", &[("n", &calls_s)]));
     }
     if parts.is_empty() {
         None
@@ -902,11 +910,8 @@ fn cap_transcript_text(text: String) -> String {
         end -= 1;
     }
     let truncated_bytes = text.len() - end;
-    format!(
-        "{}\n\n… [обрезано ещё {} байт]",
-        text[..end].trim_end(),
-        truncated_bytes
-    )
+    let suffix = i18n::tn("common.transcript.truncated_bytes", truncated_bytes);
+    format!("{}\n\n{suffix}", text[..end].trim_end())
 }
 
 fn trim_transcript_entries(parsed: &mut ParsedTranscript) {
@@ -987,7 +992,8 @@ fn process_raw_line_inner(
                         },
                     );
                 }
-                parsed.current_activity = Some("Читает запрос…".to_string());
+                parsed.current_activity =
+                    Some(i18n::t("common.transcript.activity_reading_prompt").to_string());
             }
         }
         return;
@@ -1056,7 +1062,8 @@ fn process_raw_line_inner(
                             },
                         );
                     }
-                    last_tool_activity = Some("Обновляет план…".to_string());
+                    last_tool_activity =
+                        Some(i18n::t("common.transcript.activity_updating_plan").to_string());
                     continue;
                 }
 
@@ -1134,7 +1141,8 @@ fn process_raw_line_inner(
         if let Some(act) = last_tool_activity {
             parsed.current_activity = Some(act);
         } else if emitted_thinking && assistant_text.is_none() {
-            parsed.current_activity = Some("Размышляет…".to_string());
+            parsed.current_activity =
+                Some(i18n::t("common.transcript.activity_thinking").to_string());
         }
         return;
     }
@@ -1476,9 +1484,15 @@ fn format_tool_summary_and_activity(name: &str, args: &Value) -> (String, String
         "read_file" | "view_file" | "view_file_outline" | "view_code_item" => {
             if let Some(p) = arg_str(args, &["Path", "AbsolutePath", "file_path", "path"]) {
                 let base = short_basename(p);
-                return (format!("Чтение: {base}"), format!("Читает: {base}"));
+                return (
+                    i18n::tf("common.transcript.tool.read_summary", &[("target", &base)]),
+                    i18n::tf("common.transcript.tool.read_activity", &[("target", &base)]),
+                );
             }
-            ("Чтение файла".into(), "Читает файл…".into())
+            (
+                i18n::t("common.transcript.tool.read_fallback_summary").into(),
+                i18n::t("common.transcript.tool.read_fallback_activity").into(),
+            )
         }
         "edit_file"
         | "write_file"
@@ -1487,25 +1501,40 @@ fn format_tool_summary_and_activity(name: &str, args: &Value) -> (String, String
         | "write_to_file" => {
             if let Some(p) = arg_str(args, &["Path", "TargetFile", "file_path", "path"]) {
                 let base = short_basename(p);
-                let verb = if lower.contains("write") {
-                    "Запись"
+                let summary_key = if lower.contains("write") {
+                    "common.transcript.tool.write_summary"
                 } else {
-                    "Правка"
+                    "common.transcript.tool.edit_summary"
                 };
-                return (format!("{verb}: {base}"), format!("Редактирует: {base}"));
+                return (
+                    i18n::tf(summary_key, &[("target", &base)]),
+                    i18n::tf("common.transcript.tool.edit_activity", &[("target", &base)]),
+                );
             }
-            ("Редактирование файла".into(), "Редактирует файл…".into())
+            (
+                i18n::t("common.transcript.tool.edit_fallback_summary").into(),
+                i18n::t("common.transcript.tool.edit_fallback_activity").into(),
+            )
         }
         "run_command" | "bash" | "execute" | "command" => {
             if let Some(cmd) = arg_str(args, &["CommandLine", "command", "cmd"]) {
                 let short = truncate_chars(cmd, 46);
-                return (format!("$ {short}"), format!("Выполняет: {short}"));
+                return (
+                    format!("$ {short}"),
+                    i18n::tf("common.transcript.tool.exec_activity", &[("target", &short)]),
+                );
             }
             if let Some(sum) = arg_str(args, &["toolSummary"]) {
                 let short = truncate_chars(sum, 46);
-                return (short.clone(), format!("Выполняет: {short}"));
+                return (
+                    short.clone(),
+                    i18n::tf("common.transcript.tool.exec_activity", &[("target", &short)]),
+                );
             }
-            ("Выполнение команды".into(), "Выполняет команду…".into())
+            (
+                i18n::t("common.transcript.tool.exec_fallback_summary").into(),
+                i18n::t("common.transcript.tool.exec_fallback_activity").into(),
+            )
         }
         "grep_search" | "find_by_name" | "list_dir" | "search_files" => {
             if let Some(q) = arg_str(
@@ -1513,16 +1542,28 @@ fn format_tool_summary_and_activity(name: &str, args: &Value) -> (String, String
                 &["Query", "Pattern", "query", "pattern", "SearchDirectory", "DirectoryPath"],
             ) {
                 let short = truncate_chars(q, 42);
-                return (format!("Поиск: {short}"), format!("Ищет: {short}"));
+                return (
+                    i18n::tf("common.transcript.tool.search_summary", &[("target", &short)]),
+                    i18n::tf("common.transcript.tool.search_activity", &[("target", &short)]),
+                );
             }
-            ("Поиск по проекту".into(), "Ищет по проекту…".into())
+            (
+                i18n::t("common.transcript.tool.search_fallback_summary").into(),
+                i18n::t("common.transcript.tool.search_fallback_activity").into(),
+            )
         }
         "search_web" | "read_url_content" | "fetch" => {
             if let Some(q) = arg_str(args, &["query", "Query", "Url", "url"]) {
                 let short = truncate_chars(q, 42);
-                return (format!("Веб: {short}"), format!("Веб: {short}"));
+                return (
+                    i18n::tf("common.transcript.tool.web_summary", &[("target", &short)]),
+                    i18n::tf("common.transcript.tool.web_activity", &[("target", &short)]),
+                );
             }
-            ("Веб-запрос".into(), "Веб-поиск…".into())
+            (
+                i18n::t("common.transcript.tool.web_fallback_summary").into(),
+                i18n::t("common.transcript.tool.web_fallback_activity").into(),
+            )
         }
         "swarm" | "invoke_subagent" | "spawn_agent" | "post_message" | "read_board" | "swarm_wait" => {
             if let Some(target) = arg_str(args, &["name", "Role", "role", "action"]) {
@@ -1539,7 +1580,10 @@ fn format_tool_summary_and_activity(name: &str, args: &Value) -> (String, String
             .map(|s| truncate_chars(s, 38));
             match detail {
                 Some(d) => (format!("{name}: {d}"), format!("{name}: {d}")),
-                None => (name.to_string(), format!("Выполняет: {name}")),
+                None => (
+                    name.to_string(),
+                    i18n::tf("common.transcript.tool.exec_activity", &[("target", name)]),
+                ),
             }
         }
     }
@@ -1605,18 +1649,22 @@ fn format_args_preview(args: &Value) -> Option<String> {
 
 /// Renders a parsed local transcript as clean Markdown for export / clipboard copy.
 pub fn format_transcript_as_markdown(transcript: &ParsedTranscript, role: &str) -> String {
-    let mut md = format!("# Транскрипт: {role}\n\n");
+    let mut md = format!("{}\n\n", i18n::tf("common.transcript.md.title", &[("role", role)]));
     if let Some(m) = &transcript.model {
-        md.push_str(&format!("- **Модель:** `{m}`\n"));
+        md.push_str(&format!("{}\n", i18n::tf("common.transcript.md.model", &[("model", m)])));
     }
+    let entries_s = transcript.entries.len().to_string();
+    let calls_s = transcript.total_tool_calls.to_string();
     md.push_str(&format!(
-        "- **Шагов:** {} · **Вызовов инструментов:** {}\n\n",
-        transcript.entries.len(),
-        transcript.total_tool_calls
+        "{}\n\n",
+        i18n::tf(
+            "common.transcript.md.stats",
+            &[("entries", &entries_s), ("calls", &calls_s)],
+        )
     ));
 
     if !transcript.latest_steps.is_empty() {
-        md.push_str("## Текущий план\n\n");
+        md.push_str(&format!("{}\n\n", i18n::t("common.transcript.md.current_plan")));
         for step in &transcript.latest_steps {
             let box_mark = match step.status {
                 TodoStatus::Done => "x",
@@ -1633,12 +1681,16 @@ pub fn format_transcript_as_markdown(transcript: &ParsedTranscript, role: &str) 
     for entry in &transcript.entries {
         match &entry.kind {
             TranscriptEntryKind::UserMessage(txt) => {
-                md.push_str(&format!("### Запрос\n\n{txt}\n\n"));
+                md.push_str(&format!("{}\n\n{txt}\n\n", i18n::t("common.transcript.md.prompt")));
             }
             TranscriptEntryKind::Thinking(txt) => {
+                let step_s = entry.step_index.to_string();
+                let summary_hdr = i18n::tf(
+                    "common.transcript.md.reasoning_summary",
+                    &[("step", &step_s)],
+                );
                 md.push_str(&format!(
-                    "<details>\n<summary>Размышления (шаг {})</summary>\n\n{}\n\n</details>\n\n",
-                    entry.step_index, txt
+                    "<details>\n<summary>{summary_hdr}</summary>\n\n{txt}\n\n</details>\n\n"
                 ));
             }
             TranscriptEntryKind::ToolCall {
@@ -1646,13 +1698,20 @@ pub fn format_transcript_as_markdown(transcript: &ParsedTranscript, role: &str) 
                 args_preview,
                 ..
             } => {
-                md.push_str(&format!("- **Инструмент:** `{summary}`\n"));
+                md.push_str(&format!(
+                    "{}\n",
+                    i18n::tf("common.transcript.md.tool", &[("summary", summary)])
+                ));
                 if let Some(ap) = args_preview {
                     md.push_str(&format!("```json\n{ap}\n```\n"));
                 }
             }
             TranscriptEntryKind::ToolResult { preview, failed } => {
-                let label = if *failed { "Ошибка" } else { "Результат" };
+                let label = if *failed {
+                    i18n::t("common.transcript.md.result_error")
+                } else {
+                    i18n::t("common.transcript.md.result_ok")
+                };
                 let snippet = truncate_chars(preview, 800);
                 md.push_str(&format!("\n> **{label}:** {snippet}\n\n"));
             }
@@ -1661,9 +1720,14 @@ pub fn format_transcript_as_markdown(transcript: &ParsedTranscript, role: &str) 
             }
             TranscriptEntryKind::StepsUpdate(steps) => {
                 let done = steps.iter().filter(|s| s.status == TodoStatus::Done).count();
+                let done_s = done.to_string();
+                let total_s = steps.len().to_string();
                 md.push_str(&format!(
-                    "- **Обновлён план:** {done}/{} выполнено\n",
-                    steps.len()
+                    "{}\n",
+                    i18n::tf(
+                        "common.transcript.md.plan_updated",
+                        &[("done", &done_s), ("total", &total_s)],
+                    )
                 ));
             }
         }
@@ -1726,7 +1790,7 @@ mod tests {
         assert!(matches!(
             &parsed.entries[3].kind,
             TranscriptEntryKind::ToolCall { name, summary, .. }
-                if name == "read_file" && summary == "Чтение: updates.rs"
+                if name == "read_file" && summary == "Read: updates.rs"
         ));
         assert!(matches!(
             &parsed.entries[4].kind,
@@ -1766,7 +1830,7 @@ mod tests {
         let changed = read_transcript_incremental_in(&dir, cid, &mut parsed).unwrap();
         assert!(changed);
         assert_eq!(parsed.entries.len(), 3);
-        assert_eq!(parsed.current_activity.as_deref(), Some("Читает: lib.rs"));
+        assert_eq!(parsed.current_activity.as_deref(), Some("Reading: lib.rs"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1839,7 +1903,7 @@ mod tests {
             r#"{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4","response":"Готово"}"#,
         );
         let md = format_transcript_as_markdown(&parsed, "swarm-transcripts");
-        assert!(md.contains("# Транскрипт: swarm-transcripts"));
+        assert!(md.contains("# Transcript: swarm-transcripts"));
         assert!(md.contains("Готово"));
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1956,7 +2020,7 @@ mod tests {
         match &parsed_huge.entries[0].kind {
             TranscriptEntryKind::AssistantMessage(msg) => {
                 assert!(msg.len() <= MAX_TRANSCRIPT_ENTRY_TEXT_BYTES + 128);
-                assert!(msg.contains("обрезано"));
+                assert!(msg.contains("truncated"));
             }
             other => panic!("unexpected kind: {other:?}"),
         }

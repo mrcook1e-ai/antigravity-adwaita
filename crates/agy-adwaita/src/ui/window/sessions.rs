@@ -830,10 +830,20 @@ impl MainWindow {
             };
 
             let account_line = {
-                let label = st.account.primary_label();
-                match &st.account.tier_name {
-                    Some(tier) if !label.contains(tier.as_str()) => Some(format!("{label} · {tier}")),
-                    _ => Some(label),
+                if st.account.display_name.is_none() && st.account.email.is_none() {
+                    if let Some(tier) = &st.account.tier_name {
+                        Some(i18n::tf("common.account.tier_label", &[("tier", tier)]))
+                    } else {
+                        Some(st.account.primary_label())
+                    }
+                } else {
+                    let label = st.account.primary_label();
+                    match &st.account.tier_name {
+                        Some(tier) if !label.contains(tier.as_str()) => {
+                            Some(format!("{label} · {tier}"))
+                        }
+                        _ => Some(label),
+                    }
                 }
             };
 
