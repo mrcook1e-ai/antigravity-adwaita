@@ -384,11 +384,14 @@ pub(in crate::ui::preview_pane) fn scan_listening_dev_servers(
     result
 }
 
-/// Safely sends `SIGTERM` to `pid` ONLY if it is not self/PID 1 and belongs to the current UID.
+/// Safely sends `SIGTERM` to `pid` ONLY if it is not self/PID 1, fits `c_int`, and belongs to the current UID.
 pub(in crate::ui::preview_pane) fn terminate_owned_dev_server(pid: u32) -> Result<(), String> {
     if pid <= 1 {
         return Err("Недопустимый PID процесса".to_string());
     }
+    let Ok(pid_c) = std::ffi::c_int::try_from(pid) else {
+        return Err("Недопустимый PID процесса".to_string());
+    };
     if pid == std::process::id() {
         return Err("Нельзя остановить текущий процесс приложения".to_string());
     }
@@ -401,8 +404,8 @@ pub(in crate::ui::preview_pane) fn terminate_owned_dev_server(pid: u32) -> Resul
         return Err("Процесс принадлежит другому пользователю".to_string());
     }
 
-    // SAFETY: `pid` is validated (> 1, != self, owned by current UID) and `LINUX_SIGTERM` is 15.
-    let rc = unsafe { kill(pid as std::ffi::c_int, LINUX_SIGTERM) };
+    // SAFETY: `pid_c` is positive (> 1, fits `c_int`), != self, owned by current UID, and `LINUX_SIGTERM` is 15.
+    let rc = unsafe { kill(pid_c, LINUX_SIGTERM) };
     if rc == 0 {
         Ok(())
     } else {
@@ -909,5 +912,14 @@ ESTAB   0      0          127.0.0.1:5173     127.0.0.1:44444
                 assert!(!saw_non_match);
             }
         }
+    }
+
+    #[test]
+    fn terminate_rejects_pid_overflow_and_special_pids() {
+        assert!(terminate_owned_dev_server(0).is_err());
+        assert!(terminate_owned_dev_server(1).is_err());
+        assert!(terminate_owned_dev_server(std::process::id()).is_err());
+        assert!(terminate_owned_dev_server((i32::MAX as u32) + 1).is_err());
+        assert!(terminate_owned_dev_server(u32::MAX).is_err());
     }
 }

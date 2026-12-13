@@ -62,6 +62,15 @@ impl Composer {
     /// Updates the interactive Git footer strip (`Local / Worktree · ⎇ main ▾ · • N`)
     /// from a full [`GitRepoInfo`] (including brand-new unborn repositories with zero commits).
     pub fn set_git_info(&self, info: Option<&GitRepoInfo>) {
+        let next = info.cloned();
+        {
+            let mut cached = self.last_git_info.borrow_mut();
+            if cached.as_ref() == Some(&next) {
+                return;
+            }
+            *cached = Some(next);
+        }
+
         self.suppress_dropdowns.set(true);
         clear_box_children(&self.worktree_box);
         clear_box_children(&self.branch_box);

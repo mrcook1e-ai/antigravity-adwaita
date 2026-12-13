@@ -1034,6 +1034,10 @@ pub(in crate::ui::preview_pane) fn build_video_viewer(container: &gtk::Box, path
     video.set_autoplay(false);
     video.set_vexpand(true);
     video.set_hexpand(true);
+    video.connect_destroy(|v| {
+        v.set_media_stream(gtk::MediaStream::NONE);
+        v.set_file(gtk::gio::File::NONE);
+    });
 
     let (footer, footer_label) = build_meta_footer();
     let size_txt = std::fs::metadata(path)

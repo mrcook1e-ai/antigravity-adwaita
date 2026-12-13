@@ -180,9 +180,24 @@ pub struct TrayIndicator {
 }
 
 struct TrayGuards {
-    _sni_reg: gio::RegistrationId,
-    _menu_reg: gio::RegistrationId,
-    _watcher_watch: gio::WatcherId,
+    conn: gio::DBusConnection,
+    sni_reg: Option<gio::RegistrationId>,
+    menu_reg: Option<gio::RegistrationId>,
+    watcher_watch: Option<gio::WatcherId>,
+}
+
+impl Drop for TrayGuards {
+    fn drop(&mut self) {
+        if let Some(id) = self.watcher_watch.take() {
+            gio::bus_unwatch_name(id);
+        }
+        if let Some(id) = self.sni_reg.take() {
+            let _ = self.conn.unregister_object(id);
+        }
+        if let Some(id) = self.menu_reg.take() {
+            let _ = self.conn.unregister_object(id);
+        }
+    }
 }
 
 impl TrayIndicator {
@@ -270,12 +285,13 @@ impl TrayIndicator {
         register_with_watcher(&conn_for_watch);
 
         Some(Self {
-            conn,
+            conn: conn.clone(),
             state,
             _guards: Rc::new(TrayGuards {
-                _sni_reg: sni_reg,
-                _menu_reg: menu_reg,
-                _watcher_watch: watcher_watch,
+                conn,
+                sni_reg: Some(sni_reg),
+                menu_reg: Some(menu_reg),
+                watcher_watch: Some(watcher_watch),
             }),
         })
     }

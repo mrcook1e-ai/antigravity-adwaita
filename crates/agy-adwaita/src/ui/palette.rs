@@ -121,12 +121,20 @@ fn present_palette_dialog<F>(
     dialog.set_child(Some(&outer));
 
     let items_rc = Rc::new(items);
+    let indexed_rc: Rc<Vec<(usize, String)>> = Rc::new(
+        items_rc
+            .iter()
+            .enumerate()
+            .map(|(i, it)| (i, format!("{} {}", it.title, it.subtitle)))
+            .collect(),
+    );
     let visible_actions: Rc<RefCell<Vec<PaletteAction>>> = Rc::new(RefCell::new(Vec::new()));
     let on_activate = Rc::new(on_activate);
 
     let rebuild = {
         let lb = list_box.clone();
         let all = Rc::clone(&items_rc);
+        let indexed = Rc::clone(&indexed_rc);
         let vis = Rc::clone(&visible_actions);
         move |query: &str| {
             while let Some(c) = lb.first_child() {
@@ -138,11 +146,6 @@ fn present_palette_dialog<F>(
             let indices: Vec<usize> = if q.is_empty() {
                 (0..all.len()).take(28).collect()
             } else {
-                let indexed: Vec<(usize, String)> = all
-                    .iter()
-                    .enumerate()
-                    .map(|(i, it)| (i, format!("{} {}", it.title, it.subtitle)))
-                    .collect();
                 rank_matches(q, &indexed, |(_, label)| label.as_str(), 28)
                     .into_iter()
                     .map(|(i, _)| *i)

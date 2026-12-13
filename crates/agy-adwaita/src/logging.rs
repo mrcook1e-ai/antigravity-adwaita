@@ -1,5 +1,5 @@
 use std::fmt::{self, Write as _};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -122,13 +122,20 @@ pub fn init() {
     });
 }
 
+#[derive(Default)]
+struct LogWriterState {
+    dir_created: bool,
+    file: Option<File>,
+    current_bytes: u64,
+}
+
 struct FileTracingSubscriber {
     path: PathBuf,
     max_bytes: u64,
     max_backups: usize,
     filter: LogFilter,
     mirror_stderr: bool,
-    write_lock: Mutex<()>,
+    write_lock: Mutex<LogWriterState>,
     next_span_id: AtomicU64,
 }
 
@@ -146,7 +153,7 @@ impl FileTracingSubscriber {
             max_backups,
             filter,
             mirror_stderr,
-            write_lock: Mutex::new(()),
+            write_lock: Mutex::new(LogWriterState::default()),
             next_span_id: AtomicU64::new(1),
         }
     }
@@ -157,22 +164,47 @@ impl FileTracingSubscriber {
             let _ = err.write_all(line.as_bytes());
         }
 
-        let Ok(_guard) = self.write_lock.lock() else {
+        let Ok(mut state) = self.write_lock.lock() else {
             return;
         };
 
-        if let Some(parent) = self.path.parent() {
-            let _ = fs::create_dir_all(parent);
+        if !state.dir_created {
+            if let Some(parent) = self.path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            state.dir_created = true;
         }
 
-        let _ = rotate_if_needed(&self.path, self.max_bytes, self.max_backups);
+        if state.file.is_some() && state.current_bytes >= self.max_bytes {
+            state.file.take();
+            let _ = rotate_if_needed(&self.path, self.max_bytes, self.max_backups);
+            state.current_bytes = 0;
+        }
 
-        if let Ok(mut file) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-        {
-            let _ = file.write_all(line.as_bytes());
+        if state.file.is_none() {
+            let _ = rotate_if_needed(&self.path, self.max_bytes, self.max_backups);
+            let existing_len = fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+            match OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
+            {
+                Ok(file) => {
+                    state.file = Some(file);
+                    state.current_bytes = existing_len;
+                }
+                Err(_) => return,
+            }
+        }
+
+        let bytes = line.as_bytes();
+        if let Some(file) = state.file.as_mut() {
+            if file.write_all(bytes).is_ok() {
+                state.current_bytes = state.current_bytes.saturating_add(bytes.len() as u64);
+            } else {
+                // Reopen cleanly on the next event if write failed.
+                state.file.take();
+            }
         }
     }
 }

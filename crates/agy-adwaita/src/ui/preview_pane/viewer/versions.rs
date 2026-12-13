@@ -342,7 +342,7 @@ pub(in crate::ui::preview_pane) fn append_save_as_button(
 
     let item_clone = item.clone();
     let eh = Rc::clone(event_handler);
-    let anchor = meta_bar.clone();
+    let anchor = meta_bar.downgrade();
     save_as_btn.connect_clicked(move |_| {
         let live_text = get_live_text.as_ref().map(|f| f());
         let Some(payload) = build_save_payload(&item_clone, live_text) else {
@@ -364,7 +364,8 @@ pub(in crate::ui::preview_pane) fn append_save_as_button(
         }
 
         let parent_win = anchor
-            .root()
+            .upgrade()
+            .and_then(|b| b.root())
             .and_then(|r| r.downcast::<gtk::Window>().ok());
         let eh_cb = Rc::clone(&eh);
         dialog.save(parent_win.as_ref(), gio::Cancellable::NONE, move |res| {

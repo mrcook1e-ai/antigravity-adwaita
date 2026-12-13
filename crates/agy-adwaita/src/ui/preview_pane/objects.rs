@@ -85,7 +85,9 @@ impl PreviewPane {
 
         if !self.tab_pages.borrow().is_empty() {
             for item in session_items {
-                self.sync_open_tab_item(item);
+                if self.tab_pages.borrow().contains_key(&item.id) {
+                    self.sync_open_tab_item(item);
+                }
             }
         }
     }

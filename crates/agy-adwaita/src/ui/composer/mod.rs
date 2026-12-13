@@ -94,6 +94,7 @@ pub struct Composer {
     suppress_dropdowns: Rc<Cell<bool>>,
     suppress_text_signals: Rc<Cell<bool>>,
     send_key: Rc<Cell<SendKeyPref>>,
+    pub(super) last_git_info: Rc<RefCell<Option<Option<crate::state::GitRepoInfo>>>>,
     pub(in crate::ui::composer) event_handler: ComposerEventHandler,
 }
 
@@ -238,6 +239,7 @@ impl Composer {
             suppress_dropdowns: Rc::new(Cell::new(false)),
             suppress_text_signals: Rc::new(Cell::new(false)),
             send_key: Rc::new(Cell::new(SendKeyPref::Enter)),
+            last_git_info: Rc::new(RefCell::new(None)),
             event_handler: Rc::new(RefCell::new(None)),
         };
 
@@ -429,21 +431,26 @@ impl Composer {
             if this.suppress_text_signals.get() {
                 return;
             }
-            let text = buf.text(&buf.start_iter(), &buf.end_iter(), false);
+            let char_count = buf.char_count();
             // Fallback for `!` via IME/paste: defer buffer clear until GTK exits its edit action
             // so we never invalidate TextView's in-flight iterator inside `changed`.
-            if !this.shell_mode.get() && text.as_str() == "!" {
-                let b = buf.clone();
-                let t = this.clone();
-                glib::idle_add_local_once(move || {
-                    t.text_view.reset_im_context();
-                    b.set_text("");
-                    t.set_shell_mode(true);
-                });
-                return;
+            if !this.shell_mode.get() && char_count == 1 {
+                let text = buf.text(&buf.start_iter(), &buf.end_iter(), false);
+                if text.as_str() == "!" {
+                    let b = buf.clone();
+                    let t = this.clone();
+                    glib::idle_add_local_once(move || {
+                        t.text_view.reset_im_context();
+                        b.set_text("");
+                        t.set_shell_mode(true);
+                    });
+                    return;
+                }
             }
-            let empty = buf.char_count() == 0;
-            this.placeholder.set_visible(empty);
+            let empty = char_count == 0;
+            if this.placeholder.is_visible() != empty {
+                this.placeholder.set_visible(empty);
+            }
             this.refresh_button_state();
             this.refresh_autocomplete();
         });

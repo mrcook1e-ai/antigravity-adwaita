@@ -7,9 +7,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use agy_acp::{AccountInfo, AuthMethod, QuotaSnapshot};
 use gtk4 as gtk;
+use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
@@ -304,9 +306,38 @@ impl Sidebar {
         }
         {
             let sb = sidebar.clone();
+            let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+            let timer_changed = Rc::clone(&timer);
+            let sq = Rc::clone(&search_query);
             search_entry.connect_search_changed(move |entry| {
-                *search_query.borrow_mut() = entry.text().trim().to_ascii_lowercase();
-                sb.refresh_all_visibility();
+                if let Some(id) = timer_changed.borrow_mut().take() {
+                    id.remove();
+                }
+                let next_q = entry.text().trim().to_ascii_lowercase();
+                if *sq.borrow() == next_q {
+                    return;
+                }
+                if next_q.is_empty() {
+                    *sq.borrow_mut() = next_q;
+                    sb.refresh_all_visibility();
+                    return;
+                }
+                let sb_timer = sb.clone();
+                let sq_timer = Rc::clone(&sq);
+                let t_clear = Rc::downgrade(&timer_changed);
+                let id = glib::timeout_add_local_once(Duration::from_millis(90), move || {
+                    if let Some(t) = t_clear.upgrade() {
+                        t.borrow_mut().take();
+                    }
+                    *sq_timer.borrow_mut() = next_q;
+                    sb_timer.refresh_all_visibility();
+                });
+                *timer_changed.borrow_mut() = Some(id);
+            });
+            search_entry.connect_destroy(move |_| {
+                if let Some(id) = timer.borrow_mut().take() {
+                    id.remove();
+                }
             });
         }
 
@@ -523,8 +554,30 @@ impl Sidebar {
     }
 
     pub fn add_session(&self, item: &SessionSummaryItem, prepend: bool) {
-        let _ = self.insert_session_row_inner(item, prepend);
-        self.refresh_all_visibility();
+        let parent_project = self.insert_session_row_inner(item, prepend);
+        let filtering = !self.search_query.borrow().is_empty();
+        if filtering {
+            self.refresh_all_visibility();
+            return;
+        }
+        if let Some(proj) = parent_project {
+            if let Some(sec) = self.project_sections.borrow().get(&proj) {
+                refresh_project_section(
+                    sec,
+                    "",
+                    &self.row_to_session.borrow(),
+                    &self.rows.borrow(),
+                );
+            }
+        } else {
+            self.refresh_other_visibility();
+        }
+        if !self.projects_header_row.is_visible() {
+            self.projects_header_row.set_visible(true);
+        }
+        if self.search_empty_label.is_visible() {
+            self.search_empty_label.set_visible(false);
+        }
     }
 
     pub fn update_session(&self, item: &SessionSummaryItem) {
@@ -534,11 +587,16 @@ impl Sidebar {
     }
 
     pub fn select_session(&self, session_id: Option<&str>) {
+        let had_other_selection = self.other_list_box.selected_row().is_some();
         *self.suppress_select.borrow_mut() = true;
         for sec in self.project_sections.borrow().values() {
-            sec.list_box.unselect_all();
+            if sec.list_box.selected_row().is_some() {
+                sec.list_box.unselect_all();
+            }
         }
-        self.other_list_box.unselect_all();
+        if had_other_selection {
+            self.other_list_box.unselect_all();
+        }
 
         let mut selected_in_other = false;
         let mut selected_project: Option<PathBuf> = None;
@@ -575,7 +633,9 @@ impl Sidebar {
                 );
             }
         }
-        self.refresh_other_visibility();
+        if selected_in_other || had_other_selection {
+            self.refresh_other_visibility();
+        }
     }
 
     pub fn remove_session(&self, session_id: &str) {

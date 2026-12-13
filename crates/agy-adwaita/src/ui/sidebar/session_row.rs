@@ -19,12 +19,14 @@ pub(super) struct SessionRowWidgets {
     pub(super) parent_list: gtk::ListBox,
     pub(super) parent_project: Option<PathBuf>,
     pub(super) title_label: gtk::Label,
+    pub(super) last_title: Rc<RefCell<String>>,
     pub(super) title_lower: Rc<RefCell<String>>,
     pub(super) pin_icon: gtk::Image,
     pub(super) pinned: Rc<Cell<bool>>,
     pub(super) spinner: adw::Spinner,
     pub(super) dot_label: gtk::Label,
     pub(super) time_label: gtk::Label,
+    pub(super) last_time_label: Rc<RefCell<Option<String>>>,
     pub(super) trailing_stack: gtk::Stack,
     pub(super) close_btn: gtk::Button,
     pub(super) is_loaded: Rc<Cell<bool>>,
@@ -32,6 +34,7 @@ pub(super) struct SessionRowWidgets {
     pub(super) status: Rc<Cell<SessionStatus>>,
     pub(super) unread_done: Rc<Cell<bool>>,
     pub(super) has_time: Rc<Cell<bool>>,
+    pub(super) trailing_synced: Rc<Cell<bool>>,
 }
 
 pub(super) fn build_session_row(
@@ -213,12 +216,14 @@ pub(super) fn build_session_row(
         parent_list: target_list,
         parent_project,
         title_label,
+        last_title: Rc::new(RefCell::new(clean_title)),
         title_lower,
         pin_icon,
         pinned: pinned_cell,
         spinner,
         dot_label,
         time_label,
+        last_time_label: Rc::new(RefCell::new(rel_time)),
         trailing_stack,
         close_btn,
         is_loaded: is_loaded_cell,
@@ -226,6 +231,7 @@ pub(super) fn build_session_row(
         status: status_cell,
         unread_done: unread_cell,
         has_time,
+        trailing_synced: Rc::new(Cell::new(false)),
     };
     apply_row_state(&widgets, item);
     widgets
@@ -233,17 +239,24 @@ pub(super) fn build_session_row(
 
 pub(super) fn update_session_row(w: &SessionRowWidgets, item: &SessionSummaryItem) {
     let clean_title = single_line_title(&item.title);
-    w.title_label.set_label(&clean_title);
-    *w.title_lower.borrow_mut() = clean_title.to_ascii_lowercase();
-    w.pinned.set(item.pinned);
-    w.is_loaded.set(item.is_loaded);
-    w.pin_icon.set_visible(item.pinned);
-    let close_text = if item.is_loaded {
-        "Закрыть чат"
-    } else {
-        "Скрыть из списка"
-    };
-    w.close_btn.set_tooltip_text(Some(close_text));
+    if *w.last_title.borrow() != clean_title {
+        w.title_label.set_label(&clean_title);
+        *w.title_lower.borrow_mut() = clean_title.to_ascii_lowercase();
+        *w.last_title.borrow_mut() = clean_title;
+    }
+    if w.pinned.get() != item.pinned {
+        w.pinned.set(item.pinned);
+        w.pin_icon.set_visible(item.pinned);
+    }
+    if w.is_loaded.get() != item.is_loaded {
+        w.is_loaded.set(item.is_loaded);
+        let close_text = if item.is_loaded {
+            "Закрыть чат"
+        } else {
+            "Скрыть из списка"
+        };
+        w.close_btn.set_tooltip_text(Some(close_text));
+    }
     apply_row_state(w, item);
 }
 
@@ -370,7 +383,9 @@ pub(super) fn apply_listbox_row_cap(
             .as_ref()
             .is_some_and(|sel| sel.upcast_ref::<gtk::Widget>() == &widget);
         let show = filtering || expanded_all || total_matched < limit || is_selected;
-        widget.set_visible(show);
+        if widget.is_visible() != show {
+            widget.set_visible(show);
+        }
         if !show {
             hidden_count += 1;
         }
@@ -379,36 +394,61 @@ pub(super) fn apply_listbox_row_cap(
     }
 
     if !filtering && total_matched > limit {
-        toggle_btn.set_visible(true);
-        if expanded_all {
-            toggle_btn.set_label("Свернуть");
-        } else {
-            toggle_btn.set_label(&format!("Показать ещё ({hidden_count})"));
+        if !toggle_btn.is_visible() {
+            toggle_btn.set_visible(true);
         }
-    } else {
+        let target_label = if expanded_all {
+            "Свернуть".to_string()
+        } else {
+            format!("Показать ещё ({hidden_count})")
+        };
+        if toggle_btn.label().as_deref() != Some(target_label.as_str()) {
+            toggle_btn.set_label(&target_label);
+        }
+    } else if toggle_btn.is_visible() {
         toggle_btn.set_visible(false);
     }
     total_matched
 }
 
 pub(super) fn apply_row_state(w: &SessionRowWidgets, item: &SessionSummaryItem) {
+    let rel = item.relative_time_label();
+    let new_has_time = rel.is_some();
+    if *w.last_time_label.borrow() != rel {
+        if let Some(ref txt) = rel {
+            w.time_label.set_label(txt);
+        }
+        *w.last_time_label.borrow_mut() = rel;
+    }
+
+    let first_sync = !w.trailing_synced.get();
+    let state_changed = first_sync
+        || w.status.get() != item.status
+        || w.unread_done.get() != item.unread_done
+        || w.has_time.get() != new_has_time;
     w.status.set(item.status);
     w.unread_done.set(item.unread_done);
-    let rel = item.relative_time_label();
-    w.has_time.set(rel.is_some());
-    if let Some(txt) = rel {
-        w.time_label.set_label(&txt);
+    w.has_time.set(new_has_time);
+
+    if state_changed {
+        w.trailing_synced.set(true);
+        sync_row_trailing(
+            &w.spinner,
+            &w.dot_label,
+            &w.time_label,
+            &w.trailing_stack,
+            item.status,
+            item.unread_done,
+            new_has_time,
+            w.hovered.get(),
+        );
     }
-    sync_row_trailing(
-        &w.spinner,
-        &w.dot_label,
-        &w.time_label,
-        &w.trailing_stack,
-        item.status,
-        item.unread_done,
-        w.has_time.get(),
-        w.hovered.get(),
-    );
+}
+
+fn set_widget_visible_if_changed(w: &impl IsA<gtk::Widget>, visible: bool) {
+    if w.is_visible() != visible {
+        w.set_visible(visible);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -424,42 +464,57 @@ pub(super) fn sync_row_trailing(
 ) {
     match status {
         SessionStatus::Thinking | SessionStatus::Streaming => {
-            spinner.set_visible(true);
-            dot_label.set_visible(false);
-            time_label.set_visible(false);
+            set_widget_visible_if_changed(spinner, true);
+            set_widget_visible_if_changed(dot_label, false);
+            set_widget_visible_if_changed(time_label, false);
         }
         SessionStatus::AwaitingPermission => {
-            spinner.set_visible(false);
-            dot_label.set_visible(true);
-            dot_label.remove_css_class("session-dot-unread");
-            dot_label.add_css_class("session-dot-warn");
+            set_widget_visible_if_changed(spinner, false);
+            set_widget_visible_if_changed(dot_label, true);
+            if dot_label.has_css_class("session-dot-unread") {
+                dot_label.remove_css_class("session-dot-unread");
+            }
+            if !dot_label.has_css_class("session-dot-warn") {
+                dot_label.add_css_class("session-dot-warn");
+            }
             dot_label.set_tooltip_text(Some("Ждёт подтверждения"));
-            time_label.set_visible(false);
+            set_widget_visible_if_changed(time_label, false);
         }
         SessionStatus::Error => {
-            spinner.set_visible(false);
-            dot_label.set_visible(true);
-            dot_label.remove_css_class("session-dot-unread");
-            dot_label.add_css_class("session-dot-warn");
+            set_widget_visible_if_changed(spinner, false);
+            set_widget_visible_if_changed(dot_label, true);
+            if dot_label.has_css_class("session-dot-unread") {
+                dot_label.remove_css_class("session-dot-unread");
+            }
+            if !dot_label.has_css_class("session-dot-warn") {
+                dot_label.add_css_class("session-dot-warn");
+            }
             dot_label.set_tooltip_text(Some("Ошибка сессии"));
-            time_label.set_visible(false);
+            set_widget_visible_if_changed(time_label, false);
         }
         SessionStatus::Idle => {
-            spinner.set_visible(false);
+            set_widget_visible_if_changed(spinner, false);
             if unread_done {
-                dot_label.set_visible(true);
-                dot_label.remove_css_class("session-dot-warn");
-                dot_label.add_css_class("session-dot-unread");
+                set_widget_visible_if_changed(dot_label, true);
+                if dot_label.has_css_class("session-dot-warn") {
+                    dot_label.remove_css_class("session-dot-warn");
+                }
+                if !dot_label.has_css_class("session-dot-unread") {
+                    dot_label.add_css_class("session-dot-unread");
+                }
                 dot_label.set_tooltip_text(Some("Ответ готов"));
-                time_label.set_visible(false);
+                set_widget_visible_if_changed(time_label, false);
             } else {
-                dot_label.set_visible(false);
-                time_label.set_visible(has_time);
+                set_widget_visible_if_changed(dot_label, false);
+                set_widget_visible_if_changed(time_label, has_time);
             }
         }
     }
 
-    trailing_stack.set_visible_child_name(if hovered { "close" } else { "info" });
+    let target_child = if hovered { "close" } else { "info" };
+    if trailing_stack.visible_child_name().as_deref() != Some(target_child) {
+        trailing_stack.set_visible_child_name(target_child);
+    }
 }
 
 fn single_line_title(raw: &str) -> String {

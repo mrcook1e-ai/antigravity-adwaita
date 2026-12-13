@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use gtk4 as gtk;
 use gtk::gdk;
@@ -14,6 +15,7 @@ use crate::state::{DiffCommentSide, GitHunkAction, GitReviewComment};
 use super::super::{PreviewEvent, PreviewEventHandler, build_empty_placeholder, emit_preview_event};
 
 const MAX_RENDERED_DIFF_LINES: usize = 3000;
+const DIFF_FILTER_DEBOUNCE_MS: u64 = 120;
 static NEXT_COMMENT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn next_comment_id() -> String {
@@ -513,6 +515,29 @@ pub(in crate::ui::preview_pane) fn format_review_comments_prompt(
     out
 }
 
+type CommentSlotKey = (String, u8, usize);
+
+fn comment_slot_key(rel_path: &str, side: DiffCommentSide, line_number: usize) -> CommentSlotKey {
+    let side_tag = match side {
+        DiffCommentSide::Old => 0,
+        DiffCommentSide::New => 1,
+    };
+    (rel_path.to_string(), side_tag, line_number)
+}
+
+fn group_comments_by_key(
+    comments: &[GitReviewComment],
+) -> HashMap<CommentSlotKey, Vec<GitReviewComment>> {
+    let mut by_key: HashMap<CommentSlotKey, Vec<GitReviewComment>> = HashMap::new();
+    for c in comments {
+        by_key
+            .entry(comment_slot_key(&c.rel_path, c.side, c.line_number))
+            .or_default()
+            .push(c.clone());
+    }
+    by_key
+}
+
 #[derive(Clone)]
 struct CommentSlot {
     rel_path: String,
@@ -544,46 +569,84 @@ struct DiffViewerState {
     review_comments: Rc<RefCell<Vec<GitReviewComment>>>,
     on_comments_changed: Rc<dyn Fn()>,
     send_comments_btn: gtk::Button,
+    last_btn_count: Rc<Cell<Option<usize>>>,
     slots: Rc<RefCell<Vec<CommentSlot>>>,
+    slot_index: Rc<RefCell<HashMap<CommentSlotKey, Vec<usize>>>>,
+    active_slots: Rc<RefCell<Vec<usize>>>,
 }
 
 impl DiffViewerState {
     fn sync_comments(&self) {
         let count = self.review_comments.borrow().len();
-        if count > 0 {
-            self.send_comments_btn
-                .set_label(&format!("Отправить {count} замечаний агенту"));
-            self.send_comments_btn.set_visible(true);
-        } else {
-            self.send_comments_btn.set_visible(false);
+        if self.last_btn_count.get() != Some(count) {
+            self.last_btn_count.set(Some(count));
+            if count > 0 {
+                self.send_comments_btn
+                    .set_label(&format!("Отправить {count} замечаний агенту"));
+                self.send_comments_btn.set_visible(true);
+            } else {
+                self.send_comments_btn.set_visible(false);
+            }
         }
 
-        let all_comments = self.review_comments.borrow().clone();
-        let slots = self.slots.borrow().clone();
-        for slot in slots {
-            while let Some(child) = slot.cards_box.first_child() {
-                slot.cards_box.remove(&child);
-            }
-            let matching: Vec<GitReviewComment> = all_comments
-                .iter()
-                .filter(|c| {
-                    c.rel_path == slot.rel_path
-                        && c.side == slot.side
-                        && c.line_number == slot.line_number
-                })
-                .cloned()
-                .collect();
+        let by_key = {
+            let comments = self.review_comments.borrow();
+            group_comments_by_key(&comments)
+        };
 
-            if matching.is_empty() {
-                slot.cards_box.set_visible(false);
-            } else {
-                slot.cards_box.set_visible(true);
-                for comment in matching {
-                    let card = self.build_comment_card(&comment);
-                    slot.cards_box.append(&card);
+        // Drain previously active slots first without holding RefCell borrows across GTK calls.
+        let prev_active = std::mem::take(&mut *self.active_slots.borrow_mut());
+        let mut to_clear: Vec<(CommentSlot, bool)> = Vec::with_capacity(prev_active.len());
+        {
+            let slots = self.slots.borrow();
+            for idx in prev_active {
+                if let Some(slot) = slots.get(idx) {
+                    let key = comment_slot_key(&slot.rel_path, slot.side, slot.line_number);
+                    to_clear.push((slot.clone(), !by_key.contains_key(&key)));
                 }
             }
         }
+        for (slot, hide_box) in to_clear {
+            while let Some(child) = slot.cards_box.first_child() {
+                slot.cards_box.remove(&child);
+            }
+            if hide_box && slot.cards_box.is_visible() {
+                slot.cards_box.set_visible(false);
+            }
+        }
+
+        if by_key.is_empty() {
+            return;
+        }
+
+        // Collect (slot, comments, idx) outside borrows, then populate GTK containers.
+        let mut targets: Vec<(usize, CommentSlot, Vec<GitReviewComment>)> = Vec::new();
+        {
+            let slots = self.slots.borrow();
+            let slot_index = self.slot_index.borrow();
+            for (key, matching) in &by_key {
+                if let Some(indices) = slot_index.get(key) {
+                    for &idx in indices {
+                        if let Some(slot) = slots.get(idx) {
+                            targets.push((idx, slot.clone(), matching.clone()));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut new_active = Vec::with_capacity(targets.len());
+        for (idx, slot, matching) in targets {
+            if !slot.cards_box.is_visible() {
+                slot.cards_box.set_visible(true);
+            }
+            for comment in &matching {
+                let card = self.build_comment_card(comment);
+                slot.cards_box.append(&card);
+            }
+            new_active.push(idx);
+        }
+        *self.active_slots.borrow_mut() = new_active;
     }
 
     fn build_comment_card(&self, comment: &GitReviewComment) -> gtk::Box {
@@ -665,7 +728,24 @@ impl DiffViewerState {
     }
 
     fn register_slot(&self, slot: CommentSlot) {
-        self.slots.borrow_mut().push(slot);
+        let key = comment_slot_key(&slot.rel_path, slot.side, slot.line_number);
+        let idx = {
+            let mut slots = self.slots.borrow_mut();
+            let idx = slots.len();
+            slots.push(slot);
+            idx
+        };
+        self.slot_index
+            .borrow_mut()
+            .entry(key)
+            .or_default()
+            .push(idx);
+    }
+
+    fn clear_slots(&self) {
+        self.slots.borrow_mut().clear();
+        self.slot_index.borrow_mut().clear();
+        self.active_slots.borrow_mut().clear();
     }
 }
 
@@ -726,7 +806,7 @@ fn build_interactive_diff_view_inner(
         .hexpand(true)
         .build();
 
-    let doc = parse_unified_diff_doc(diff_text);
+    let doc = Rc::new(parse_unified_diff_doc(diff_text));
     let parsed_added: usize = doc.files.iter().map(|f| f.added).sum();
     let parsed_removed: usize = doc.files.iter().map(|f| f.removed).sum();
     let (total_added, total_removed) = match override_stats {
@@ -825,7 +905,10 @@ fn build_interactive_diff_view_inner(
         review_comments: Rc::clone(&review_comments),
         on_comments_changed: Rc::clone(&on_comments_changed),
         send_comments_btn: send_comments_btn.clone(),
+        last_btn_count: Rc::new(Cell::new(None)),
         slots: Rc::new(RefCell::new(Vec::new())),
+        slot_index: Rc::new(RefCell::new(HashMap::new())),
+        active_slots: Rc::new(RefCell::new(Vec::new())),
     };
 
     {
@@ -863,7 +946,8 @@ fn build_interactive_diff_view_inner(
         .child(&unified_root)
         .build();
 
-    // Split (Side-by-Side) view body: two synchronized ScrolledWindows inside homogeneous Box
+    // Split (Side-by-Side) view body: populated lazily on first Split toggle so initial
+    // Unified opening avoids duplicating widgets or running side-by-side diff alignment.
     let split_left_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(10)
@@ -880,16 +964,6 @@ fn build_interactive_diff_view_inner(
         .margin_start(4)
         .margin_end(8)
         .build();
-
-    if !doc.preamble.is_empty() {
-        let p_left = build_commit_preamble_card(&doc.preamble);
-        let p_right = build_commit_preamble_card(&doc.preamble);
-        let sg = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
-        sg.add_widget(&p_left);
-        sg.add_widget(&p_right);
-        split_left_box.append(&p_left);
-        split_right_box.append(&p_right);
-    }
 
     let split_left_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Automatic)
@@ -920,22 +994,17 @@ fn build_interactive_diff_view_inner(
 
     let hunk_ops_allowed =
         allow_hunk_ops && rel_path.is_some_and(|rp| !rp.starts_with("commit:"));
+    let rel_path_owned = rel_path.map(str::to_string);
+    let hunk_rel_path = rel_path
+        .filter(|p| !p.starts_with("commit:"))
+        .map(str::to_string);
 
     let mut rendered_lines = 0usize;
     let mut truncated_notice: Option<usize> = None;
 
     for file in &doc.files {
-        let effective_comment_path = rel_path
-            .filter(|p| !p.starts_with("commit:") && !p.is_empty())
-            .unwrap_or_else(|| {
-                if file.display_path.is_empty() {
-                    "diff"
-                } else {
-                    file.display_path.as_str()
-                }
-            })
-            .to_string();
-        let hunk_rel_path = rel_path.filter(|p| !p.starts_with("commit:")).map(str::to_string);
+        let effective_comment_path =
+            effective_comment_rel_path(rel_path_owned.as_deref(), file);
 
         let unified_file = build_unified_file_card(
             file,
@@ -949,40 +1018,14 @@ fn build_interactive_diff_view_inner(
         );
         unified_root.append(&unified_file.card);
 
-        let split_file = build_split_file_pair(
-            file,
-            &effective_comment_path,
-            hunk_rel_path.as_deref(),
-            hunk_ops_allowed,
-            &state,
-            event_handler,
-        );
-        split_left_box.append(&split_file.left_card);
-        split_right_box.append(&split_file.right_card);
-
-        let mut merged_hunks = unified_file.hunks;
-        merged_hunks.extend(split_file.hunks);
-
         filter_items.borrow_mut().push(FilterFileItem {
-            card_widgets: vec![
-                unified_file.card.upcast(),
-                split_file.left_card.upcast(),
-                split_file.right_card.upcast(),
-            ],
-            hunks: merged_hunks,
+            card_widgets: vec![unified_file.card.upcast()],
+            hunks: unified_file.hunks,
         });
     }
 
     if let Some(total_skipped) = truncated_notice {
-        let note_text = format!(
-            "Показаны первые {MAX_RENDERED_DIFF_LINES} строк diff (пропущено ещё ~{total_skipped} строк для плавности интерфейса)."
-        );
-        unified_root.append(
-            &gtk::Label::builder()
-                .label(&note_text)
-                .css_classes(["caption", "dim-label"])
-                .build(),
-        );
+        unified_root.append(&build_truncation_notice_label(total_skipped));
     }
 
     let body_stack = gtk::Stack::builder()
@@ -994,6 +1037,8 @@ fn build_interactive_diff_view_inner(
     body_stack.add_named(&split_container, Some("split"));
     body_stack.set_visible_child_name("unified");
     root.append(&body_stack);
+
+    let split_built = Rc::new(Cell::new(false));
 
     {
         let stack = body_stack.clone();
@@ -1008,11 +1053,77 @@ fn build_interactive_diff_view_inner(
     {
         let stack = body_stack.clone();
         let st = state.clone();
+        let split_built_flag = Rc::clone(&split_built);
+        let doc = Rc::clone(&doc);
+        let left_box = split_left_box.clone();
+        let right_box = split_right_box.clone();
+        let rel_path_for_split = rel_path_owned.clone();
+        let hunk_rel_for_split = hunk_rel_path.clone();
+        let eh = Rc::clone(event_handler);
+        let items = Rc::clone(&filter_items);
+        let filter_weak = filter_entry.downgrade();
         split_btn.connect_toggled(move |btn| {
-            if btn.is_active() {
-                stack.set_visible_child_name("split");
-                st.sync_comments();
+            if !btn.is_active() {
+                return;
             }
+            if !split_built_flag.replace(true) {
+                if !doc.preamble.is_empty() {
+                    let p_left = build_commit_preamble_card(&doc.preamble);
+                    let p_right = build_commit_preamble_card(&doc.preamble);
+                    let sg = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
+                    sg.add_widget(&p_left);
+                    sg.add_widget(&p_right);
+                    left_box.append(&p_left);
+                    right_box.append(&p_right);
+                }
+                let mut split_rendered_rows = 0usize;
+                let mut split_truncated: Option<usize> = None;
+                let mut split_filter_items = Vec::with_capacity(doc.files.len());
+                for file in &doc.files {
+                    let effective_comment_path =
+                        effective_comment_rel_path(rel_path_for_split.as_deref(), file);
+                    let split_file = build_split_file_pair(
+                        file,
+                        &effective_comment_path,
+                        hunk_rel_for_split.as_deref(),
+                        hunk_ops_allowed,
+                        &st,
+                        &eh,
+                        &mut split_rendered_rows,
+                        &mut split_truncated,
+                    );
+                    left_box.append(&split_file.left_card);
+                    right_box.append(&split_file.right_card);
+                    if split_file.left_card.is_visible() {
+                        split_filter_items.push(FilterFileItem {
+                            card_widgets: vec![
+                                split_file.left_card.upcast(),
+                                split_file.right_card.upcast(),
+                            ],
+                            hunks: split_file.hunks,
+                        });
+                    }
+                }
+                if let Some(total_skipped) = split_truncated {
+                    let l_note = build_truncation_notice_label(total_skipped);
+                    let r_note = build_truncation_notice_label(total_skipped);
+                    let sg = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
+                    sg.add_widget(&l_note);
+                    sg.add_widget(&r_note);
+                    left_box.append(&l_note);
+                    right_box.append(&r_note);
+                }
+                if let Some(q) = filter_weak
+                    .upgrade()
+                    .map(|e| e.text().trim().to_lowercase())
+                    .filter(|q| !q.is_empty())
+                {
+                    apply_diff_line_filter(&split_filter_items, &q);
+                }
+                items.borrow_mut().extend(split_filter_items);
+            }
+            stack.set_visible_child_name("split");
+            st.sync_comments();
         });
     }
 
@@ -1024,12 +1135,44 @@ fn build_interactive_diff_view_inner(
         });
     }
 
-    // Live line filtering
+    // Debounced live line filtering
+    let filter_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
     {
-        let items = Rc::clone(&filter_items);
+        let items_weak = Rc::downgrade(&filter_items);
+        let timer_ref = Rc::clone(&filter_timer);
         filter_entry.connect_search_changed(move |entry| {
+            if let Some(id) = timer_ref.borrow_mut().take() {
+                id.remove();
+            }
             let query = entry.text().trim().to_lowercase();
-            apply_diff_line_filter(&items.borrow(), &query);
+            let items_weak = items_weak.clone();
+            let timer_clear = Rc::downgrade(&timer_ref);
+            let id = glib::timeout_add_local_once(
+                Duration::from_millis(DIFF_FILTER_DEBOUNCE_MS),
+                move || {
+                    if let Some(t) = timer_clear.upgrade() {
+                        t.borrow_mut().take();
+                    }
+                    if let Some(items) = items_weak.upgrade() {
+                        apply_diff_line_filter(&items.borrow(), &query);
+                    }
+                },
+            );
+            *timer_ref.borrow_mut() = Some(id);
+        });
+    }
+
+    // Cancel pending filter timer and drop slot/widget cycles when tab closes
+    {
+        let timer_ref = Rc::clone(&filter_timer);
+        let items = Rc::clone(&filter_items);
+        let st = state.clone();
+        root.connect_destroy(move |_| {
+            if let Some(id) = timer_ref.borrow_mut().take() {
+                id.remove();
+            }
+            items.borrow_mut().clear();
+            st.clear_slots();
         });
     }
 
@@ -1068,6 +1211,29 @@ fn wire_synchronized_scrolling(left: &gtk::ScrolledWindow, right: &gtk::Scrolled
     }
 }
 
+fn effective_comment_rel_path(rel_path: Option<&str>, file: &ParsedDiffFile) -> String {
+    rel_path
+        .filter(|p| !p.starts_with("commit:") && !p.is_empty())
+        .unwrap_or_else(|| {
+            if file.display_path.is_empty() {
+                "diff"
+            } else {
+                file.display_path.as_str()
+            }
+        })
+        .to_string()
+}
+
+fn build_truncation_notice_label(total_skipped: usize) -> gtk::Label {
+    let note_text = format!(
+        "Показаны первые {MAX_RENDERED_DIFF_LINES} строк diff (пропущено ещё ~{total_skipped} строк для плавности интерфейса)."
+    );
+    gtk::Label::builder()
+        .label(&note_text)
+        .css_classes(["caption", "dim-label"])
+        .build()
+}
+
 fn apply_diff_line_filter(files: &[FilterFileItem], query: &str) {
     let empty = query.is_empty();
     for file in files {
@@ -1081,15 +1247,21 @@ fn apply_diff_line_filter(files: &[FilterFileItem], query: &str) {
                     any_file_match = true;
                 }
                 for w in &line.widgets {
-                    w.set_visible(matched);
+                    if w.is_visible() != matched {
+                        w.set_visible(matched);
+                    }
                 }
             }
             for hw in &hunk.header_widgets {
-                hw.set_visible(any_hunk_match);
+                if hw.is_visible() != any_hunk_match {
+                    hw.set_visible(any_hunk_match);
+                }
             }
         }
         for cw in &file.card_widgets {
-            cw.set_visible(any_file_match);
+            if cw.is_visible() != any_file_match {
+                cw.set_visible(any_file_match);
+            }
         }
     }
 }
@@ -1450,6 +1622,7 @@ struct BuiltSplitFile {
     hunks: Vec<FilterHunkItem>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_split_file_pair(
     file: &ParsedDiffFile,
     comment_rel_path: &str,
@@ -1457,6 +1630,8 @@ fn build_split_file_pair(
     allow_hunk_ops: bool,
     state: &DiffViewerState,
     event_handler: &PreviewEventHandler,
+    rendered_rows: &mut usize,
+    truncated_notice: &mut Option<usize>,
 ) -> BuiltSplitFile {
     let left_card = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -1470,6 +1645,20 @@ fn build_split_file_pair(
         .overflow(gtk::Overflow::Hidden)
         .css_classes(["diff-file-card"])
         .build();
+
+    if *rendered_rows >= MAX_RENDERED_DIFF_LINES {
+        let skipped: usize = file.hunks.iter().map(|h| h.lines.len()).sum();
+        if skipped > 0 {
+            *truncated_notice = Some(truncated_notice.unwrap_or(0) + skipped);
+        }
+        left_card.set_visible(false);
+        right_card.set_visible(false);
+        return BuiltSplitFile {
+            left_card,
+            right_card,
+            hunks: Vec::new(),
+        };
+    }
 
     let hdr_sg = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
     let left_fh = build_file_header_bar(file);
@@ -1511,11 +1700,11 @@ fn build_split_file_pair(
     }
 
     let mut filter_hunks = Vec::new();
-    let mut rendered_rows = 0usize;
 
     for hunk in &file.hunks {
-        if rendered_rows >= MAX_RENDERED_DIFF_LINES {
-            break;
+        if *rendered_rows >= MAX_RENDERED_DIFF_LINES {
+            *truncated_notice = Some(truncated_notice.unwrap_or(0) + hunk.lines.len());
+            continue;
         }
         let hunk_sg = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
         let left_hunk_bar = build_hunk_header_bar(hunk, &file.header_lines, None, false, event_handler);
@@ -1532,13 +1721,15 @@ fn build_split_file_pair(
         right_card.append(&right_hunk_bar);
 
         let aligned = align_hunk_side_by_side(hunk);
+        let aligned_len = aligned.len();
         let mut filter_lines = Vec::new();
 
-        for row_pair in aligned {
-            if rendered_rows >= MAX_RENDERED_DIFF_LINES {
+        for (idx, row_pair) in aligned.into_iter().enumerate() {
+            if *rendered_rows >= MAX_RENDERED_DIFF_LINES {
+                *truncated_notice = Some(truncated_notice.unwrap_or(0) + (aligned_len - idx));
                 break;
             }
-            rendered_rows += 1;
+            *rendered_rows += 1;
 
             let row_sg = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
             let left_slot = gtk::Box::builder()
@@ -1811,7 +2002,8 @@ mod tests {
 
     use super::{
         DiffLineKind, align_hunk_side_by_side, build_single_hunk_patch,
-        build_structured_diff_text, format_review_comments_prompt, parse_hunk_header,
+        build_structured_diff_text, comment_slot_key, effective_comment_rel_path,
+        format_review_comments_prompt, group_comments_by_key, parse_hunk_header,
         parse_unified_diff, parse_unified_diff_doc,
     };
 
@@ -2016,5 +2208,64 @@ mod tests {
         assert!(aligned[0].right.is_none());
         assert!(aligned[1].left.is_some());
         assert!(aligned[1].right.is_none());
+    }
+
+    #[test]
+    fn groups_review_comments_by_indexed_slot_key() {
+        let c1 = GitReviewComment {
+            id: "1".into(),
+            rel_path: "src/main.rs".into(),
+            side: DiffCommentSide::New,
+            line_number: 42,
+            line_text: "println!(\"hi\");".into(),
+            comment: "first".into(),
+        };
+        let c2 = GitReviewComment {
+            id: "2".into(),
+            rel_path: "src/main.rs".into(),
+            side: DiffCommentSide::New,
+            line_number: 42,
+            line_text: "println!(\"hi\");".into(),
+            comment: "second".into(),
+        };
+        let c3 = GitReviewComment {
+            id: "3".into(),
+            rel_path: "src/main.rs".into(),
+            side: DiffCommentSide::Old,
+            line_number: 42,
+            line_text: "old".into(),
+            comment: "old side".into(),
+        };
+        let grouped = group_comments_by_key(&[c1, c2, c3]);
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(
+            grouped
+                .get(&comment_slot_key("src/main.rs", DiffCommentSide::New, 42))
+                .map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            grouped
+                .get(&comment_slot_key("src/main.rs", DiffCommentSide::Old, 42))
+                .map(Vec::len),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn effective_comment_rel_path_handles_commit_and_empty_paths() {
+        let files = parse_unified_diff(
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n",
+        );
+        let file = &files[0];
+        assert_eq!(
+            effective_comment_rel_path(Some("commit:abc123"), file),
+            "src/lib.rs"
+        );
+        assert_eq!(effective_comment_rel_path(Some(""), file), "src/lib.rs");
+        assert_eq!(
+            effective_comment_rel_path(Some("override/path.rs"), file),
+            "override/path.rs"
+        );
     }
 }

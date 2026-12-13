@@ -1,35 +1,50 @@
 //! Lightweight zero-dependency fuzzy subsequence matcher with path/word-boundary bonuses
 //! for `@file` mentions and `/` slash-command autocomplete.
 
-/// Scores `candidate` against `query`. Returns `None` if `query` is not a case-insensitive
-/// subsequence of `candidate`. Higher score means better match.
-pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
-    let q: Vec<char> = query
+use std::cmp::Ordering;
+
+fn prepare_query_chars(query: &str) -> Vec<char> {
+    query
         .trim()
         .chars()
         .filter(|c| !c.is_whitespace())
         .flat_map(char::to_lowercase)
-        .collect();
+        .collect()
+}
+
+fn score_candidate_prelowered(q: &[char], q_ascii: Option<&[u8]>, candidate: &str) -> Option<i32> {
     if q.is_empty() {
         return Some(0);
     }
 
-    let c_chars: Vec<char> = candidate.chars().collect();
-    let c_lower: Vec<char> = c_chars
-        .iter()
-        .map(|ch| ch.to_lowercase().next().unwrap_or(*ch))
-        .collect();
+    if let Some(qb) = q_ascii
+        && candidate.is_ascii()
+    {
+        return score_ascii_bytes(qb, candidate.as_bytes());
+    }
 
-    let last_slash = c_chars.iter().rposition(|&c| c == '/');
+    score_unicode_chars(q, candidate)
+}
+
+fn score_ascii_bytes(q: &[u8], bytes: &[u8]) -> Option<i32> {
+    let q_len = q.len();
+    if bytes.len() < q_len {
+        return None;
+    }
+    let last_slash = bytes.iter().rposition(|&b| b == b'/');
     let mut score: i32 = 0;
     let mut qi = 0usize;
     let mut prev_match: Option<usize> = None;
+    let mut is_prefix = true;
 
-    for (ci, &ch) in c_lower.iter().enumerate() {
-        if qi < q.len() && ch == q[qi] {
+    for (ci, &raw_b) in bytes.iter().enumerate() {
+        let lower_b = raw_b.to_ascii_lowercase();
+        if ci < q_len && lower_b != q[ci] {
+            is_prefix = false;
+        }
+        if qi < q_len && lower_b == q[qi] {
             score += 10;
 
-            // Consecutive match bonus
             if let Some(pm) = prev_match {
                 if ci == pm + 1 {
                     score += 18;
@@ -38,18 +53,16 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
                 }
             }
 
-            // Start-of-string or word/path boundary bonus
             let is_boundary = ci == 0
                 || matches!(
-                    c_chars[ci - 1],
-                    '/' | '\\' | '_' | '-' | '.' | ' ' | ':'
+                    bytes[ci - 1],
+                    b'/' | b'\\' | b'_' | b'-' | b'.' | b' ' | b':'
                 )
-                || (c_chars[ci].is_uppercase() && c_chars[ci - 1].is_lowercase());
+                || (raw_b.is_ascii_uppercase() && bytes[ci - 1].is_ascii_lowercase());
             if is_boundary {
                 score += 16;
             }
 
-            // Strong bonus when matching inside the filename portion of a path
             if last_slash.is_none_or(|slash_idx| ci > slash_idx) {
                 score += 12;
             }
@@ -59,21 +72,89 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
         }
     }
 
-    if qi == q.len() {
-        // Exact prefix match gets top priority
-        let q_str: String = q.iter().collect();
-        let c_str: String = c_lower.iter().collect();
-        if c_str == q_str {
+    if qi == q_len {
+        if bytes.len() == q_len && is_prefix {
             score += 120;
-        } else if c_str.starts_with(&q_str) {
+        } else if is_prefix {
             score += 60;
         }
-        // Prefer slightly shorter candidates on ties
-        score -= (c_chars.len() as i32 / 4).min(24);
+        score -= (bytes.len() as i32 / 4).min(24);
         Some(score)
     } else {
         None
     }
+}
+
+fn score_unicode_chars(q: &[char], candidate: &str) -> Option<i32> {
+    let q_len = q.len();
+    let last_slash_byte = candidate.rfind('/');
+    let mut score: i32 = 0;
+    let mut qi = 0usize;
+    let mut prev_match: Option<usize> = None;
+    let mut prev_raw: Option<char> = None;
+    let mut is_prefix = true;
+    let mut char_len = 0usize;
+
+    for (ci, (byte_idx, raw_ch)) in candidate.char_indices().enumerate() {
+        char_len = ci + 1;
+        let lower_ch = raw_ch.to_lowercase().next().unwrap_or(raw_ch);
+        if ci < q_len && lower_ch != q[ci] {
+            is_prefix = false;
+        }
+        if qi < q_len && lower_ch == q[qi] {
+            score += 10;
+
+            if let Some(pm) = prev_match {
+                if ci == pm + 1 {
+                    score += 18;
+                } else {
+                    score -= ((ci - pm) as i32).min(8);
+                }
+            }
+
+            let is_boundary = prev_raw.is_none_or(|prev| {
+                matches!(prev, '/' | '\\' | '_' | '-' | '.' | ' ' | ':')
+                    || (raw_ch.is_uppercase() && prev.is_lowercase())
+            });
+            if is_boundary {
+                score += 16;
+            }
+
+            if last_slash_byte.is_none_or(|slash_b| byte_idx > slash_b) {
+                score += 12;
+            }
+
+            prev_match = Some(ci);
+            qi += 1;
+        }
+        prev_raw = Some(raw_ch);
+    }
+
+    if qi == q_len {
+        if char_len == q_len && is_prefix {
+            score += 120;
+        } else if is_prefix {
+            score += 60;
+        }
+        score -= (char_len as i32 / 4).min(24);
+        Some(score)
+    } else {
+        None
+    }
+}
+
+/// Scores `candidate` against `query`. Returns `None` if `query` is not a case-insensitive
+/// subsequence of `candidate`. Higher score means better match.
+#[allow(dead_code)]
+pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i32> {
+    let q = prepare_query_chars(query);
+    let q_ascii_buf: Vec<u8> = if q.iter().all(char::is_ascii) {
+        q.iter().map(|&c| c as u8).collect()
+    } else {
+        Vec::new()
+    };
+    let q_ascii = (!q_ascii_buf.is_empty()).then_some(q_ascii_buf.as_slice());
+    score_candidate_prelowered(&q, q_ascii, candidate)
 }
 
 /// Filters and ranks `items` by fuzzy score against `query`, returning up to `limit` items.
@@ -86,16 +167,37 @@ pub fn rank_matches<'a, T, F>(
 where
     F: Fn(&T) -> &str,
 {
-    if query.trim().is_empty() {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let q = prepare_query_chars(query);
+    if q.is_empty() {
         return items.iter().take(limit).collect();
     }
+    let q_ascii_buf: Vec<u8> = if q.iter().all(char::is_ascii) {
+        q.iter().map(|&c| c as u8).collect()
+    } else {
+        Vec::new()
+    };
+    let q_ascii = (!q_ascii_buf.is_empty()).then_some(q_ascii_buf.as_slice());
+
     let mut scored: Vec<(i32, usize, &'a T)> = items
         .iter()
         .enumerate()
-        .filter_map(|(idx, item)| fuzzy_score(query, key_fn(item)).map(|sc| (sc, idx, item)))
+        .filter_map(|(idx, item)| {
+            score_candidate_prelowered(&q, q_ascii, key_fn(item)).map(|sc| (sc, idx, item))
+        })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    scored.into_iter().take(limit).map(|(_, _, it)| it).collect()
+
+    let cmp = |a: &(i32, usize, &'a T), b: &(i32, usize, &'a T)| -> Ordering {
+        b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1))
+    };
+    if scored.len() > limit {
+        scored.select_nth_unstable_by(limit - 1, cmp);
+        scored.truncate(limit);
+    }
+    scored.sort_unstable_by(cmp);
+    scored.into_iter().map(|(_, _, it)| it).collect()
 }
 
 #[cfg(test)]
@@ -121,5 +223,23 @@ mod tests {
     fn returns_none_when_subsequence_missing() {
         assert!(fuzzy_score("xyz", "crates/agy-adwaita/src/main.rs").is_none());
         assert!(fuzzy_score("", "anything").is_some());
+    }
+
+    #[test]
+    fn scores_exact_prefix_unicode_and_ten_thousand_items_deterministically() {
+        assert!(
+            fuzzy_score("chat", "chat").unwrap() > fuzzy_score("chat", "chat_view").unwrap()
+        );
+        assert!(fuzzy_score("чаТ", "документ/чат_лог.md").is_some());
+
+        let many: Vec<String> = (0..10_000)
+            .map(|i| format!("src/module_{}/component_{i}.rs", i % 50))
+            .collect();
+        let top = rank_matches("comp9999", &many, |s| s.as_str(), 12);
+        assert_eq!(
+            top.first().map(|s| s.as_str()),
+            Some("src/module_49/component_9999.rs")
+        );
+        assert!(top.len() <= 12);
     }
 }

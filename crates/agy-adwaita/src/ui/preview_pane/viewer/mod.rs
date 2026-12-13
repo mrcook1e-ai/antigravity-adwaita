@@ -23,7 +23,7 @@ use self::diagrams::{
     build_latex_preview, build_mermaid_file_preview, build_mermaid_preview, is_mermaid_extension,
 };
 use self::diff_view::{build_interactive_diff_view, build_structured_diff_view};
-use self::editor::build_editable_file_view;
+use self::editor::{buffer_text, build_editable_file_view};
 use self::media::{
     build_image_viewer, build_inline_image_viewer, build_pdf_viewer, build_svg_viewer,
     build_video_viewer, is_pdf_extension, is_raster_image_extension, is_svg_extension,
@@ -31,8 +31,8 @@ use self::media::{
 };
 use self::render::{
     FileLoadError, MAX_PREVIEW_FILE_BYTES, append_command_output_view, append_copy_button,
-    append_readonly_source_view, append_search_toggle_button, extract_copyable_text,
-    extract_file_path, read_editable_text_file, render_markdown_into_pad,
+    append_readonly_source_view, append_search_toggle_button, extract_file_path,
+    has_copyable_source, read_copyable_text, read_editable_text_file, render_markdown_into_pad,
 };
 use self::structured::{
     build_csv_viewer, build_json_yaml_viewer, is_csv_extension, is_structured_tree_extension,
@@ -589,8 +589,10 @@ impl PreviewPane {
         }
 
         let live_text_getter: Option<Rc<dyn Fn() -> String>> = editor_handle.as_ref().map(|ed| {
-            let ed_c = ed.clone();
-            let f: Rc<dyn Fn() -> String> = Rc::new(move || ed_c.current_text());
+            let buf_w = ed.buffer().downgrade();
+            let f: Rc<dyn Fn() -> String> = Rc::new(move || {
+                buf_w.upgrade().map(|b| buffer_text(&b)).unwrap_or_default()
+            });
             f
         });
 
@@ -598,11 +600,12 @@ impl PreviewPane {
         append_save_as_button(&meta_bar, item, live_text_getter.clone(), &self.event_handler);
 
         if let Some(getter) = live_text_getter {
-            append_copy_button(&meta_bar, &self.event_handler, move || getter());
-        } else if !matches!(item.kind, PreviewObjectKind::SubagentTranscript { .. })
-            && let Some(copy_text) = extract_copyable_text(&item.kind)
-        {
-            append_copy_button(&meta_bar, &self.event_handler, move || copy_text.clone());
+            append_copy_button(&meta_bar, &self.event_handler, move || Some(getter()));
+        } else if has_copyable_source(&item.kind) {
+            let kind_for_copy = item.kind.clone();
+            append_copy_button(&meta_bar, &self.event_handler, move || {
+                read_copyable_text(&kind_for_copy)
+            });
         }
 
         if let Some(path) = extract_file_path(&item.kind)

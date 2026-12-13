@@ -483,36 +483,70 @@ pub(super) fn refresh_project_section(
             sec.revealer.set_reveal_child(desired_revealed);
         }
     }
-    sec.container.set_visible(query.is_empty() || matched > 0);
-    sync_project_header_controls(sec, !query.is_empty());
+    let desired_visible = query.is_empty() || matched > 0;
+    if sec.container.is_visible() != desired_visible {
+        sec.container.set_visible(desired_visible);
+    }
+    sync_project_header_controls_with_count(
+        sec,
+        !query.is_empty(),
+        query.is_empty().then_some(matched),
+    );
     matched
 }
 
 pub(super) fn sync_project_header_controls(sec: &ProjectSectionWidgets, filtering: bool) {
-    let session_count = count_listbox_children(&sec.list_box);
+    sync_project_header_controls_with_count(sec, filtering, None);
+}
+
+fn sync_project_header_controls_with_count(
+    sec: &ProjectSectionWidgets,
+    filtering: bool,
+    known_session_count: Option<usize>,
+) {
+    let session_count =
+        known_session_count.unwrap_or_else(|| count_listbox_children(&sec.list_box));
     let has_sessions = session_count > 0;
     let is_collapsed = !sec.revealer.reveals_child();
     let hovered = sec.hovered.get();
 
-    sec.chevron_btn.set_icon_name(if is_collapsed {
+    let chev_icon = if is_collapsed {
         "agy-chevron-right-symbolic"
     } else {
         "agy-chevron-down-symbolic"
-    });
-    sec.folder_icon.set_icon_name(Some(if is_collapsed {
+    };
+    if sec.chevron_btn.icon_name().as_deref() != Some(chev_icon) {
+        sec.chevron_btn.set_icon_name(chev_icon);
+    }
+    let folder_icon = if is_collapsed {
         "agy-folder-symbolic"
     } else {
         "agy-folder-open-symbolic"
-    }));
-    sec.actions_box.set_visible(hovered);
-    sec.branch_label
-        .set_visible(sec.has_branch.get() && !hovered);
-    sec.empty_btn.set_visible(!has_sessions && !filtering);
+    };
+    if sec.folder_icon.icon_name().as_deref() != Some(folder_icon) {
+        sec.folder_icon.set_icon_name(Some(folder_icon));
+    }
+    if sec.actions_box.is_visible() != hovered {
+        sec.actions_box.set_visible(hovered);
+    }
+    let show_branch = sec.has_branch.get() && !hovered;
+    if sec.branch_label.is_visible() != show_branch {
+        sec.branch_label.set_visible(show_branch);
+    }
+    let show_empty = !has_sessions && !filtering;
+    if sec.empty_btn.is_visible() != show_empty {
+        sec.empty_btn.set_visible(show_empty);
+    }
 
     if has_sessions && is_collapsed && !hovered {
-        sec.count_label.set_label(&format!("{session_count}"));
-        sec.count_label.set_visible(true);
-    } else {
+        let count_str = session_count.to_string();
+        if sec.count_label.label().as_str() != count_str {
+            sec.count_label.set_label(&count_str);
+        }
+        if !sec.count_label.is_visible() {
+            sec.count_label.set_visible(true);
+        }
+    } else if sec.count_label.is_visible() {
         sec.count_label.set_visible(false);
     }
 }

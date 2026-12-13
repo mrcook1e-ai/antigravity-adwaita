@@ -1587,10 +1587,12 @@ pub(in crate::ui::preview_pane) fn build_inline_diagram_card(
                 load_cb(mgr.is_dark());
             });
             let slot = Rc::new(RefCell::new(Some(handler_id)));
-            web_view.connect_destroy(move |_| {
+            web_view.connect_destroy(move |wv| {
                 if let Some(id) = slot.borrow_mut().take() {
                     adw::StyleManager::default().disconnect(id);
                 }
+                wv.stop_loading();
+                wv.terminate_web_process();
             });
         }
 
@@ -2119,10 +2121,12 @@ fn build_webkit_diagram_view(
         rerender_theme();
     });
     let handler_slot = Rc::new(RefCell::new(Some(handler_id)));
-    web_view.connect_destroy(move |_| {
+    web_view.connect_destroy(move |wv| {
         if let Some(id) = handler_slot.borrow_mut().take() {
             adw::StyleManager::default().disconnect(id);
         }
+        wv.stop_loading();
+        wv.terminate_web_process();
     });
 
     render_now();

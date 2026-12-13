@@ -375,34 +375,67 @@ impl Composer {
 
     pub(super) fn refresh_button_state(&self) {
         if self.is_busy_creating.get() {
-            self.action_btn.remove_css_class("suggested-action");
-            self.action_btn.remove_css_class("destructive-action");
-            self.action_btn.add_css_class("composer-send-idle");
-            self.action_btn.set_sensitive(false);
+            if self.action_btn.has_css_class("suggested-action") {
+                self.action_btn.remove_css_class("suggested-action");
+            }
+            if self.action_btn.has_css_class("destructive-action") {
+                self.action_btn.remove_css_class("destructive-action");
+            }
+            if !self.action_btn.has_css_class("composer-send-idle") {
+                self.action_btn.add_css_class("composer-send-idle");
+            }
+            if self.action_btn.is_sensitive() {
+                self.action_btn.set_sensitive(false);
+            }
             return;
         }
         if self.is_streaming.get() {
-            self.action_btn.set_sensitive(true);
+            if !self.action_btn.is_sensitive() {
+                self.action_btn.set_sensitive(true);
+            }
             return;
         }
         let buf = self.text_view.buffer();
-        let has_text = !buf
-            .text(&buf.start_iter(), &buf.end_iter(), false)
-            .trim()
-            .is_empty();
+        let has_text = buffer_has_non_whitespace(&buf);
         let has_attachments = !self.attachments.borrow().is_empty();
         let ready = if self.shell_mode.get() {
             has_text
         } else {
             self.is_connected.get() && (has_text || has_attachments)
         };
-        self.action_btn.set_sensitive(ready);
+        if self.action_btn.is_sensitive() != ready {
+            self.action_btn.set_sensitive(ready);
+        }
         if ready {
-            self.action_btn.remove_css_class("composer-send-idle");
-            self.action_btn.add_css_class("suggested-action");
+            if self.action_btn.has_css_class("composer-send-idle") {
+                self.action_btn.remove_css_class("composer-send-idle");
+            }
+            if !self.action_btn.has_css_class("suggested-action") {
+                self.action_btn.add_css_class("suggested-action");
+            }
         } else {
-            self.action_btn.remove_css_class("suggested-action");
-            self.action_btn.add_css_class("composer-send-idle");
+            if self.action_btn.has_css_class("suggested-action") {
+                self.action_btn.remove_css_class("suggested-action");
+            }
+            if !self.action_btn.has_css_class("composer-send-idle") {
+                self.action_btn.add_css_class("composer-send-idle");
+            }
         }
     }
+}
+
+fn buffer_has_non_whitespace(buf: &gtk::TextBuffer) -> bool {
+    if buf.char_count() == 0 {
+        return false;
+    }
+    let mut iter = buf.start_iter();
+    while !iter.is_end() {
+        if !iter.char().is_whitespace() {
+            return true;
+        }
+        if !iter.forward_char() {
+            break;
+        }
+    }
+    false
 }

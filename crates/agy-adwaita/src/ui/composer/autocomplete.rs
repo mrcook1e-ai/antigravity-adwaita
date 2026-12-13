@@ -110,9 +110,15 @@ impl Composer {
     }
 
     pub(super) fn hide_autocomplete(&self) {
-        self.ac_popover.popdown();
-        self.ac_items.borrow_mut().clear();
-        *self.ac_trigger.borrow_mut() = None;
+        if self.ac_popover.is_visible() {
+            self.ac_popover.popdown();
+        }
+        if !self.ac_items.borrow().is_empty() {
+            self.ac_items.borrow_mut().clear();
+        }
+        if self.ac_trigger.borrow().is_some() {
+            *self.ac_trigger.borrow_mut() = None;
+        }
     }
 
     pub(super) fn refresh_autocomplete(&self) {

@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gtk4 as gtk;
 use gtk::glib;
@@ -12,9 +12,9 @@ use crate::state::{PreviewItem, folder_display_name};
 use crate::ui::code_block::build_editable_source_view;
 
 use super::super::tabs::PreviewTabState;
-use super::super::{PreviewEvent, PreviewEventHandler, PreviewPane};
+use super::super::{PreviewEvent, PreviewEventHandler, PreviewPane, emit_preview_event};
 use super::render::{read_editable_text_file, render_markdown_into_pad};
-use super::search::SearchBarHandle;
+use super::search::{SearchBarHandle, WeakSearchBarHandle};
 
 /// Converts a 1-based line number into a 0-based `GtkTextBuffer` line index clamped to `[0, line_count - 1]`.
 pub fn clamp_line_to_index(one_based_line: usize, line_count: i32) -> i32 {
@@ -56,6 +56,39 @@ struct MarkdownModeState {
 }
 
 #[derive(Clone)]
+struct WeakMarkdownModeState {
+    code_toggle: glib::WeakRef<gtk::ToggleButton>,
+    rendered_pad: glib::WeakRef<gtk::Box>,
+    cwd: Option<PathBuf>,
+    code_line_numbers: Weak<Cell<bool>>,
+    event_handler: Weak<RefCell<Option<Rc<dyn Fn(PreviewEvent)>>>>,
+}
+
+impl MarkdownModeState {
+    fn downgrade(&self) -> WeakMarkdownModeState {
+        WeakMarkdownModeState {
+            code_toggle: self.code_toggle.downgrade(),
+            rendered_pad: self.rendered_pad.downgrade(),
+            cwd: self.cwd.clone(),
+            code_line_numbers: Rc::downgrade(&self.code_line_numbers),
+            event_handler: Rc::downgrade(&self.event_handler),
+        }
+    }
+}
+
+impl WeakMarkdownModeState {
+    fn upgrade(&self) -> Option<MarkdownModeState> {
+        Some(MarkdownModeState {
+            code_toggle: self.code_toggle.upgrade()?,
+            rendered_pad: self.rendered_pad.upgrade()?,
+            cwd: self.cwd.clone(),
+            code_line_numbers: self.code_line_numbers.upgrade()?,
+            event_handler: self.event_handler.upgrade()?,
+        })
+    }
+}
+
+#[derive(Clone)]
 pub(in crate::ui::preview_pane) struct EditableTabHandle {
     tab_id: String,
     path: PathBuf,
@@ -73,12 +106,73 @@ pub(in crate::ui::preview_pane) struct EditableTabHandle {
     markdown: Option<MarkdownModeState>,
 }
 
+#[derive(Clone)]
+struct WeakEditableTabHandle {
+    tab_id: String,
+    path: PathBuf,
+    page: glib::WeakRef<adw::TabPage>,
+    view: glib::WeakRef<sv::View>,
+    buffer: glib::WeakRef<sv::Buffer>,
+    baseline_text: Weak<RefCell<String>>,
+    baseline_char_count: Weak<Cell<i32>>,
+    suppress_changed: Weak<Cell<bool>>,
+    save_btn: glib::WeakRef<gtk::Button>,
+    undo_btn: glib::WeakRef<gtk::Button>,
+    redo_btn: glib::WeakRef<gtk::Button>,
+    search_btn: glib::WeakRef<gtk::Button>,
+    search: WeakSearchBarHandle,
+    markdown: Option<WeakMarkdownModeState>,
+}
+
+impl WeakEditableTabHandle {
+    fn upgrade(&self) -> Option<EditableTabHandle> {
+        Some(EditableTabHandle {
+            tab_id: self.tab_id.clone(),
+            path: self.path.clone(),
+            page: self.page.upgrade()?,
+            view: self.view.upgrade()?,
+            buffer: self.buffer.upgrade()?,
+            baseline_text: self.baseline_text.upgrade()?,
+            baseline_char_count: self.baseline_char_count.upgrade()?,
+            suppress_changed: self.suppress_changed.upgrade()?,
+            save_btn: self.save_btn.upgrade()?,
+            undo_btn: self.undo_btn.upgrade()?,
+            redo_btn: self.redo_btn.upgrade()?,
+            search_btn: self.search_btn.upgrade()?,
+            search: self.search.upgrade()?,
+            markdown: self.markdown.as_ref().and_then(WeakMarkdownModeState::upgrade),
+        })
+    }
+}
+
 pub(super) struct EditableFileBuild {
     pub(super) editor: EditableTabHandle,
     pub(super) search: SearchBarHandle,
 }
 
 impl EditableTabHandle {
+    pub(super) fn buffer(&self) -> &sv::Buffer {
+        &self.buffer
+    }
+
+    fn downgrade(&self) -> WeakEditableTabHandle {
+        WeakEditableTabHandle {
+            tab_id: self.tab_id.clone(),
+            path: self.path.clone(),
+            page: self.page.downgrade(),
+            view: self.view.downgrade(),
+            buffer: self.buffer.downgrade(),
+            baseline_text: Rc::downgrade(&self.baseline_text),
+            baseline_char_count: Rc::downgrade(&self.baseline_char_count),
+            suppress_changed: Rc::downgrade(&self.suppress_changed),
+            save_btn: self.save_btn.downgrade(),
+            undo_btn: self.undo_btn.downgrade(),
+            redo_btn: self.redo_btn.downgrade(),
+            search_btn: self.search_btn.downgrade(),
+            search: self.search.downgrade(),
+            markdown: self.markdown.as_ref().map(MarkdownModeState::downgrade),
+        }
+    }
     pub(super) fn current_text(&self) -> String {
         buffer_text(&self.buffer)
     }
@@ -119,15 +213,26 @@ impl EditableTabHandle {
     }
 
     pub(super) fn save(&self, pane: &PreviewPane) -> bool {
+        self.save_with_state(&pane.tab_state, &pane.event_handler)
+    }
+
+    fn save_with_state(
+        &self,
+        tab_state: &Rc<RefCell<PreviewTabState>>,
+        event_handler: &PreviewEventHandler,
+    ) -> bool {
         let text = buffer_text(&self.buffer);
         match write_editor_file(&self.path, &text) {
             Ok(()) => {
                 self.baseline_char_count.set(self.buffer.char_count());
                 *self.baseline_text.borrow_mut() = text;
-                self.sync_dirty_ui(&pane.tab_state);
+                self.sync_dirty_ui(tab_state);
                 let filename = folder_display_name(&self.path);
-                pane.emit(PreviewEvent::Toast(format!("Сохранено: {filename}")));
-                pane.emit(PreviewEvent::WorkspaceFsChanged { structural: false });
+                emit_preview_event(event_handler, PreviewEvent::Toast(format!("Сохранено: {filename}")));
+                emit_preview_event(
+                    event_handler,
+                    PreviewEvent::WorkspaceFsChanged { structural: false },
+                );
                 true
             }
             Err(err) => {
@@ -136,7 +241,10 @@ impl EditableTabHandle {
                     %err,
                     "failed to save file from preview editor"
                 );
-                pane.emit(PreviewEvent::Toast(format!("Ошибка сохранения: {err}")));
+                emit_preview_event(
+                    event_handler,
+                    PreviewEvent::Toast(format!("Ошибка сохранения: {err}")),
+                );
                 false
             }
         }
@@ -330,43 +438,63 @@ pub(super) fn build_editable_file_view(
         markdown_state = Some(MarkdownModeState {
             code_toggle: code_toggle.clone(),
             rendered_pad: rendered_pad.clone(),
-            cwd: md_cwd,
+            cwd: md_cwd.clone(),
             code_line_numbers: Rc::clone(&pane.code_line_numbers),
             event_handler: Rc::clone(&pane.event_handler),
         });
 
-        let md_st = markdown_state.clone();
-        let buf_for_md = buffer.clone();
-        let view_for_md = view.clone();
-        let search_for_md = search.clone();
-        let undo_for_md = undo_btn.clone();
-        let redo_for_md = redo_btn.clone();
-        let search_btn_for_md = search_btn.clone();
-        let save_btn_for_md = save_btn.clone();
-        let stack_for_md = stack.clone();
+        let pad_w = rendered_pad.downgrade();
+        let md_cwd = md_cwd;
+        let line_nums_w = Rc::downgrade(&pane.code_line_numbers);
+        let eh_w = Rc::downgrade(&pane.event_handler);
+        let buf_for_md = buffer.downgrade();
+        let view_for_md = view.downgrade();
+        let search_for_md = search.downgrade();
+        let undo_for_md = undo_btn.downgrade();
+        let redo_for_md = redo_btn.downgrade();
+        let search_btn_for_md = search_btn.downgrade();
+        let save_btn_for_md = save_btn.downgrade();
+        let stack_for_md = stack.downgrade();
         code_toggle.connect_toggled(move |btn| {
             let in_code = btn.is_active();
-            undo_for_md.set_visible(in_code);
-            redo_for_md.set_visible(in_code);
-            search_btn_for_md.set_visible(in_code);
+            if let Some(w) = undo_for_md.upgrade() {
+                w.set_visible(in_code);
+            }
+            if let Some(w) = redo_for_md.upgrade() {
+                w.set_visible(in_code);
+            }
+            if let Some(w) = search_btn_for_md.upgrade() {
+                w.set_visible(in_code);
+            }
             if in_code {
-                save_btn_for_md.set_visible(true);
-                stack_for_md.set_visible_child_name("code");
-                view_for_md.grab_focus();
-            } else {
-                search_for_md.hide_quietly();
-                save_btn_for_md.set_visible(save_btn_for_md.is_sensitive());
-                if let Some(md) = &md_st {
-                    let current_md = buffer_text(&buf_for_md);
-                    render_markdown_into_pad(
-                        &md.rendered_pad,
-                        &current_md,
-                        md.cwd.clone(),
-                        &md.code_line_numbers,
-                        &md.event_handler,
-                    );
+                if let Some(w) = save_btn_for_md.upgrade() {
+                    w.set_visible(true);
                 }
-                stack_for_md.set_visible_child_name("rendered");
+                if let Some(s) = stack_for_md.upgrade() {
+                    s.set_visible_child_name("code");
+                }
+                if let Some(v) = view_for_md.upgrade() {
+                    v.grab_focus();
+                }
+            } else {
+                if let Some(sr) = search_for_md.upgrade() {
+                    sr.hide_quietly();
+                }
+                if let Some(w) = save_btn_for_md.upgrade() {
+                    w.set_visible(w.is_sensitive());
+                }
+                if let (Some(pad), Some(buf), Some(ln), Some(eh)) = (
+                    pad_w.upgrade(),
+                    buf_for_md.upgrade(),
+                    line_nums_w.upgrade(),
+                    eh_w.upgrade(),
+                ) {
+                    let current_md = buffer_text(&buf);
+                    render_markdown_into_pad(&pad, &current_md, md_cwd.clone(), &ln, &eh);
+                }
+                if let Some(s) = stack_for_md.upgrade() {
+                    s.set_visible_child_name("rendered");
+                }
             }
         });
     } else {
@@ -408,64 +536,83 @@ pub(super) fn build_editable_file_view(
 
 fn wire_editor_signals(handle: &EditableTabHandle, pane: &PreviewPane) {
     {
-        let h = handle.clone();
-        let tab_state = Rc::clone(&pane.tab_state);
+        let hw = handle.downgrade();
+        let tab_state_w = Rc::downgrade(&pane.tab_state);
         handle.buffer.connect_changed(move |_| {
-            if !h.suppress_changed.get() {
+            if let (Some(h), Some(tab_state)) = (hw.upgrade(), tab_state_w.upgrade())
+                && !h.suppress_changed.get()
+            {
                 h.sync_dirty_ui(&tab_state);
             }
         });
     }
 
     {
-        let undo_btn = handle.undo_btn.clone();
+        let undo_btn_w = handle.undo_btn.downgrade();
         handle.buffer.connect_can_undo_notify(move |buf| {
-            undo_btn.set_sensitive(buf.can_undo());
+            if let Some(undo_btn) = undo_btn_w.upgrade() {
+                undo_btn.set_sensitive(buf.can_undo());
+            }
         });
     }
 
     {
-        let redo_btn = handle.redo_btn.clone();
+        let redo_btn_w = handle.redo_btn.downgrade();
         handle.buffer.connect_can_redo_notify(move |buf| {
-            redo_btn.set_sensitive(buf.can_redo());
+            if let Some(redo_btn) = redo_btn_w.upgrade() {
+                redo_btn.set_sensitive(buf.can_redo());
+            }
         });
     }
 
     {
-        let buf = handle.buffer.clone();
-        let view = handle.view.clone();
+        let buf_w = handle.buffer.downgrade();
+        let view_w = handle.view.downgrade();
         handle.undo_btn.connect_clicked(move |_| {
-            if buf.can_undo() {
+            if let Some(buf) = buf_w.upgrade()
+                && buf.can_undo()
+            {
                 buf.undo();
             }
-            view.grab_focus();
+            if let Some(view) = view_w.upgrade() {
+                view.grab_focus();
+            }
         });
     }
 
     {
-        let buf = handle.buffer.clone();
-        let view = handle.view.clone();
+        let buf_w = handle.buffer.downgrade();
+        let view_w = handle.view.downgrade();
         handle.redo_btn.connect_clicked(move |_| {
-            if buf.can_redo() {
+            if let Some(buf) = buf_w.upgrade()
+                && buf.can_redo()
+            {
                 buf.redo();
             }
-            view.grab_focus();
+            if let Some(view) = view_w.upgrade() {
+                view.grab_focus();
+            }
         });
     }
 
     {
-        let h = handle.clone();
+        let hw = handle.downgrade();
         handle.search_btn.connect_clicked(move |_| {
-            h.switch_to_code_mode();
-            h.search.reveal_and_focus();
+            if let Some(h) = hw.upgrade() {
+                h.switch_to_code_mode();
+                h.search.reveal_and_focus();
+            }
         });
     }
 
     {
-        let h = handle.clone();
-        let p = pane.clone();
+        let hw = handle.downgrade();
+        let ts_w = Rc::downgrade(&pane.tab_state);
+        let eh_w = Rc::downgrade(&pane.event_handler);
         handle.save_btn.connect_clicked(move |_| {
-            h.save(&p);
+            if let (Some(h), Some(ts), Some(eh)) = (hw.upgrade(), ts_w.upgrade(), eh_w.upgrade()) {
+                h.save_with_state(&ts, &eh);
+            }
         });
     }
 }

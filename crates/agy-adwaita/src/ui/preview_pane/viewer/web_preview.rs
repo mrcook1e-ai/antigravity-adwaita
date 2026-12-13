@@ -193,11 +193,8 @@ pub(in crate::ui::preview_pane) fn normalize_preview_url(raw: &str) -> Option<St
         return Some(format!("{scheme}://{rest}"));
     }
 
-    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("file://") {
-        let rest = &trimmed[7..];
-        if rest.starts_with('/')
-            || (rest.len() >= 10 && rest[..10].eq_ignore_ascii_case("localhost/"))
-        {
+    if let Some(rest) = strip_ascii_prefix(trimmed, "file://") {
+        if rest.starts_with('/') || strip_ascii_prefix(rest, "localhost/").is_some() {
             return Some(format!("file://{rest}"));
         }
         return None;
@@ -345,11 +342,22 @@ fn count_console_errors(entries: &VecDeque<ConsoleLogEntry>) -> usize {
         .count()
 }
 
+fn strip_ascii_prefix<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
+    let pb = prefix.as_bytes();
+    let ib = input.as_bytes();
+    if ib.get(..pb.len()).is_some_and(|head| head.eq_ignore_ascii_case(pb)) {
+        // SAFETY: `pb` is pure ASCII so `pb.len()` is guaranteed to be a UTF-8 char boundary.
+        Some(&input[pb.len()..])
+    } else {
+        None
+    }
+}
+
 fn split_http_scheme(uri: &str) -> Option<(&'static str, &str)> {
-    if uri.len() >= 7 && uri[..7].eq_ignore_ascii_case("http://") {
-        Some(("http", &uri[7..]))
-    } else if uri.len() >= 8 && uri[..8].eq_ignore_ascii_case("https://") {
-        Some(("https", &uri[8..]))
+    if let Some(rest) = strip_ascii_prefix(uri, "http://") {
+        Some(("http", rest))
+    } else if let Some(rest) = strip_ascii_prefix(uri, "https://") {
+        Some(("https", rest))
     } else {
         None
     }
@@ -449,14 +457,13 @@ fn is_same_explicit_host(uri: &str, explicit_host: Option<&str>) -> bool {
 }
 
 fn decode_file_uri(uri: &str) -> Option<PathBuf> {
-    if uri.len() < 7 || !uri[..7].eq_ignore_ascii_case("file://") {
-        return None;
-    }
-    let rest = &uri[7..];
+    let rest = strip_ascii_prefix(uri, "file://")?;
     let raw_path = if rest.starts_with('/') {
         rest
-    } else if rest.len() >= 10 && rest[..10].eq_ignore_ascii_case("localhost/") {
-        &rest[9..]
+    } else if let Some(after_host) = strip_ascii_prefix(rest, "localhost")
+        && after_host.starts_with('/')
+    {
+        after_host
     } else {
         return None;
     };
@@ -1041,6 +1048,10 @@ fn build_webkit_preview_ui(
     );
 
     load_initial_target(&web_view, initial, allowed_root.as_deref(), event_handler);
+    web_view.connect_destroy(|wv| {
+        wv.stop_loading();
+        wv.terminate_web_process();
+    });
     web_view
 }
 
@@ -2162,6 +2173,31 @@ mod tests {
         assert!(formatted_errors.contains("[WARN] deprecated api (main.js:3)"));
         assert!(
             formatted_errors.contains("[ERROR] ReferenceError: foo is not defined (app.js:14:9)")
+        );
+    }
+
+    #[test]
+    fn non_ascii_utf8_input_never_panics_on_prefix_slicing() {
+        // Multi-byte Cyrillic/emoji characters straddling byte offsets 7..10 must not panic.
+        for sample in [
+            "привет",
+            "поиск.ру",
+            "🚀🎉🔥💡✅",
+            "пример://тест/страница",
+            "file://localhost/привет/мир.html",
+            "FILE://LOCALHOST/тест",
+            "HTTPS://localhost:8443/путь",
+        ] {
+            let _ = normalize_preview_url(sample);
+            let _ = is_allowed_policy_uri(sample, None);
+        }
+        assert_eq!(
+            normalize_preview_url("FILE://localhost/tmp/мир.html").as_deref(),
+            Some("file://localhost/tmp/мир.html")
+        );
+        assert_eq!(
+            super::decode_file_uri("FILE://LOCALHOST/tmp/привет.html"),
+            Some(std::path::PathBuf::from("/tmp/привет.html"))
         );
     }
 }

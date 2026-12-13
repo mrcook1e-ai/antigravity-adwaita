@@ -94,20 +94,27 @@ impl Composer {
             _ => None,
         };
         if let Some(mime) = img_mime {
+            const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
             if !self.supports_image.get() {
                 self.emit_toast("Текущий ACP-агент не поддерживает вложения изображений");
                 return;
             }
-            match std::fs::read(path) {
-                Ok(bytes) if bytes.len() <= 10 * 1024 * 1024 => {
-                    self.add_attachment(ComposerAttachment::Image {
-                        name: folder_display_name(path),
-                        mime_type: mime.to_string(),
-                        bytes,
-                        source_path: Some(path.to_path_buf()),
-                    });
+            match std::fs::metadata(path) {
+                Ok(meta) if meta.len() > MAX_IMAGE_BYTES => {
+                    self.emit_toast("Изображение больше 10 МБ");
                 }
-                Ok(_) => self.emit_toast("Изображение больше 10 МБ"),
+                Ok(_) => match std::fs::read(path) {
+                    Ok(bytes) if bytes.len() <= MAX_IMAGE_BYTES as usize => {
+                        self.add_attachment(ComposerAttachment::Image {
+                            name: folder_display_name(path),
+                            mime_type: mime.to_string(),
+                            bytes,
+                            source_path: Some(path.to_path_buf()),
+                        });
+                    }
+                    Ok(_) => self.emit_toast("Изображение больше 10 МБ"),
+                    Err(err) => self.emit_toast(&format!("Не удалось прочитать изображение: {err}")),
+                },
                 Err(err) => self.emit_toast(&format!("Не удалось прочитать изображение: {err}")),
             }
         } else {

@@ -693,10 +693,16 @@ fn parse_plugin_dir(dir: &Path, scope: CustomizationScope) -> Option<PluginItem>
 }
 
 fn atomic_write_json(path: &Path, content: &str) -> std::io::Result<()> {
+    static NEXT_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
+    let seq = NEXT_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.json");
+    let tmp = path.with_file_name(format!(".{file_name}.{}.{}.tmp", std::process::id(), seq));
     std::fs::write(&tmp, format!("{content}\n"))?;
     std::fs::rename(tmp, path)?;
     Ok(())

@@ -44,12 +44,16 @@ pub(super) fn append_search_toggle_button(meta_bar: &gtk::Box, search: &SearchBa
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
-    let sr = search.clone();
-    search_btn.connect_clicked(move |_| sr.reveal_and_focus());
+    let sw = search.downgrade();
+    search_btn.connect_clicked(move |_| {
+        if let Some(sr) = sw.upgrade() {
+            sr.reveal_and_focus();
+        }
+    });
     meta_bar.append(&search_btn);
 }
 
-pub(super) fn append_copy_button<F: Fn() -> String + 'static>(
+pub(super) fn append_copy_button<F: Fn() -> Option<String> + 'static>(
     meta_bar: &gtk::Box,
     event_handler: &PreviewEventHandler,
     get_text: F,
@@ -62,7 +66,16 @@ pub(super) fn append_copy_button<F: Fn() -> String + 'static>(
         .build();
     let eh_toast = Rc::clone(event_handler);
     copy_btn.connect_clicked(move |_| {
-        let text = get_text();
+        let Some(text) = get_text() else {
+            emit_preview_event(
+                &eh_toast,
+                PreviewEvent::Toast(
+                    "Не удалось скопировать: файл бинарный, отсутствует или больше 512 КБ"
+                        .to_string(),
+                ),
+            );
+            return;
+        };
         if let Some(display) = gdk::Display::default() {
             display.clipboard().set_text(&text);
         }
@@ -186,20 +199,29 @@ pub(super) fn render_markdown_into_pad(
     pad.append(md_view.widget());
 }
 
-pub(super) fn extract_copyable_text(kind: &PreviewObjectKind) -> Option<String> {
+pub(super) fn has_copyable_source(kind: &PreviewObjectKind) -> bool {
+    !matches!(
+        kind,
+        PreviewObjectKind::Image { .. }
+            | PreviewObjectKind::InlineImage { .. }
+            | PreviewObjectKind::SubagentTranscript { .. }
+    )
+}
+
+pub(super) fn read_copyable_text(kind: &PreviewObjectKind) -> Option<String> {
     match kind {
         PreviewObjectKind::Code { code, .. } => Some(code.clone()),
         PreviewObjectKind::CommandOutput { output, .. } => Some(output.clone()),
         PreviewObjectKind::MarkdownText { markdown } => Some(markdown.clone()),
         PreviewObjectKind::Diff { new_text, .. } => Some(new_text.clone()),
         PreviewObjectKind::RawDiff { diff_text, .. } => Some(diff_text.clone()),
-        PreviewObjectKind::File { path } => std::fs::read_to_string(path).ok(),
+        PreviewObjectKind::File { path } => read_editable_text_file(path).ok(),
         PreviewObjectKind::Image { .. }
         | PreviewObjectKind::InlineImage { .. }
         | PreviewObjectKind::SubagentTranscript { .. } => None,
         PreviewObjectKind::WebPreview { url, html_path } => url
             .clone()
-            .or_else(|| html_path.as_ref().and_then(|p| std::fs::read_to_string(p).ok())),
+            .or_else(|| html_path.as_ref().and_then(|p| read_editable_text_file(p).ok())),
         PreviewObjectKind::Mermaid { source, .. } | PreviewObjectKind::Latex { source } => {
             Some(source.clone())
         }

@@ -37,7 +37,49 @@ pub(in crate::ui::preview_pane) struct SearchBarHandle {
     context: sv::SearchContext,
 }
 
+#[derive(Clone)]
+pub(in crate::ui::preview_pane) struct WeakSearchBarHandle {
+    revealer: glib::WeakRef<gtk::Revealer>,
+    entry: glib::WeakRef<gtk::SearchEntry>,
+    count_label: glib::WeakRef<gtk::Label>,
+    prev_btn: glib::WeakRef<gtk::Button>,
+    next_btn: glib::WeakRef<gtk::Button>,
+    view: glib::WeakRef<sv::View>,
+    buffer: glib::WeakRef<sv::Buffer>,
+    settings: glib::WeakRef<sv::SearchSettings>,
+    context: glib::WeakRef<sv::SearchContext>,
+}
+
+impl WeakSearchBarHandle {
+    pub(super) fn upgrade(&self) -> Option<SearchBarHandle> {
+        Some(SearchBarHandle {
+            revealer: self.revealer.upgrade()?,
+            entry: self.entry.upgrade()?,
+            count_label: self.count_label.upgrade()?,
+            prev_btn: self.prev_btn.upgrade()?,
+            next_btn: self.next_btn.upgrade()?,
+            view: self.view.upgrade()?,
+            buffer: self.buffer.upgrade()?,
+            settings: self.settings.upgrade()?,
+            context: self.context.upgrade()?,
+        })
+    }
+}
+
 impl SearchBarHandle {
+    pub(in crate::ui::preview_pane) fn downgrade(&self) -> WeakSearchBarHandle {
+        WeakSearchBarHandle {
+            revealer: self.revealer.downgrade(),
+            entry: self.entry.downgrade(),
+            count_label: self.count_label.downgrade(),
+            prev_btn: self.prev_btn.downgrade(),
+            next_btn: self.next_btn.downgrade(),
+            view: self.view.downgrade(),
+            buffer: self.buffer.downgrade(),
+            settings: self.settings.downgrade(),
+            context: self.context.downgrade(),
+        }
+    }
     pub(super) fn new(view: sv::View, buffer: sv::Buffer) -> Self {
         let settings = sv::SearchSettings::new();
         settings.set_wrap_around(true);
@@ -133,8 +175,11 @@ impl SearchBarHandle {
         close_btn: &gtk::Button,
     ) {
         {
-            let h = self.clone();
+            let hw = self.downgrade();
             self.entry.connect_search_changed(move |entry| {
+                let Some(h) = hw.upgrade() else {
+                    return;
+                };
                 let query = entry.text().to_string();
                 if query.is_empty() {
                     h.settings.set_search_text(None);
@@ -149,15 +194,20 @@ impl SearchBarHandle {
         }
 
         {
-            let h = self.clone();
+            let hw = self.downgrade();
             self.context.connect_occurrences_count_notify(move |_| {
-                h.sync_counter();
+                if let Some(h) = hw.upgrade() {
+                    h.sync_counter();
+                }
             });
         }
 
         {
-            let h = self.clone();
+            let hw = self.downgrade();
             self.buffer.connect_mark_set(move |_buf, _iter, mark| {
+                let Some(h) = hw.upgrade() else {
+                    return;
+                };
                 if !h.revealer.reveals_child() {
                     return;
                 }
@@ -168,18 +218,29 @@ impl SearchBarHandle {
         }
 
         {
-            let h = self.clone();
-            self.next_btn.connect_clicked(move |_| h.jump_next());
+            let hw = self.downgrade();
+            self.next_btn.connect_clicked(move |_| {
+                if let Some(h) = hw.upgrade() {
+                    h.jump_next();
+                }
+            });
         }
 
         {
-            let h = self.clone();
-            self.prev_btn.connect_clicked(move |_| h.jump_prev());
+            let hw = self.downgrade();
+            self.prev_btn.connect_clicked(move |_| {
+                if let Some(h) = hw.upgrade() {
+                    h.jump_prev();
+                }
+            });
         }
 
         {
-            let h = self.clone();
+            let hw = self.downgrade();
             case_btn.connect_toggled(move |btn| {
+                let Some(h) = hw.upgrade() else {
+                    return;
+                };
                 h.settings.set_case_sensitive(btn.is_active());
                 if !h.entry.text().is_empty() {
                     h.jump_from_selection_start();
@@ -189,27 +250,36 @@ impl SearchBarHandle {
         }
 
         {
-            let h = self.clone();
-            close_btn.connect_clicked(move |_| h.hide_and_focus_editor());
+            let hw = self.downgrade();
+            close_btn.connect_clicked(move |_| {
+                if let Some(h) = hw.upgrade() {
+                    h.hide_and_focus_editor();
+                }
+            });
         }
 
         {
-            let h = self.clone();
-            self.entry
-                .connect_stop_search(move |_| h.hide_and_focus_editor());
+            let hw = self.downgrade();
+            self.entry.connect_stop_search(move |_| {
+                if let Some(h) = hw.upgrade() {
+                    h.hide_and_focus_editor();
+                }
+            });
         }
 
         // Capture Enter / Shift+Enter inside the SearchEntry and Escape anywhere in the bar.
         {
-            let h = self.clone();
+            let hw = self.downgrade();
             let entry_ctrl = gtk::EventControllerKey::new();
             entry_ctrl.set_propagation_phase(gtk::PropagationPhase::Capture);
             entry_ctrl.connect_key_pressed(move |_, key, _, mods| {
                 if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) {
-                    if mods.contains(gdk::ModifierType::SHIFT_MASK) {
-                        h.jump_prev();
-                    } else {
-                        h.jump_next();
+                    if let Some(h) = hw.upgrade() {
+                        if mods.contains(gdk::ModifierType::SHIFT_MASK) {
+                            h.jump_prev();
+                        } else {
+                            h.jump_next();
+                        }
                     }
                     return glib::Propagation::Stop;
                 }
@@ -219,12 +289,14 @@ impl SearchBarHandle {
         }
 
         {
-            let h = self.clone();
+            let hw = self.downgrade();
             let bar_ctrl = gtk::EventControllerKey::new();
             bar_ctrl.set_propagation_phase(gtk::PropagationPhase::Capture);
             bar_ctrl.connect_key_pressed(move |_, key, _, _| {
                 if key == gdk::Key::Escape {
-                    h.hide_and_focus_editor();
+                    if let Some(h) = hw.upgrade() {
+                        h.hide_and_focus_editor();
+                    }
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed

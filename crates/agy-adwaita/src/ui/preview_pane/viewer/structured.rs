@@ -1,10 +1,13 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk4 as gtk;
 use gtk::gdk;
+use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
@@ -17,6 +20,60 @@ use super::search::SearchBarHandle;
 const MAX_CSV_STORED_ROWS: usize = 5_000;
 const MAX_CSV_DISPLAY_ROWS: usize = 500;
 const MAX_RENDERED_TREE_NODES: usize = 1_500;
+const STRUCTURED_SEARCH_DEBOUNCE_MS: u64 = 120;
+
+fn contains_prelowered(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_empty() {
+        return false;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let nb = needle_lower.as_bytes();
+        let hb = haystack.as_bytes();
+        if nb.len() > hb.len() {
+            return false;
+        }
+        return hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
+fn wire_debounced_search_changed(
+    search_entry: &gtk::SearchEntry,
+    lifecycle_owner: &impl IsA<gtk::Widget>,
+    callback: Rc<dyn Fn()>,
+) {
+    let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    {
+        let timer_ref = Rc::clone(&timer);
+        let cb = Rc::clone(&callback);
+        search_entry.connect_search_changed(move |_| {
+            if let Some(id) = timer_ref.borrow_mut().take() {
+                id.remove();
+            }
+            let cb_run = Rc::clone(&cb);
+            let timer_clear = Rc::downgrade(&timer_ref);
+            let id = glib::timeout_add_local_once(
+                Duration::from_millis(STRUCTURED_SEARCH_DEBOUNCE_MS),
+                move || {
+                    if let Some(t) = timer_clear.upgrade() {
+                        t.borrow_mut().take();
+                    }
+                    cb_run();
+                },
+            );
+            *timer_ref.borrow_mut() = Some(id);
+        });
+    }
+    let timer_destroy = Rc::clone(&timer);
+    lifecycle_owner.connect_destroy(move |_| {
+        if let Some(id) = timer_destroy.borrow_mut().take() {
+            id.remove();
+        }
+    });
+}
 
 pub(in crate::ui::preview_pane) fn is_csv_extension(path: &Path) -> bool {
     path.extension()
@@ -288,6 +345,68 @@ pub(in crate::ui::preview_pane) struct StructuredNode {
     pub children: Vec<StructuredNode>,
 }
 
+impl StructuredNode {
+    fn to_json_value(&self) -> serde_json::Value {
+        match self.kind {
+            NodeKind::Null => serde_json::Value::Null,
+            NodeKind::Bool => serde_json::Value::Bool(self.raw_value == "true"),
+            NodeKind::Number => {
+                if let Ok(i) = self.raw_value.parse::<i64>() {
+                    serde_json::Value::Number(i.into())
+                } else if let Ok(u) = self.raw_value.parse::<u64>() {
+                    serde_json::Value::Number(u.into())
+                } else if let Ok(f) = self.raw_value.parse::<f64>()
+                    && let Some(n) = serde_json::Number::from_f64(f)
+                {
+                    serde_json::Value::Number(n)
+                } else {
+                    serde_json::Value::String(self.raw_value.clone())
+                }
+            }
+            NodeKind::String => serde_json::Value::String(self.raw_value.clone()),
+            NodeKind::Array => serde_json::Value::Array(
+                self.children.iter().map(StructuredNode::to_json_value).collect(),
+            ),
+            NodeKind::Object => {
+                let mut map = serde_json::Map::with_capacity(self.children.len());
+                for ch in &self.children {
+                    map.insert(ch.key.clone(), ch.to_json_value());
+                }
+                serde_json::Value::Object(map)
+            }
+        }
+    }
+
+    fn format_copy_value(&self) -> String {
+        match self.kind {
+            NodeKind::Object | NodeKind::Array => {
+                serde_json::to_string_pretty(&self.to_json_value())
+                    .unwrap_or_else(|_| self.summary.clone())
+            }
+            _ => self.raw_value.clone(),
+        }
+    }
+}
+
+fn find_node_by_json_path<'a>(
+    node: &'a StructuredNode,
+    target_path: &str,
+) -> Option<&'a StructuredNode> {
+    if node.json_path == target_path {
+        return Some(node);
+    }
+    let rest = target_path.strip_prefix(&node.json_path)?;
+    if !rest.is_empty() && !rest.starts_with('.') && !rest.starts_with('[') {
+        return None;
+    }
+    for child in &node.children {
+        if let Some(found) = find_node_by_json_path(child, target_path) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn format_child_json_path(parent_path: &str, key: &str) -> String {
     let is_ident = !key.is_empty()
         && key
@@ -370,12 +489,12 @@ fn serde_value_to_node(key: String, json_path: String, val: &serde_json::Value) 
             } else {
                 format!("[{}]", children.len())
             };
-            let raw_value = serde_json::to_string_pretty(val).unwrap_or_else(|_| summary.clone());
             StructuredNode {
                 key,
                 kind: NodeKind::Array,
                 summary,
-                raw_value,
+                // Keep container raw_value empty; serialize lazily on copy click.
+                raw_value: String::new(),
                 json_path,
                 children,
             }
@@ -396,12 +515,11 @@ fn serde_value_to_node(key: String, json_path: String, val: &serde_json::Value) 
             } else {
                 format!("{{{}}}", children.len())
             };
-            let raw_value = serde_json::to_string_pretty(val).unwrap_or_else(|_| summary.clone());
             StructuredNode {
                 key,
                 kind: NodeKind::Object,
                 summary,
-                raw_value,
+                raw_value: String::new(),
                 json_path,
                 children,
             }
@@ -478,13 +596,11 @@ impl YamlVal {
                 } else {
                     format!("[{}]", children.len())
                 };
-                let raw_value = serde_json::to_string_pretty(&self.to_json_lossy())
-                    .unwrap_or_else(|_| summary.clone());
                 StructuredNode {
                     key,
                     kind: NodeKind::Array,
                     summary,
-                    raw_value,
+                    raw_value: String::new(),
                     json_path,
                     children,
                 }
@@ -501,45 +617,14 @@ impl YamlVal {
                 } else {
                     format!("{{{}}}", children.len())
                 };
-                let raw_value = serde_json::to_string_pretty(&self.to_json_lossy())
-                    .unwrap_or_else(|_| summary.clone());
                 StructuredNode {
                     key,
                     kind: NodeKind::Object,
                     summary,
-                    raw_value,
+                    raw_value: String::new(),
                     json_path,
                     children,
                 }
-            }
-        }
-    }
-
-    fn to_json_lossy(&self) -> serde_json::Value {
-        match self {
-            YamlVal::Null => serde_json::Value::Null,
-            YamlVal::Bool(b) => serde_json::Value::Bool(*b),
-            YamlVal::Number(n) => {
-                if let Ok(i) = n.parse::<i64>() {
-                    serde_json::Value::Number(i.into())
-                } else if let Ok(f) = n.parse::<f64>()
-                    && let Some(num) = serde_json::Number::from_f64(f)
-                {
-                    serde_json::Value::Number(num)
-                } else {
-                    serde_json::Value::String(n.clone())
-                }
-            }
-            YamlVal::String(s) => serde_json::Value::String(s.clone()),
-            YamlVal::Seq(items) => {
-                serde_json::Value::Array(items.iter().map(YamlVal::to_json_lossy).collect())
-            }
-            YamlVal::Map(entries) => {
-                let mut map = serde_json::Map::new();
-                for (k, v) in entries {
-                    map.insert(k.clone(), v.to_json_lossy());
-                }
-                serde_json::Value::Object(map)
             }
         }
     }
@@ -1500,7 +1585,7 @@ pub(in crate::ui::preview_pane) fn build_csv_viewer(
     let rebuild_grid: Rc<dyn Fn()> = {
         let table_state = Rc::clone(&table_state);
         let sort_state = Rc::clone(&sort_state);
-        let search_entry = search_entry.clone();
+        let search_weak = search_entry.downgrade();
         let stats_pill = stats_pill.clone();
         let trunc_banner = trunc_banner.clone();
         let grid_host = grid_host.clone();
@@ -1526,14 +1611,17 @@ pub(in crate::ui::preview_pane) fn build_csv_viewer(
                     return;
                 }
 
-                let query = search_entry.text().trim().to_lowercase();
+                let query = search_weak
+                    .upgrade()
+                    .map(|e| e.text().trim().to_lowercase())
+                    .unwrap_or_default();
                 let mut indices: Vec<usize> = tbl
                     .rows
                     .iter()
                     .enumerate()
                     .filter(|(_, row)| {
                         query.is_empty()
-                            || row.iter().any(|cell| cell.to_lowercase().contains(&query))
+                            || row.iter().any(|cell| contains_prelowered(cell, &query))
                     })
                     .map(|(i, _)| i)
                     .collect();
@@ -1661,10 +1749,7 @@ pub(in crate::ui::preview_pane) fn build_csv_viewer(
 
     rebuild_grid();
 
-    {
-        let rb = Rc::clone(&rebuild_grid);
-        search_entry.connect_search_changed(move |_| rb());
-    }
+    wire_debounced_search_changed(&search_entry, &grid_host, Rc::clone(&rebuild_grid));
 
     wire_code_toggle_and_search(
         &stack,
@@ -1838,7 +1923,7 @@ pub(in crate::ui::preview_pane) fn build_json_yaml_viewer(
     let rebuild_tree: Rc<dyn Fn()> = {
         let parsed_state = Rc::clone(&parsed_state);
         let toggles = Rc::clone(&toggles);
-        let search_entry = search_entry.clone();
+        let search_weak = search_entry.downgrade();
         let error_banner = error_banner.clone();
         let err_label = err_label.clone();
         let count_pill = count_pill.clone();
@@ -1859,9 +1944,16 @@ pub(in crate::ui::preview_pane) fn build_json_yaml_viewer(
                 }
                 Ok(root) => {
                     error_banner.set_visible(false);
-                    let query = search_entry.text().trim().to_lowercase();
-                    let filtered = filter_structured_node(root, &query);
-                    let Some(display_root) = filtered else {
+                    let query = search_weak
+                        .upgrade()
+                        .map(|e| e.text().trim().to_lowercase())
+                        .unwrap_or_default();
+                    let display_root: Option<Cow<'_, StructuredNode>> = if query.is_empty() {
+                        Some(Cow::Borrowed(root))
+                    } else {
+                        filter_structured_node(root, &query).map(Cow::Owned)
+                    };
+                    let Some(display_root) = display_root else {
                         count_pill.set_label("0 узлов");
                         tree_host.append(
                             &gtk::Label::builder()
@@ -1873,16 +1965,17 @@ pub(in crate::ui::preview_pane) fn build_json_yaml_viewer(
                         return;
                     };
 
-                    let total_nodes = count_tree_nodes(&display_root);
+                    let total_nodes = count_tree_nodes(display_root.as_ref());
                     let mut rendered_count = 0usize;
                     let mut toggles_acc = Vec::new();
                     let expand_all = !query.is_empty();
                     let root_widget = build_tree_node_widget(
-                        &display_root,
+                        display_root.as_ref(),
                         0,
                         expand_all,
                         &mut rendered_count,
                         &mut toggles_acc,
+                        &parsed_state,
                         &eh,
                     );
                     *toggles.borrow_mut() = toggles_acc;
@@ -1911,9 +2004,12 @@ pub(in crate::ui::preview_pane) fn build_json_yaml_viewer(
 
     rebuild_tree();
 
+    wire_debounced_search_changed(&search_entry, &tree_host, Rc::clone(&rebuild_tree));
     {
-        let rb = Rc::clone(&rebuild_tree);
-        search_entry.connect_search_changed(move |_| rb());
+        let toggles_destroy = Rc::clone(&toggles);
+        tree_host.connect_destroy(move |_| {
+            toggles_destroy.borrow_mut().clear();
+        });
     }
     {
         let toggles = Rc::clone(&toggles);
@@ -2029,9 +2125,10 @@ fn filter_structured_node(node: &StructuredNode, query_lower: &str) -> Option<St
     if query_lower.is_empty() {
         return Some(node.clone());
     }
-    let self_matches = node.key.to_lowercase().contains(query_lower)
-        || node.raw_value.to_lowercase().contains(query_lower)
-        || node.json_path.to_lowercase().contains(query_lower);
+    let is_container = matches!(node.kind, NodeKind::Object | NodeKind::Array);
+    let self_matches = contains_prelowered(&node.key, query_lower)
+        || (!is_container && contains_prelowered(&node.raw_value, query_lower))
+        || contains_prelowered(&node.json_path, query_lower);
 
     if self_matches && node.children.is_empty() {
         return Some(node.clone());
@@ -2070,6 +2167,7 @@ fn build_tree_node_widget(
     expand_all: bool,
     rendered_count: &mut usize,
     toggles: &mut Vec<TreeNodeToggle>,
+    parsed_state: &Rc<RefCell<Result<StructuredNode, String>>>,
     event_handler: &PreviewEventHandler,
 ) -> gtk::Box {
     *rendered_count += 1;
@@ -2125,7 +2223,9 @@ fn build_tree_node_widget(
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .css_classes(["caption", "monospace", value_css_class(node.kind)])
         .build();
-    if node.raw_value.chars().count() > 48 || node.raw_value.contains('\n') {
+    if !matches!(node.kind, NodeKind::Object | NodeKind::Array)
+        && (node.raw_value.chars().count() > 48 || node.raw_value.contains('\n'))
+    {
         val_lbl.set_tooltip_text(Some(&node.raw_value));
     }
     row.append(&val_lbl);
@@ -2136,7 +2236,28 @@ fn build_tree_node_widget(
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn", "structured-row-action"])
         .build();
-    {
+    if matches!(node.kind, NodeKind::Object | NodeKind::Array) {
+        let weak_parsed = Rc::downgrade(parsed_state);
+        let jp = node.json_path.clone();
+        let fallback_summary = node.summary.clone();
+        let eh = Rc::clone(event_handler);
+        copy_val_btn.connect_clicked(move |_| {
+            let copied = weak_parsed
+                .upgrade()
+                .and_then(|ps| {
+                    ps.borrow()
+                        .as_ref()
+                        .ok()
+                        .and_then(|root| find_node_by_json_path(root, &jp))
+                        .map(StructuredNode::format_copy_value)
+                })
+                .unwrap_or_else(|| fallback_summary.clone());
+            if let Some(display) = gdk::Display::default() {
+                display.clipboard().set_text(&copied);
+            }
+            emit_preview_event(&eh, PreviewEvent::Toast("Значение скопировано".to_string()));
+        });
+    } else {
         let raw_val = node.raw_value.clone();
         let eh = Rc::clone(event_handler);
         copy_val_btn.connect_clicked(move |_| {
@@ -2186,6 +2307,7 @@ fn build_tree_node_widget(
                 expand_all,
                 rendered_count,
                 toggles,
+                parsed_state,
                 event_handler,
             ));
         }
@@ -2392,5 +2514,47 @@ prod:
         assert_eq!(compare_csv_cells("10.5", "2.1"), Ordering::Greater);
         assert_eq!(compare_csv_cells("alpha", "Beta"), Ordering::Less);
         assert_eq!(compare_csv_cells("", "a"), Ordering::Greater);
+    }
+
+    #[test]
+    fn container_nodes_defer_pretty_serialization_and_resolve_by_json_path() {
+        let src = r#"{"a": {"nested": [1, true, "x"]}, "ab": "keep_separate"}"#;
+        let root = parse_json_tree(src).unwrap();
+        assert_eq!(root.raw_value, "");
+        assert_eq!(root.children[0].raw_value, "");
+
+        let found_a = super::find_node_by_json_path(&root, "$.a").unwrap();
+        assert_eq!(found_a.key, "a");
+        let copied = found_a.format_copy_value();
+        let reparsed: serde_json::Value = serde_json::from_str(&copied).unwrap();
+        assert_eq!(reparsed["nested"][1], serde_json::json!(true));
+
+        let found_ab = super::find_node_by_json_path(&root, "$.ab").unwrap();
+        assert_eq!(found_ab.format_copy_value(), "keep_separate");
+    }
+
+    #[test]
+    fn filters_structured_tree_and_large_json_without_quadratic_raw_values() {
+        let mut items = String::from("[");
+        for i in 0..2_000 {
+            if i > 0 {
+                items.push(',');
+            }
+            items.push_str(&format!(
+                "{{\"id\":{i},\"label\":\"row_{i}\",\"tag\":\"Привет\"}}"
+            ));
+        }
+        items.push(']');
+
+        let root = parse_json_tree(&items).unwrap();
+        assert_eq!(root.raw_value, "");
+        assert!(root.children.iter().all(|c| c.raw_value.is_empty()));
+
+        let matched = super::filter_structured_node(&root, "row_1999").unwrap();
+        assert_eq!(matched.children.len(), 1);
+        assert_eq!(matched.children[0].key, "[1999]");
+
+        let cyrillic = super::filter_structured_node(&root, "привет").unwrap();
+        assert_eq!(cyrillic.children.len(), 2_000);
     }
 }

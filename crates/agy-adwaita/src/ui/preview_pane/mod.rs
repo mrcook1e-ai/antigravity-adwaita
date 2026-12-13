@@ -173,7 +173,8 @@ pub struct PreviewPane {
     pub(super) agent_subagents_hdr: gtk::Label,
     pub(super) agent_subagents_list: gtk::ListBox,
     pub(super) agent_subagents: Rc<RefCell<Vec<SubagentItem>>>,
-    pub(super) agent_state_fingerprint: Rc<RefCell<Option<u64>>>,
+    pub(in crate::ui::preview_pane) agent_dispatch:
+        Rc<RefCell<Option<agent_panel::AgentPanelCallbacks>>>,
     pub(in crate::ui::preview_pane) terminal_panel: terminal::TerminalPanel,
     pub(super) items: Rc<RefCell<Vec<PreviewItem>>>,
     pub(super) code_line_numbers: Rc<Cell<bool>>,
@@ -261,7 +262,7 @@ impl PreviewPane {
             agent_subagents_hdr: agent_widgets.subagents_hdr.clone(),
             agent_subagents_list: agent_widgets.subagents_list.clone(),
             agent_subagents: Rc::clone(&agent_subagents),
-            agent_state_fingerprint: Rc::new(RefCell::new(None)),
+            agent_dispatch: Rc::new(RefCell::new(None)),
             terminal_panel,
             items: Rc::new(RefCell::new(Vec::new())),
             code_line_numbers,
@@ -271,6 +272,21 @@ impl PreviewPane {
         wire_resize_handle(&shell_widgets.resize_handle, &event_handler);
         pane.wire_shell_controls(&mode_btn);
         pane.wire_preview_tabs(&preview_widgets);
+
+        {
+            let pane_show = pane.clone();
+            let pane_badge = pane.clone();
+            *pane.agent_dispatch.borrow_mut() = Some(agent_panel::AgentPanelCallbacks {
+                show_item: Rc::new(move |item| pane_show.show_item(item)),
+                set_badge: Rc::new(move |count| {
+                    pane_badge.set_module_badge(RightModuleId::Agent, count);
+                }),
+            });
+            let dispatch_destroy = Rc::clone(&pane.agent_dispatch);
+            pane.root.connect_destroy(move |_| {
+                *dispatch_destroy.borrow_mut() = None;
+            });
+        }
 
         agent_panel::wire_agent_panel(&agent_widgets, &pane, &agent_subagents, &event_handler);
         objects::wire_objects_panel(&objects_widgets, &pane);

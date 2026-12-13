@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gtk4 as gtk;
 use gtk::prelude::*;
@@ -142,6 +142,60 @@ pub(super) struct PtyTab {
     event_handler: PreviewEventHandler,
 }
 
+#[derive(Clone)]
+struct WeakPtyTab {
+    page: glib::WeakRef<adw::TabPage>,
+    terminal: glib::WeakRef<vte4::Terminal>,
+    cwd: Weak<RefCell<PathBuf>>,
+    initial_cwd: PathBuf,
+    workspace_cwd: Weak<RefCell<PathBuf>>,
+    worktree_branch: Option<String>,
+    exited_code: Weak<Cell<Option<i32>>>,
+    exit_bar: glib::WeakRef<gtk::Revealer>,
+    exit_label: glib::WeakRef<gtk::Label>,
+    spawn_gen: Weak<Cell<u64>>,
+    suppress_exit_signal: Weak<Cell<bool>>,
+    event_handler: Weak<RefCell<Option<Rc<dyn Fn(PreviewEvent)>>>>,
+}
+
+impl PtyTab {
+    fn downgrade(&self) -> WeakPtyTab {
+        WeakPtyTab {
+            page: self.page.downgrade(),
+            terminal: self.terminal.downgrade(),
+            cwd: Rc::downgrade(&self.cwd),
+            initial_cwd: self.initial_cwd.clone(),
+            workspace_cwd: Rc::downgrade(&self.workspace_cwd),
+            worktree_branch: self.worktree_branch.clone(),
+            exited_code: Rc::downgrade(&self.exited_code),
+            exit_bar: self.exit_bar.downgrade(),
+            exit_label: self.exit_label.downgrade(),
+            spawn_gen: Rc::downgrade(&self.spawn_gen),
+            suppress_exit_signal: Rc::downgrade(&self.suppress_exit_signal),
+            event_handler: Rc::downgrade(&self.event_handler),
+        }
+    }
+}
+
+impl WeakPtyTab {
+    fn upgrade(&self) -> Option<PtyTab> {
+        Some(PtyTab {
+            page: self.page.upgrade()?,
+            terminal: self.terminal.upgrade()?,
+            cwd: self.cwd.upgrade()?,
+            initial_cwd: self.initial_cwd.clone(),
+            workspace_cwd: self.workspace_cwd.upgrade()?,
+            worktree_branch: self.worktree_branch.clone(),
+            exited_code: self.exited_code.upgrade()?,
+            exit_bar: self.exit_bar.upgrade()?,
+            exit_label: self.exit_label.upgrade()?,
+            spawn_gen: self.spawn_gen.upgrade()?,
+            suppress_exit_signal: self.suppress_exit_signal.upgrade()?,
+            event_handler: self.event_handler.upgrade()?,
+        })
+    }
+}
+
 impl PtyTab {
     pub(super) fn new(
         tab_view: &adw::TabView,
@@ -268,9 +322,11 @@ impl PtyTab {
 
         // Ctrl+Shift+C -> copy selection (Ctrl+C passes untouched to PTY!)
         {
-            let tab = self.clone();
+            let tab_w = self.downgrade();
             let act = gtk::CallbackAction::new(move |_, _| {
-                tab.copy_selection();
+                if let Some(tab) = tab_w.upgrade() {
+                    tab.copy_selection();
+                }
                 glib::Propagation::Stop
             });
             ctrl.add_shortcut(gtk::Shortcut::new(
@@ -280,9 +336,11 @@ impl PtyTab {
         }
         // Ctrl+Shift+V -> paste clipboard
         {
-            let tab = self.clone();
+            let tab_w = self.downgrade();
             let act = gtk::CallbackAction::new(move |_, _| {
-                tab.paste_clipboard();
+                if let Some(tab) = tab_w.upgrade() {
+                    tab.paste_clipboard();
+                }
                 glib::Propagation::Stop
             });
             ctrl.add_shortcut(gtk::Shortcut::new(
@@ -304,10 +362,12 @@ impl PtyTab {
         }
         // Font zoom shortcuts
         {
-            let term = self.terminal.clone();
+            let term_w = self.terminal.downgrade();
             let act = gtk::CallbackAction::new(move |_, _| {
-                let next = (term.font_scale() + 0.1).min(2.2);
-                term.set_font_scale(next);
+                if let Some(term) = term_w.upgrade() {
+                    let next = (term.font_scale() + 0.1).min(2.2);
+                    term.set_font_scale(next);
+                }
                 glib::Propagation::Stop
             });
             ctrl.add_shortcut(gtk::Shortcut::new(
@@ -316,10 +376,12 @@ impl PtyTab {
             ));
         }
         {
-            let term = self.terminal.clone();
+            let term_w = self.terminal.downgrade();
             let act = gtk::CallbackAction::new(move |_, _| {
-                let next = (term.font_scale() - 0.1).max(0.6);
-                term.set_font_scale(next);
+                if let Some(term) = term_w.upgrade() {
+                    let next = (term.font_scale() - 0.1).max(0.6);
+                    term.set_font_scale(next);
+                }
                 glib::Propagation::Stop
             });
             ctrl.add_shortcut(gtk::Shortcut::new(
@@ -328,9 +390,11 @@ impl PtyTab {
             ));
         }
         {
-            let term = self.terminal.clone();
+            let term_w = self.terminal.downgrade();
             let act = gtk::CallbackAction::new(move |_, _| {
-                term.set_font_scale(1.0);
+                if let Some(term) = term_w.upgrade() {
+                    term.set_font_scale(1.0);
+                }
                 glib::Propagation::Stop
             });
             ctrl.add_shortcut(gtk::Shortcut::new(
@@ -348,27 +412,43 @@ impl PtyTab {
         let copy_act = gio::SimpleAction::new("copy", None);
         copy_act.set_enabled(self.terminal.has_selection());
         {
-            let tab = self.clone();
-            copy_act.connect_activate(move |_, _| tab.copy_selection());
+            let tab_w = self.downgrade();
+            copy_act.connect_activate(move |_, _| {
+                if let Some(tab) = tab_w.upgrade() {
+                    tab.copy_selection();
+                }
+            });
         }
 
         let paste_act = gio::SimpleAction::new("paste", None);
         {
-            let tab = self.clone();
-            paste_act.connect_activate(move |_, _| tab.paste_clipboard());
+            let tab_w = self.downgrade();
+            paste_act.connect_activate(move |_, _| {
+                if let Some(tab) = tab_w.upgrade() {
+                    tab.paste_clipboard();
+                }
+            });
         }
 
         let send_sel_act = gio::SimpleAction::new("send-selection", None);
         send_sel_act.set_enabled(self.terminal.has_selection());
         {
-            let tab = self.clone();
-            send_sel_act.connect_activate(move |_, _| tab.send_selection_to_chat());
+            let tab_w = self.downgrade();
+            send_sel_act.connect_activate(move |_, _| {
+                if let Some(tab) = tab_w.upgrade() {
+                    tab.send_selection_to_chat();
+                }
+            });
         }
 
         let send_tail_act = gio::SimpleAction::new("send-tail", None);
         {
-            let tab = self.clone();
-            send_tail_act.connect_activate(move |_, _| tab.send_tail_to_chat());
+            let tab_w = self.downgrade();
+            send_tail_act.connect_activate(move |_, _| {
+                if let Some(tab) = tab_w.upgrade() {
+                    tab.send_tail_to_chat();
+                }
+            });
         }
 
         let find_act = gio::SimpleAction::new("find", None);
@@ -379,14 +459,22 @@ impl PtyTab {
 
         let clear_act = gio::SimpleAction::new("clear", None);
         {
-            let tab = self.clone();
-            clear_act.connect_activate(move |_, _| tab.clear_buffer());
+            let tab_w = self.downgrade();
+            clear_act.connect_activate(move |_, _| {
+                if let Some(tab) = tab_w.upgrade() {
+                    tab.clear_buffer();
+                }
+            });
         }
 
         let restart_act = gio::SimpleAction::new("restart", None);
         {
-            let tab = self.clone();
-            restart_act.connect_activate(move |_, _| tab.restart_shell());
+            let tab_w = self.downgrade();
+            restart_act.connect_activate(move |_, _| {
+                if let Some(tab) = tab_w.upgrade() {
+                    tab.restart_shell();
+                }
+            });
         }
 
         group.add_action(&copy_act);
@@ -398,12 +486,16 @@ impl PtyTab {
         group.add_action(&restart_act);
         self.terminal.insert_action_group("term", Some(&group));
 
-        let copy_sel_sync = copy_act;
-        let send_sel_sync = send_sel_act;
+        let copy_sel_sync = copy_act.downgrade();
+        let send_sel_sync = send_sel_act.downgrade();
         self.terminal.connect_selection_changed(move |term| {
             let has_sel = term.has_selection();
-            copy_sel_sync.set_enabled(has_sel);
-            send_sel_sync.set_enabled(has_sel);
+            if let Some(act) = copy_sel_sync.upgrade() {
+                act.set_enabled(has_sel);
+            }
+            if let Some(act) = send_sel_sync.upgrade() {
+                act.set_enabled(has_sel);
+            }
         });
 
         let sec_clip = gio::Menu::new();
@@ -434,11 +526,12 @@ impl PtyTab {
         on_close_tab: &Rc<dyn Fn(adw::TabPage)>,
     ) {
         {
-            let tab = self.clone();
+            let tab_w = self.downgrade();
             let cb = Rc::clone(on_state_changed);
             self.terminal
                 .connect_current_directory_uri_changed(move |term| {
-                    if let Some(uri) = term.current_directory_uri()
+                    if let Some(tab) = tab_w.upgrade()
+                        && let Some(uri) = term.current_directory_uri()
                         && let Some(path) = decode_file_uri_path(uri.as_str())
                     {
                         *tab.cwd.borrow_mut() = path;
@@ -452,9 +545,12 @@ impl PtyTab {
             self.terminal.connect_selection_changed(move |_| cb());
         }
         {
-            let tab = self.clone();
+            let tab_w = self.downgrade();
             let cb = Rc::clone(on_state_changed);
             self.terminal.connect_child_exited(move |_term, raw_status| {
+                let Some(tab) = tab_w.upgrade() else {
+                    return;
+                };
                 if tab.suppress_exit_signal.get() {
                     return;
                 }
@@ -468,13 +564,21 @@ impl PtyTab {
             });
         }
         {
-            let tab = self.clone();
-            restart_btn.connect_clicked(move |_| tab.restart_shell());
+            let tab_w = self.downgrade();
+            restart_btn.connect_clicked(move |_| {
+                if let Some(tab) = tab_w.upgrade() {
+                    tab.restart_shell();
+                }
+            });
         }
         {
-            let page = self.page.clone();
+            let page_w = self.page.downgrade();
             let close_cb = Rc::clone(on_close_tab);
-            close_exit_btn.connect_clicked(move |_| close_cb(page.clone()));
+            close_exit_btn.connect_clicked(move |_| {
+                if let Some(page) = page_w.upgrade() {
+                    close_cb(page);
+                }
+            });
         }
     }
 
@@ -506,7 +610,7 @@ impl PtyTab {
         let shell_for_cb = shell.clone();
         let dir_for_cb = spawn_dir_str.clone();
 
-        let tab = self.clone();
+        let tab_w = self.downgrade();
         self.terminal.spawn_async(
             vte4::PtyFlags::DEFAULT,
             Some(&spawn_dir_str),
@@ -517,6 +621,9 @@ impl PtyTab {
             -1,
             gio::Cancellable::NONE,
             move |res| {
+                let Some(tab) = tab_w.upgrade() else {
+                    return;
+                };
                 if tab.spawn_gen.get() != next_gen {
                     return;
                 }
@@ -675,8 +782,11 @@ impl PtyTab {
     }
 
     pub(super) fn shutdown(&self) {
+        self.spawn_gen.set(self.spawn_gen.get().wrapping_add(1));
         self.suppress_exit_signal.set(true);
         self.terminal.set_pty(Option::<&vte4::Pty>::None);
+        self.terminal.insert_action_group("term", gio::ActionGroup::NONE);
+        self.terminal.set_context_menu_model(gio::MenuModel::NONE);
     }
 }
 
