@@ -343,7 +343,7 @@ impl PreviewPane {
         // Compact single-line path & actions strip (filename is already shown in the active tab)
         let meta_bar = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(4)
+            .spacing(8)
             .valign(gtk::Align::Center)
             .css_classes(["workspace-sub-bar", "preview-path-bar"])
             .build();
@@ -356,6 +356,7 @@ impl PreviewPane {
         let path_lbl = gtk::Label::builder()
             .label(path_text)
             .halign(gtk::Align::Start)
+            .xalign(0.0)
             .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
             .tooltip_text(path_text)
@@ -368,6 +369,8 @@ impl PreviewPane {
             && !matches!(
                 item.kind,
                 PreviewObjectKind::File { .. }
+                    | PreviewObjectKind::Diff { .. }
+                    | PreviewObjectKind::RawDiff { .. }
                     | PreviewObjectKind::WebPreview { .. }
                     | PreviewObjectKind::SubagentTranscript { .. }
             )

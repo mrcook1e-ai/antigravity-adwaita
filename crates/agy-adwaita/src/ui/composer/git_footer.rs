@@ -180,10 +180,9 @@ impl Composer {
 
     fn build_branch_selector(&self, repo: &GitRepoInfo) {
         let curr = &repo.current_branch;
-        let icon = gtk::Label::builder()
-            .label("⎇")
-            .css_classes(["dim-label", "caption"])
-            .build();
+        let icon = gtk::Image::from_icon_name("agy-git-branch-symbolic");
+        icon.set_pixel_size(13);
+        icon.add_css_class("dim-label");
         self.branch_box.append(&icon);
 
         let mut list: Vec<String> = repo.branches.clone();

@@ -11,10 +11,14 @@ use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
-use crate::state::{PreviewItem, PreviewObjectKind, SubagentItem, SubagentStatus, truncate_chars};
+use crate::state::{PreviewItem, PreviewObjectKind, SubagentItem, SubagentStatus};
 use crate::transcript::{
     SwarmPlan, TranscriptSummary, discover_child_conversation_id, load_swarm_plan,
     read_transcript_summary_cached,
+};
+use crate::ui::swarm_style::{
+    build_calls_badge, build_icon_action_btn, build_model_pill, build_status_indicator,
+    build_worker_avatar, clean_single_line, worker_color_class_by_index, worker_role_icon,
 };
 
 const LIVE_POLL_INTERVAL_MS: u64 = 1500;
@@ -127,32 +131,54 @@ impl InlineSwarmCard {
             .halign(gtk::Align::Fill)
             .overflow(gtk::Overflow::Hidden)
             .visible(false)
-            .css_classes(["step-capsule", "swarm-inline-card"])
+            .css_classes(["swarm-inline-card"])
             .build();
 
         let header_bar = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(6)
             .valign(gtk::Align::Center)
-            .margin_top(6)
-            .margin_bottom(4)
-            .margin_start(10)
-            .margin_end(8)
             .css_classes(["swarm-card-header"])
             .build();
 
         let toggle_inner = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
+            .spacing(10)
             .valign(gtk::Align::Center)
             .hexpand(true)
             .build();
 
         let spinner = adw::Spinner::new();
+        spinner.set_margin_top(6);
+        spinner.set_margin_bottom(6);
+        spinner.set_margin_start(6);
+        spinner.set_margin_end(6);
+        spinner.set_halign(gtk::Align::Center);
+        spinner.set_valign(gtk::Align::Center);
+        spinner.set_hexpand(true);
+        spinner.set_vexpand(true);
         spinner.set_visible(false);
 
-        let status_icon = gtk::Image::from_icon_name("agy-subagent-symbolic");
-        status_icon.add_css_class("capsule-icon");
+        let status_icon = gtk::Image::from_icon_name("agy-bee-symbolic");
+        status_icon.set_pixel_size(15);
+        status_icon.set_halign(gtk::Align::Center);
+        status_icon.set_valign(gtk::Align::Center);
+        status_icon.set_hexpand(true);
+        status_icon.set_vexpand(true);
+        status_icon.add_css_class("swarm-header-icon");
+
+        let header_badge = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .hexpand(false)
+            .vexpand(false)
+            .width_request(28)
+            .height_request(28)
+            .css_classes(["swarm-header-badge"])
+            .build();
+        header_badge.append(&spinner);
+        header_badge.append(&status_icon);
 
         let title_col = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -191,8 +217,7 @@ impl InlineSwarmCard {
         let chevron = gtk::Image::from_icon_name("agy-chevron-down-symbolic");
         chevron.add_css_class("dim-label");
 
-        toggle_inner.append(&spinner);
-        toggle_inner.append(&status_icon);
+        toggle_inner.append(&header_badge);
         toggle_inner.append(&title_col);
         toggle_inner.append(&progress_pill);
         toggle_inner.append(&chevron);
@@ -209,20 +234,13 @@ impl InlineSwarmCard {
 
         let progress_bar = gtk::ProgressBar::builder()
             .fraction(0.0)
-            .margin_start(10)
-            .margin_end(10)
-            .margin_bottom(6)
-            .css_classes(["swarm-progress-bar"])
+            .css_classes(["swarm-progress-bar", "swarm-card-progress"])
             .build();
 
         let body_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(8)
-            .margin_top(2)
-            .margin_bottom(10)
-            .margin_start(10)
-            .margin_end(10)
-            .css_classes(["step-capsule-body", "swarm-card-body"])
+            .spacing(0)
+            .css_classes(["swarm-card-body"])
             .build();
 
         let revealer = gtk::Revealer::builder()
@@ -234,14 +252,17 @@ impl InlineSwarmCard {
 
         let user_collapsed = Rc::new(Cell::new(false));
         {
-            let rev = revealer.clone();
-            let chev = chevron.clone();
+            let rev = revealer.downgrade();
+            let chev = chevron.downgrade();
             let uc = Rc::clone(&user_collapsed);
             toggle_btn.connect_clicked(move |_| {
-                let next = !rev.reveals_child();
-                rev.set_reveal_child(next);
+                let (Some(rev_w), Some(chev_w)) = (rev.upgrade(), chev.upgrade()) else {
+                    return;
+                };
+                let next = !rev_w.reveals_child();
+                rev_w.set_reveal_child(next);
                 uc.set(!next);
-                chev.set_icon_name(Some(if next {
+                chev_w.set_icon_name(Some(if next {
                     "agy-chevron-down-symbolic"
                 } else {
                     "agy-chevron-right-symbolic"
@@ -502,6 +523,7 @@ impl InlineSwarmCard {
         }
 
         let total = items.len();
+        let all_done = active_count == 0 && failed_count == 0 && done_count == total && total > 0;
         let pill_text = if active_count > 0 {
             format!("{done_count}/{total} · {active_count} активн.")
         } else if failed_count > 0 {
@@ -510,6 +532,17 @@ impl InlineSwarmCard {
             format!("{done_count}/{total} готово")
         };
         self.progress_pill.set_label(&pill_text);
+        self.progress_pill.remove_css_class("swarm-pill-done");
+        self.progress_pill.remove_css_class("swarm-pill-fail");
+        if all_done {
+            self.progress_pill.add_css_class("swarm-pill-done");
+            self.progress_bar.add_css_class("progress-complete");
+        } else {
+            self.progress_bar.remove_css_class("progress-complete");
+            if failed_count > 0 {
+                self.progress_pill.add_css_class("swarm-pill-fail");
+            }
+        }
         self.progress_bar
             .set_fraction((done_count as f64 / total.max(1) as f64).clamp(0.0, 1.0));
 
@@ -517,12 +550,16 @@ impl InlineSwarmCard {
         self.status_icon.set_visible(active_count == 0);
         self.status_icon.remove_css_class("tool-status-ok");
         self.status_icon.remove_css_class("tool-status-fail");
+        self.status_icon.remove_css_class("swarm-bee-tint");
         if active_count == 0 {
             if failed_count > 0 {
                 self.status_icon.set_icon_name(Some("agy-alert-circle-symbolic"));
                 self.status_icon.add_css_class("tool-status-fail");
+            } else if any_swarm {
+                self.status_icon.set_icon_name(Some("agy-bee-symbolic"));
+                self.status_icon.add_css_class("swarm-bee-tint");
             } else {
-                self.status_icon.set_icon_name(Some("agy-subagent-symbolic"));
+                self.status_icon.set_icon_name(Some("agy-robot-symbolic"));
                 self.status_icon.add_css_class("tool-status-ok");
             }
         }
@@ -548,7 +585,7 @@ impl InlineSwarmCard {
                     });
                     if matches_thread {
                         rendered_indices.insert(idx);
-                        matched.push(sa);
+                        matched.push((idx, sa));
                     }
                 }
                 if matched.is_empty() {
@@ -557,14 +594,13 @@ impl InlineSwarmCard {
 
                 let stage_box = gtk::Box::builder()
                     .orientation(gtk::Orientation::Vertical)
-                    .spacing(4)
+                    .spacing(0)
                     .css_classes(["swarm-thread-group"])
                     .build();
 
                 let stage_hdr = gtk::Box::builder()
                     .orientation(gtk::Orientation::Vertical)
                     .spacing(1)
-                    .margin_top(2)
                     .css_classes(["swarm-thread-header"])
                     .build();
                 let st_title = if thread.title.trim().is_empty() {
@@ -572,15 +608,25 @@ impl InlineSwarmCard {
                 } else {
                     thread.title.trim()
                 };
-                stage_hdr.append(
+                let st_title_row = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(5)
+                    .valign(gtk::Align::Center)
+                    .build();
+                let st_ic = gtk::Image::from_icon_name("agy-hexagons-symbolic");
+                st_ic.set_pixel_size(12);
+                st_ic.add_css_class("dim-label");
+                st_title_row.append(&st_ic);
+                st_title_row.append(
                     &gtk::Label::builder()
                         .label(st_title)
                         .halign(gtk::Align::Start)
                         .xalign(0.0)
                         .ellipsize(gtk::pango::EllipsizeMode::End)
-                        .css_classes(["caption", "heading", "dim-label"])
+                        .css_classes(["caption", "dim-label", "task-section-kicker"])
                         .build(),
                 );
+                stage_hdr.append(&st_title_row);
                 if !thread.goal.trim().is_empty() {
                     stage_hdr.append(
                         &gtk::Label::builder()
@@ -589,26 +635,28 @@ impl InlineSwarmCard {
                             .xalign(0.0)
                             .hexpand(true)
                             .width_chars(0)
-                            .wrap(true)
-                            .wrap_mode(gtk::pango::WrapMode::WordChar)
-                            .css_classes(["caption", "dim-label"])
+                            .ellipsize(gtk::pango::EllipsizeMode::End)
+                            .css_classes(["caption", "dim-label", "swarm-thread-goal"])
                             .build(),
                     );
                 }
                 stage_box.append(&stage_hdr);
 
-                for sa in matched {
-                    stage_box.append(&self.build_worker_row(sa, plan.as_ref(), replaying));
+                for (pos, (idx, sa)) in matched.into_iter().enumerate() {
+                    let row = self.build_worker_row(idx, sa, plan.as_ref(), replaying);
+                    if pos > 0 {
+                        row.add_css_class("swarm-worker-row-sep");
+                    }
+                    stage_box.append(&row);
                 }
                 self.body_box.append(&stage_box);
             }
         }
 
-        let remaining: Vec<&SubagentItem> = items
+        let remaining: Vec<(usize, &SubagentItem)> = items
             .iter()
             .enumerate()
             .filter(|(idx, _)| !rendered_indices.contains(idx))
-            .map(|(_, sa)| sa)
             .collect();
         if !remaining.is_empty() {
             if !rendered_indices.is_empty() {
@@ -616,13 +664,16 @@ impl InlineSwarmCard {
                     &gtk::Label::builder()
                         .label("Прочие воркеры")
                         .halign(gtk::Align::Start)
-                        .css_classes(["caption", "heading", "dim-label"])
+                        .css_classes(["caption", "dim-label", "task-section-kicker", "swarm-thread-header"])
                         .build(),
                 );
             }
-            for sa in remaining {
-                self.body_box
-                    .append(&self.build_worker_row(sa, plan.as_ref(), replaying));
+            for (pos, (idx, sa)) in remaining.into_iter().enumerate() {
+                let row = self.build_worker_row(idx, sa, plan.as_ref(), replaying);
+                if pos > 0 {
+                    row.add_css_class("swarm-worker-row-sep");
+                }
+                self.body_box.append(&row);
             }
         }
 
@@ -638,6 +689,7 @@ impl InlineSwarmCard {
 
     fn build_worker_row(
         &self,
+        worker_idx: usize,
         sa: &SubagentItem,
         plan: Option<&SwarmPlan>,
         replaying: bool,
@@ -648,44 +700,28 @@ impl InlineSwarmCard {
             sa.status
         };
 
-        let row = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
-            .valign(gtk::Align::Center)
-            .css_classes(["subagent-corner-row", "swarm-worker-row"])
-            .build();
-
-        match eff_status {
-            SubagentStatus::Running => {
-                row.append(&adw::Spinner::new());
-            }
-            SubagentStatus::Waiting => {
-                let ic = gtk::Image::from_icon_name("agy-player-pause-symbolic");
-                ic.add_css_class("warning");
-                row.append(&ic);
-            }
-            SubagentStatus::Failed => {
-                let ic = gtk::Image::from_icon_name("agy-alert-circle-symbolic");
-                ic.add_css_class("tool-status-fail");
-                row.append(&ic);
-            }
-            SubagentStatus::Killed => {
-                let ic = gtk::Image::from_icon_name("agy-circle-x-symbolic");
-                ic.add_css_class("dim-label");
-                row.append(&ic);
-            }
-            SubagentStatus::Completed => {
-                let ic = gtk::Image::from_icon_name("agy-circle-check-symbolic");
-                ic.add_css_class("tool-status-ok");
-                row.append(&ic);
-            }
-        }
-
         let lookup_key = sa
             .roster_name
             .as_deref()
             .unwrap_or(&sa.role)
             .to_string();
+        let color_class = worker_color_class_by_index(worker_idx);
+        let role_icon = worker_role_icon(sa);
+
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .valign(gtk::Align::Center)
+            .css_classes(["swarm-worker-row", color_class])
+            .build();
+
+        let avatar = build_worker_avatar(
+            role_icon,
+            color_class,
+            matches!(eff_status, SubagentStatus::Running),
+        );
+        row.append(&avatar);
+
         let resolved_cid = sa
             .child_session_id
             .clone()
@@ -712,31 +748,36 @@ impl InlineSwarmCard {
                 .label(&sa.role)
                 .tooltip_text(&sa.role)
                 .halign(gtk::Align::Start)
-                .width_chars(8)
+                .xalign(0.0)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
-                .css_classes(["caption", "heading"])
+                .css_classes(["caption", "heading", "swarm-worker-name", color_class])
                 .build(),
         );
+
+        top.append(&build_status_indicator(eff_status));
+
+        if let Some(calls) = transcript
+            .as_ref()
+            .map(|t| t.total_tool_calls)
+            .filter(|&c| c > 0)
+        {
+            top.append(&build_calls_badge(calls));
+        }
 
         let eff_model = sa
             .model
             .clone()
             .filter(|m| m != "inherit")
             .or_else(|| transcript.as_ref().and_then(|t| t.model.clone()));
-        let badge = match (&sa.type_name, &eff_model) {
-            (Some(k), Some(m)) => Some(format!("{k} · {m}")),
-            (Some(k), None) => Some(k.clone()),
-            (None, Some(m)) => Some(m.clone()),
-            (None, None) if sa.is_swarm => Some("swarm".to_string()),
-            _ => None,
-        };
-        if let Some(badge_txt) = badge {
+        if let Some(m) = eff_model.as_deref() {
+            top.append(&build_model_pill(m));
+        } else if let Some(kind) = sa.type_name.as_deref().filter(|t| !sa.is_swarm && !t.is_empty()) {
             top.append(
                 &gtk::Label::builder()
-                    .label(&badge_txt)
-                    .tooltip_text(&badge_txt)
+                    .label(kind)
+                    .tooltip_text(kind)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .max_width_chars(20)
+                    .max_width_chars(18)
                     .css_classes(["caption", "subagent-type-pill"])
                     .build(),
             );
@@ -750,57 +791,64 @@ impl InlineSwarmCard {
                     .and_then(|r| p.tasks.get(r))
                     .or_else(|| p.tasks.get(&sa.role))
             })
-            .map(|s| s.trim().to_string())
+            .map(|s| clean_single_line(s, 120))
             .filter(|s| !s.is_empty())
             .or_else(|| {
                 sa.prompt_preview
                     .as_deref()
-                    .map(str::trim)
+                    .map(|s| clean_single_line(s, 120))
                     .filter(|s| !s.is_empty())
-                    .map(|s| truncate_chars(s, 86))
             });
 
         if let Some(desc) = task_desc {
             col.append(
                 &gtk::Label::builder()
-                    .label(desc)
+                    .label(&desc)
+                    .tooltip_text(&desc)
                     .halign(gtk::Align::Start)
                     .xalign(0.0)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .css_classes(["caption"])
+                    .css_classes(["caption", "swarm-worker-desc"])
                     .build(),
             );
         }
 
-        let fallback_activity = sa
-            .output_preview
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| truncate_chars(s, 72))
-            .unwrap_or_else(|| match eff_status {
-                SubagentStatus::Running => "Работает в фоне…".to_string(),
-                SubagentStatus::Waiting => "Ожидает ответа…".to_string(),
-                SubagentStatus::Completed => "Готов".to_string(),
-                SubagentStatus::Failed => "Ошибка".to_string(),
-                SubagentStatus::Killed => "Остановлен".to_string(),
-            });
-
-        let activity_text = format_live_activity(transcript.as_ref(), eff_status, &fallback_activity);
-        let activity_lbl = gtk::Label::builder()
-            .label(&activity_text)
-            .halign(gtk::Align::Start)
-            .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .css_classes(if eff_status.is_active() {
-                vec!["caption", "todo-status-active"]
-            } else {
-                vec!["caption", "dim-label"]
-            })
-            .build();
-        col.append(&activity_lbl);
-
+        // Only show a dedicated 3rd live activity line while the worker is actively running
+        // (completed workers already show their tool-call count cleanly on Line 1).
         if eff_status.is_active() {
+            let fallback_activity = sa
+                .output_preview
+                .as_deref()
+                .map(|s| clean_single_line(s, 84))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| match eff_status {
+                    SubagentStatus::Running => "Работает в фоне…".to_string(),
+                    SubagentStatus::Waiting => "Ожидает ответа…".to_string(),
+                    _ => String::new(),
+                });
+
+            let activity_text =
+                format_live_activity(transcript.as_ref(), eff_status, &fallback_activity);
+            let act_row = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(4)
+                .valign(gtk::Align::Center)
+                .build();
+            let act_ic = gtk::Image::from_icon_name("agy-bolt-symbolic");
+            act_ic.set_pixel_size(11);
+            act_ic.add_css_class("todo-status-active");
+            act_row.append(&act_ic);
+
+            let activity_lbl = gtk::Label::builder()
+                .label(&activity_text)
+                .halign(gtk::Align::Start)
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["caption", "todo-status-active"])
+                .build();
+            act_row.append(&activity_lbl);
+            col.append(&act_row);
+
             self.live_targets.borrow_mut().push(LiveActivityTarget {
                 parent_session_id: self.parent_session_id.clone(),
                 lookup_key,
@@ -819,24 +867,12 @@ impl InlineSwarmCard {
             .build();
 
         if let Some(open_prev) = self.on_open_preview.clone() {
-            let log_inner = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(4)
-                .valign(gtk::Align::Center)
-                .build();
-            log_inner.append(&gtk::Image::from_icon_name("agy-eye-symbolic"));
-            log_inner.append(
-                &gtk::Label::builder()
-                    .label("Лог")
-                    .css_classes(["caption"])
-                    .build(),
+            let log_btn = build_icon_action_btn(
+                "agy-eye-symbolic",
+                "Лог",
+                "Открыть живой транскрипт в панели предпросмотра",
+                &["capsule-mini-btn"],
             );
-            let log_btn = gtk::Button::builder()
-                .child(&log_inner)
-                .tooltip_text("Открыть живой транскрипт в панели предпросмотра")
-                .focus_on_click(false)
-                .css_classes(["flat", "capsule-mini-btn", "swarm-action-btn"])
-                .build();
             let item = PreviewItem {
                 id: format!("subagent-transcript:{}", sa.tool_call_id),
                 title: sa.role.clone(),
@@ -845,7 +881,7 @@ impl InlineSwarmCard {
                 } else {
                     "Субагент".into()
                 }),
-                icon_name: "agy-subagent-symbolic",
+                icon_name: role_icon,
                 badge: eff_model.clone().or_else(|| sa.type_name.clone()),
                 kind: PreviewObjectKind::SubagentTranscript {
                     conversation_id: resolved_cid.clone(),
@@ -865,12 +901,12 @@ impl InlineSwarmCard {
         }
 
         if let Some(cid) = resolved_cid {
-            let chat_btn = gtk::Button::builder()
-                .label("Чат →")
-                .tooltip_text(format!("Открыть дочернюю сессию ACP ({cid})"))
-                .focus_on_click(false)
-                .css_classes(["flat", "caption", "subagent-open-btn", "swarm-action-btn"])
-                .build();
+            let chat_btn = build_icon_action_btn(
+                "agy-message-circle-symbolic",
+                "Чат",
+                &format!("Открыть дочернюю сессию ACP ({cid})"),
+                &["subagent-open-btn"],
+            );
             let cb = Rc::clone(&self.on_open_subagent);
             let role_owned = sa.role.clone();
             chat_btn.connect_clicked(move |_| cb(cid.clone(), role_owned.clone()));

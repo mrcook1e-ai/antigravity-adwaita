@@ -65,6 +65,7 @@ pub enum ColorSchemePref {
     Dark,
 }
 
+#[allow(dead_code)]
 impl ColorSchemePref {
     pub fn to_index(self) -> u32 {
         match self {

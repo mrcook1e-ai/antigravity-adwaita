@@ -770,7 +770,9 @@ impl ChatView {
             self.shared.md_callbacks.on_preview.clone(),
         );
         target_box.append(card.widget());
-        self.state.borrow_mut().active_swarm_card = Some(card.clone());
+        let mut st = self.state.borrow_mut();
+        st.active_swarm_card = Some(card.clone());
+        st.swarm_cards.push(card.clone());
         card
     }
 

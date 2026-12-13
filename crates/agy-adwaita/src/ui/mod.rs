@@ -7,4 +7,5 @@ pub mod preferences;
 pub mod preview_pane;
 pub mod sidebar;
 pub mod stats_window;
+pub mod swarm_style;
 pub mod window;

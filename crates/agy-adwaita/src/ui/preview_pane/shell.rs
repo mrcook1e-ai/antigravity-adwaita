@@ -68,8 +68,7 @@ pub(super) fn build_shell_chrome(event_handler: &PreviewEventHandler) -> ShellWi
             let title = gtk::Label::builder()
                 .label(id.title())
                 .visible(false)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .max_width_chars(12)
+                .single_line_mode(true)
                 .css_classes(["caption", "workspace-tab-title"])
                 .build();
             let badge = gtk::Label::builder()

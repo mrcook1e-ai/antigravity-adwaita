@@ -71,8 +71,8 @@ pub fn present_preferences_dialog(
     let dialog = adw::PreferencesDialog::builder()
         .title("Настройки")
         .search_enabled(true)
-        .content_width(680)
-        .content_height(620)
+        .content_width(820)
+        .content_height(680)
         .build();
 
     let ctx = Rc::new(PreferencesContext::new(
@@ -161,4 +161,44 @@ pub fn present_preferences_dialog(
     });
 
     dialog.present(Some(parent));
+}
+
+#[cfg(test)]
+pub(crate) fn build_pages_for_audit(
+    parent: &adw::ApplicationWindow,
+    current: AppSettings,
+    current_cli: AgyCliSettings,
+    workspace_cwd: Option<PathBuf>,
+    hidden_sessions_count: usize,
+    status_subtitle: &str,
+) -> Vec<adw::PreferencesPage> {
+    let dummy_dialog = adw::PreferencesDialog::new();
+    let ctx = Rc::new(PreferencesContext::new(
+        current.clone(),
+        current_cli.clone(),
+        PreferencesCallbacks {
+            on_apply_connection: Box::new(|_, _| {}),
+            on_live_settings_changed: Box::new(|_| {}),
+            on_restore_hidden_sessions: Box::new(|| 0),
+            on_open_file: Box::new(|_| {}),
+            on_preview_file: Box::new(|_| {}),
+            on_toggle_mcp_cli: Box::new(|_, _| {}),
+            on_toggle_plugin_cli: Box::new(|_, _| {}),
+            on_customizations_changed: Box::new(|| {}),
+            on_toast: Box::new(|_| {}),
+        },
+    ));
+    let status_escaped = gtk::glib::markup_escape_text(status_subtitle);
+    let agent_state = build_agent_page(parent, &current, &current_cli, status_escaped.as_str());
+    let (ext_page, _) = build_extensions_page(workspace_cwd.as_ref(), &dummy_dialog, &ctx);
+    let network_state = build_network_page(&current, status_escaped.as_str());
+    let ui_page = build_interface_page(&current, &ctx);
+    let system_state = build_system_page(&current, hidden_sessions_count, &dummy_dialog, &ctx);
+    vec![
+        agent_state.page,
+        ext_page,
+        network_state.page,
+        ui_page,
+        system_state.page,
+    ]
 }

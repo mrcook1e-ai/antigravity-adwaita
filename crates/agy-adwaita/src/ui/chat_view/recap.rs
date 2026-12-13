@@ -179,7 +179,7 @@ pub(super) fn build_recap_card(
         );
     }
 
-    if let Some(secs) = data.elapsed_secs {
+    if let Some(secs) = data.elapsed_secs.filter(|&s| s >= 0.1) {
         header.append(
             &gtk::Label::builder()
                 .label(format_elapsed_secs(secs))

@@ -78,6 +78,7 @@ struct ChatState {
     active_task_card: Option<Rc<RefCell<TaskActivityCard>>>,
     turn_task_cards: Vec<Rc<RefCell<TaskActivityCard>>>,
     active_swarm_card: Option<InlineSwarmCard>,
+    swarm_cards: Vec<InlineSwarmCard>,
     thought_containers: Vec<gtk::Box>,
     last_turn_markdown: String,
     tool_handles: HashMap<String, ToolHandle>,
@@ -232,6 +233,7 @@ impl ChatView {
             .propagate_natural_width(false)
             .vexpand(true)
             .hexpand(true)
+            .css_classes(["chat-scrolled"])
             .child(&viewport)
             .build();
 
@@ -319,6 +321,7 @@ impl ChatView {
                 active_task_card: None,
                 turn_task_cards: Vec::new(),
                 active_swarm_card: None,
+                swarm_cards: Vec::new(),
                 thought_containers: Vec::new(),
                 last_turn_markdown: String::new(),
                 tool_handles: HashMap::new(),

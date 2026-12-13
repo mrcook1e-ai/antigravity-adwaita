@@ -9,12 +9,16 @@
     background-color: var(--agy-canvas-bg);
 }
 
+.chat-scrolled > undershoot.top,
+.chat-scrolled > undershoot.bottom {
+    background: none;
+}
+
 .chat-fade-top {
     background-image: linear-gradient(
         to bottom,
         var(--agy-canvas-bg) 0%,
-        color-mix(in srgb, var(--agy-canvas-bg) 72%, transparent) 48%,
-        transparent 100%
+        alpha(var(--agy-canvas-bg), 0) 100%
     );
 }
 
@@ -22,8 +26,7 @@
     background-image: linear-gradient(
         to top,
         var(--agy-canvas-bg) 0%,
-        color-mix(in srgb, var(--agy-canvas-bg) 82%, transparent) 45%,
-        transparent 100%
+        alpha(var(--agy-canvas-bg), 0) 100%
     );
 }
 
@@ -1939,20 +1942,40 @@ label.inbox-kind-done {
 }
 
 /* ============================================================================
- * Phase 3 Iteration A — Output 2.0: Task/Activity Cards, Recap, Swarm & Media
+ * Output 2.0: Calm, Native GNOME HIG Task/Activity Cards, Recap & Swarm UI
  * ============================================================================ */
 
 /* Inline Task / Activity Card */
 .task-activity-card {
-    background-color: color-mix(in srgb, currentColor 2.5%, var(--card-bg-color));
-    border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
-    border-radius: 13px;
-    padding: 8px 11px;
-    box-shadow: 0 1px 2px color-mix(in srgb, black 4%, transparent);
+    background-color: var(--card-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 9%, transparent);
+    border-radius: 14px;
+    padding: 0;
+    box-shadow: 0 1px 2px color-mix(in srgb, black 5%, transparent);
 }
 
 .task-activity-header {
-    min-height: 28px;
+    padding: 10px 12px;
+    min-height: 30px;
+}
+
+.task-status-badge {
+    min-width: 26px;
+    min-height: 26px;
+    border-radius: 8px;
+    background-color: color-mix(in srgb, currentColor 7%, transparent);
+}
+
+.task-status-badge-ok {
+    background-color: color-mix(in srgb, var(--success-bg-color) 14%, transparent);
+}
+
+.task-status-badge-active {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 14%, transparent);
+}
+
+.task-status-badge-fail {
+    background-color: color-mix(in srgb, var(--error-bg-color) 15%, transparent);
 }
 
 .task-activity-title {
@@ -1960,10 +1983,19 @@ label.inbox-kind-done {
     font-size: 0.93em;
 }
 
+.task-activity-metrics {
+    padding: 0;
+    margin-top: 1px;
+}
+
+.task-metric-item {
+    opacity: 0.76;
+}
+
 .task-activity-meta {
     padding: 1px 7px;
     border-radius: 999px;
-    background-color: color-mix(in srgb, currentColor 7%, transparent);
+    background-color: color-mix(in srgb, currentColor 6%, transparent);
     font-variant-numeric: tabular-nums;
 }
 
@@ -1971,72 +2003,130 @@ label.inbox-kind-done {
     padding: 1px 7px;
     border-radius: 999px;
     font-weight: 600;
-    background-color: color-mix(in srgb, var(--error-bg-color) 18%, transparent);
+    background-color: color-mix(in srgb, var(--error-bg-color) 16%, transparent);
     color: var(--error-color);
 }
 
 .task-activity-details-toggle {
-    padding: 2px 8px;
-    min-height: 24px;
+    padding: 3px 9px;
+    min-height: 26px;
     border-radius: 8px;
+    background-color: color-mix(in srgb, currentColor 4.5%, transparent);
+}
+
+.task-activity-details-toggle:hover {
+    background-color: color-mix(in srgb, currentColor 9%, transparent);
 }
 
 .task-activity-steps {
-    padding: 6px 8px;
-    border-radius: 9px;
-    background-color: color-mix(in srgb, currentColor 3%, transparent);
-    border: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+    padding: 9px 12px 10px 12px;
+    border-top: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+    background-color: color-mix(in srgb, currentColor 1.8%, transparent);
 }
 
-.task-activity-progress {
-    min-height: 4px;
+.task-section-kicker {
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    opacity: 0.72;
+}
+
+.task-steps-counter {
+    font-weight: 600;
+    opacity: 0.78;
+    font-variant-numeric: tabular-nums;
+}
+
+.task-activity-progress,
+.swarm-progress-bar {
+    min-height: 3px;
 }
 
 .task-activity-progress trough,
 .swarm-progress-bar trough {
-    min-height: 4px;
+    min-height: 3px;
     border-radius: 999px;
-    background-color: color-mix(in srgb, currentColor 10%, transparent);
+    background-color: color-mix(in srgb, currentColor 9%, transparent);
 }
 
 .task-activity-progress progress,
 .swarm-progress-bar progress {
-    min-height: 4px;
+    min-height: 3px;
     border-radius: 999px;
     background-color: var(--accent-bg-color);
 }
 
+.progress-complete progress {
+    background-color: var(--success-color);
+}
+
+.swarm-card-progress {
+    min-height: 2px;
+}
+
+.swarm-card-progress trough,
+.swarm-card-progress progress {
+    min-height: 2px;
+    border-radius: 0;
+}
+
 .task-activity-step-row {
-    padding: 1px 2px;
+    padding: 3px 2px;
+}
+
+.task-step-done {
+    opacity: 0.68;
+}
+
+.task-step-dot-pending {
+    min-width: 11px;
+    min-height: 11px;
+    margin: 0 1px;
+    border-radius: 999px;
+    border: 1.5px solid color-mix(in srgb, currentColor 34%, transparent);
+}
+
+.task-step-count {
+    opacity: 0.56;
+    font-variant-numeric: tabular-nums;
+    padding: 0 2px;
 }
 
 .task-activity-step-caption {
-    margin-left: 18px;
+    margin-left: 22px;
     opacity: 0.72;
 }
 
+.task-activity-files-footer {
+    border-top: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+    padding: 7px 12px;
+}
+
 .task-activity-files-strip {
-    padding: 2px 0;
+    padding: 0;
 }
 
 .task-file-chip {
     padding: 3px 9px;
-    min-height: 25px;
-    border-radius: 999px;
-    background-color: color-mix(in srgb, var(--accent-bg-color) 10%, var(--card-bg-color));
-    border: 1px solid color-mix(in srgb, var(--accent-bg-color) 24%, transparent);
+    min-height: 26px;
+    border-radius: 8px;
+    background-color: color-mix(in srgb, currentColor 5%, transparent);
+    border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
     transition: background-color 110ms ease, border-color 110ms ease;
 }
 
 .task-file-chip:hover {
-    background-color: color-mix(in srgb, var(--accent-bg-color) 18%, var(--card-bg-color));
-    border-color: color-mix(in srgb, var(--accent-bg-color) 42%, transparent);
+    background-color: color-mix(in srgb, var(--accent-bg-color) 12%, var(--card-bg-color));
+    border-color: color-mix(in srgb, var(--accent-bg-color) 32%, transparent);
+}
+
+.task-file-name {
+    font-family: monospace;
+    font-weight: 500;
 }
 
 .task-activity-details {
-    padding-top: 6px;
-    margin-top: 2px;
-    border-top: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+    padding: 8px 12px 10px 12px;
+    border-top: 1px solid color-mix(in srgb, currentColor 7%, transparent);
 }
 
 .task-activity-step-group-hdr {
@@ -2047,9 +2137,9 @@ label.inbox-kind-done {
 
 /* Turn Recap Card («Итоги правок») */
 .recap-card {
-    background-color: color-mix(in srgb, var(--success-bg-color) 5%, var(--card-bg-color));
-    border: 1px solid color-mix(in srgb, var(--success-bg-color) 26%, transparent);
-    border-radius: 13px;
+    background-color: var(--card-bg-color);
+    border: 1px solid color-mix(in srgb, var(--success-bg-color) 24%, color-mix(in srgb, currentColor 9%, transparent));
+    border-radius: 14px;
     padding: 10px 13px;
 }
 
@@ -2090,48 +2180,189 @@ label.inbox-kind-done {
     font-size: 0.9em;
 }
 
-/* Inline Swarm Card & Right-Pane Swarm Board */
+/* Inline Swarm Card & Right-Pane Swarm Board — Unified Hairline List Design */
 .swarm-inline-card {
-    border-left: 3px solid var(--accent-color);
-    border-radius: 12px;
+    background-color: var(--card-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 9%, transparent);
+    border-radius: 14px;
+    box-shadow: 0 1px 2px color-mix(in srgb, black 5%, transparent);
 }
 
 .swarm-card-header {
-    min-height: 30px;
+    padding: 8px 10px;
+    min-height: 34px;
+}
+
+.swarm-header-badge {
+    min-width: 26px;
+    min-height: 26px;
+    border-radius: 8px;
+    background-color: color-mix(in srgb, #e68a00 16%, transparent);
+    border: 1px solid color-mix(in srgb, #e68a00 28%, transparent);
+}
+
+.swarm-bee-tint {
+    color: color-mix(in srgb, #e5930b 86%, var(--window-fg-color));
 }
 
 .swarm-progress-pill {
     font-variant-numeric: tabular-nums;
 }
 
+.swarm-pill-done {
+    background-color: color-mix(in srgb, var(--success-bg-color) 15%, transparent);
+    color: var(--success-color);
+}
+
+.swarm-pill-fail {
+    background-color: color-mix(in srgb, var(--error-bg-color) 16%, transparent);
+    color: var(--error-color);
+}
+
 .swarm-card-body {
-    padding-top: 2px;
+    padding: 0;
 }
 
 .swarm-thread-group {
-    padding: 6px 8px;
-    border-radius: 9px;
-    background-color: color-mix(in srgb, currentColor 3%, transparent);
-    border: 1px solid color-mix(in srgb, currentColor 7%, transparent);
+    border-top: 1px solid color-mix(in srgb, currentColor 7%, transparent);
 }
 
 .swarm-thread-header {
-    padding: 0 2px 2px 2px;
+    padding: 8px 12px 5px 12px;
+    background-color: color-mix(in srgb, currentColor 2.2%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, currentColor 5%, transparent);
 }
 
+.swarm-thread-goal {
+    opacity: 0.62;
+    font-size: 0.88em;
+}
+
+/* Deterministic 8-color accent palette for Swarm workers (precision accent, never loud flood) */
+.swarm-color-0 { --worker-color: #e5930b; } /* Honey Amber */
+.swarm-color-1 { --worker-color: #6366f1; } /* Indigo */
+.swarm-color-2 { --worker-color: #14b8a6; } /* Teal */
+.swarm-color-3 { --worker-color: #a855f7; } /* Violet */
+.swarm-color-4 { --worker-color: #f97316; } /* Coral */
+.swarm-color-5 { --worker-color: #f43f5e; } /* Rose */
+.swarm-color-6 { --worker-color: #0ea5e9; } /* Sky */
+.swarm-color-7 { --worker-color: #22c55e; } /* Emerald */
+
 .swarm-worker-row {
-    padding: 6px 9px;
+    padding: 8px 12px;
+    border-radius: 0;
+    background-color: transparent;
+    transition: background-color 110ms ease;
+}
+
+.swarm-worker-row-sep {
+    border-top: 1px solid color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.swarm-worker-row:hover {
+    background-color: color-mix(in srgb, var(--worker-color, var(--accent-color)) 5.5%, transparent);
+}
+
+.swarm-worker-avatar {
+    min-width: 28px;
+    min-height: 28px;
+    border-radius: 8px;
+    background-color: color-mix(in srgb, var(--worker-color, var(--accent-color)) 15%, transparent);
+    border: 1px solid color-mix(in srgb, var(--worker-color, var(--accent-color)) 26%, transparent);
+    color: color-mix(in srgb, var(--worker-color, var(--accent-color)) 84%, var(--window-fg-color));
+}
+
+.swarm-worker-name {
+    color: color-mix(in srgb, var(--worker-color, var(--accent-color)) 82%, var(--window-fg-color));
+    font-weight: 700;
+}
+
+.swarm-worker-desc {
+    opacity: 0.74;
+}
+
+.swarm-status-done-icon {
+    color: var(--success-color);
+    opacity: 0.85;
+}
+
+.swarm-status-chip {
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 0.85em;
+}
+
+.swarm-status-running {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 15%, transparent);
+    color: var(--accent-color);
+}
+
+.swarm-status-waiting {
+    background-color: color-mix(in srgb, var(--warning-bg-color) 16%, transparent);
+    color: var(--warning-color);
+}
+
+.swarm-status-fail {
+    background-color: color-mix(in srgb, var(--error-bg-color) 15%, transparent);
+    color: var(--error-color);
+}
+
+.swarm-status-killed {
+    background-color: color-mix(in srgb, currentColor 8%, transparent);
+    opacity: 0.72;
+}
+
+.swarm-calls-badge {
+    opacity: 0.58;
+    font-variant-numeric: tabular-nums;
+}
+
+.swarm-model-pill {
+    padding: 1px 6px;
+    border-radius: 6px;
+    background-color: color-mix(in srgb, currentColor 5.5%, transparent);
+    color: color-mix(in srgb, var(--window-fg-color) 70%, transparent);
+    font-family: monospace;
+    font-size: 0.88em;
 }
 
 .swarm-action-btn {
-    padding: 2px 7px;
+    padding: 3px 8px;
     min-height: 24px;
     border-radius: 7px;
+    opacity: 0.82;
+}
+
+.swarm-action-btn:hover {
+    opacity: 1;
+    background-color: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.swarm-icon-btn {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0;
+    border-radius: 7px;
+    opacity: 0.72;
+}
+
+.swarm-icon-btn:hover {
+    opacity: 1;
+    background-color: color-mix(in srgb, currentColor 9%, transparent);
+}
+
+.plan-box {
+    padding: 8px 10px;
+    border-radius: 12px;
+    background-color: var(--card-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 8%, transparent);
 }
 
 .swarm-board-summary {
-    padding: 8px 10px;
-    border-radius: 10px;
+    padding: 10px 11px;
+    border-radius: 12px;
+    background-color: var(--card-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 9%, transparent);
 }
 
 .swarm-board-list {
@@ -2139,9 +2370,23 @@ label.inbox-kind-done {
     padding: 0;
 }
 
+.swarm-board-list-row {
+    padding: 0;
+    margin: 2px 0;
+    border-radius: 10px;
+}
+
 .swarm-board-worker {
-    padding: 6px 8px;
-    border-radius: 9px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background-color: var(--card-bg-color);
+    border: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+    transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.swarm-board-list-row:hover .swarm-board-worker {
+    background-color: color-mix(in srgb, var(--worker-color, var(--accent-color)) 5.5%, var(--card-bg-color));
+    border-color: color-mix(in srgb, var(--worker-color, var(--accent-color)) 24%, transparent);
 }
 
 /* Live Subagent Transcript Viewer */
@@ -2371,4 +2616,170 @@ label.inbox-kind-done {
 
 .chat-skeleton-faded {
     opacity: 0.62;
+}
+
+/* ========================================================================== */
+/* Preferences Dialog — Clean GNOME HIG visual hierarchy & theme cards        */
+/* ========================================================================== */
+
+.pref-row-icon {
+    opacity: 0.72;
+    margin-right: 2px;
+}
+
+.pref-status-icon-ok {
+    color: var(--success-color);
+}
+
+.pref-status-icon-dirty {
+    color: var(--warning-color);
+}
+
+.pref-header-pill {
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 0.80em;
+    font-weight: 600;
+    background-color: color-mix(in srgb, currentColor 8%, transparent);
+    color: color-mix(in srgb, var(--window-fg-color) 78%, transparent);
+}
+
+.pref-header-pill-accent {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 16%, transparent);
+    color: var(--accent-color);
+}
+
+.pref-scope-pill {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 0.76em;
+    font-weight: 500;
+    background-color: color-mix(in srgb, currentColor 7%, transparent);
+    color: color-mix(in srgb, var(--window-fg-color) 66%, transparent);
+}
+
+.pref-segmented > togglebutton {
+    min-height: 28px;
+    padding: 2px 11px;
+    font-size: 0.86em;
+    font-weight: 500;
+}
+
+.pref-segmented > togglebutton:checked {
+    background-color: color-mix(in srgb, var(--accent-bg-color) 20%, transparent);
+    color: var(--accent-color);
+    font-weight: 600;
+}
+
+.pref-add-panel {
+    margin-top: 8px;
+}
+
+/* GNOME Settings-style Visual Theme Selector Cards (Системная / Светлая / Тёмная) */
+.pref-theme-grid {
+    padding: 10px 12px 12px 12px;
+}
+
+.pref-theme-btn {
+    padding: 6px;
+    border-radius: 14px;
+    background: transparent;
+    border: 2px solid transparent;
+    transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.pref-theme-btn:hover {
+    background-color: color-mix(in srgb, currentColor 4%, transparent);
+}
+
+.pref-theme-btn:checked {
+    border-color: var(--accent-bg-color);
+    background-color: color-mix(in srgb, var(--accent-bg-color) 8%, transparent);
+}
+
+.pref-theme-preview {
+    min-height: 78px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.pref-theme-preview-light {
+    background-color: #f4f4f6;
+}
+
+.pref-theme-preview-dark {
+    background-color: #1e1e22;
+}
+
+.pref-theme-preview-system {
+    background-image: linear-gradient(90deg, #f4f4f6 0%, #f4f4f6 50%, #1e1e22 50%, #1e1e22 100%);
+}
+
+.pref-mini-bar-light {
+    min-height: 16px;
+    background-color: #ffffff;
+    border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+    padding: 0 7px;
+}
+
+.pref-mini-bar-dark {
+    min-height: 16px;
+    background-color: #2a2a2f;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 0 7px;
+}
+
+.pref-mini-dot {
+    min-width: 5px;
+    min-height: 5px;
+    border-radius: 999px;
+    background-color: rgba(128, 128, 140, 0.45);
+}
+
+.pref-mini-card-light {
+    background-color: #ffffff;
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    border-radius: 6px;
+    min-height: 16px;
+}
+
+.pref-mini-card-dark {
+    background-color: #2d2d33;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 6px;
+    min-height: 16px;
+}
+
+.pref-mini-accent-bar {
+    background-color: #3584e4;
+    border-radius: 4px;
+    min-height: 7px;
+}
+
+.pref-mini-line-light {
+    background-color: rgba(30, 30, 36, 0.22);
+    border-radius: 3px;
+    min-height: 5px;
+}
+
+.pref-mini-line-dark {
+    background-color: rgba(240, 240, 248, 0.28);
+    border-radius: 3px;
+    min-height: 5px;
+}
+
+.pref-theme-label {
+    font-size: 0.88em;
+    font-weight: 500;
+    margin-top: 2px;
+}
+
+.pref-theme-btn:checked .pref-theme-label {
+    color: var(--accent-color);
+    font-weight: 600;
+}
+
+.pref-config-path {
+    font-family: monospace;
+    font-size: 0.86em;
 }

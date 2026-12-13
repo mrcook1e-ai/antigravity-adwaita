@@ -8,15 +8,19 @@ use std::time::{Duration, Instant};
 use gtk4 as gtk;
 use gtk::glib;
 use gtk::prelude::*;
-use libadwaita as adw;
 
 use crate::state::{
     PreviewItem, PreviewObjectKind, RightModuleId, SubagentItem, SubagentStatus, TodoItem,
-    TodoStatus, truncate_chars,
+    TodoStatus,
 };
 use crate::transcript::{
     SwarmPlan, TranscriptSummary, discover_child_conversation_id, load_swarm_plan,
     read_transcript_summary_cached,
+};
+use crate::ui::swarm_style::{
+    build_calls_badge, build_compact_icon_btn, build_icon_action_btn, build_model_pill,
+    build_status_indicator, build_worker_avatar, clean_single_line, worker_color_class_by_index,
+    worker_role_icon,
 };
 
 use super::{PreviewEvent, PreviewEventHandler, PreviewPane, build_empty_placeholder};
@@ -105,17 +109,28 @@ pub(super) fn build_agent_panel() -> AgentPanelWidgets {
         .spacing(6)
         .visible(false)
         .build();
+    let agent_todo_hdr_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .valign(gtk::Align::Center)
+        .build();
+    let todo_hdr_icon = gtk::Image::from_icon_name("agy-checklist-symbolic");
+    todo_hdr_icon.set_pixel_size(14);
+    todo_hdr_icon.add_css_class("dim-label");
     let agent_todo_hdr = gtk::Label::builder()
         .label("План агента")
         .halign(gtk::Align::Start)
+        .xalign(0.0)
         .css_classes(["caption", "heading", "dim-label"])
         .build();
+    agent_todo_hdr_row.append(&todo_hdr_icon);
+    agent_todo_hdr_row.append(&agent_todo_hdr);
     let agent_todo_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(5)
         .css_classes(["plan-box"])
         .build();
-    agent_todo_section.append(&agent_todo_hdr);
+    agent_todo_section.append(&agent_todo_hdr_row);
     agent_todo_section.append(&agent_todo_box);
 
     let agent_subagents_section = gtk::Box::builder()
@@ -123,16 +138,27 @@ pub(super) fn build_agent_panel() -> AgentPanelWidgets {
         .spacing(6)
         .visible(false)
         .build();
+    let agent_subagents_hdr_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .valign(gtk::Align::Center)
+        .build();
+    let subagents_hdr_icon = gtk::Image::from_icon_name("agy-bee-symbolic");
+    subagents_hdr_icon.set_pixel_size(14);
+    subagents_hdr_icon.add_css_class("swarm-bee-tint");
     let agent_subagents_hdr = gtk::Label::builder()
         .label("Субагенты")
         .halign(gtk::Align::Start)
+        .xalign(0.0)
         .css_classes(["caption", "heading", "dim-label"])
         .build();
+    agent_subagents_hdr_row.append(&subagents_hdr_icon);
+    agent_subagents_hdr_row.append(&agent_subagents_hdr);
     let agent_subagents_list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .css_classes(["navigation-sidebar", "preview-objects-list", "swarm-board-list"])
         .build();
-    agent_subagents_section.append(&agent_subagents_hdr);
+    agent_subagents_section.append(&agent_subagents_hdr_row);
     agent_subagents_section.append(&agent_subagents_list);
 
     agent_content.append(&agent_empty);
@@ -479,21 +505,43 @@ impl PreviewPane {
                 let row = gtk::Box::builder()
                     .orientation(gtk::Orientation::Horizontal)
                     .spacing(8)
-                    .valign(gtk::Align::Start)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["task-activity-step-row"])
                     .build();
-                let (marker, css) = match item.status {
-                    TodoStatus::Done => ("✓", "tool-status-ok"),
-                    TodoStatus::InProgress => ("●", "todo-status-active"),
-                    TodoStatus::Failed => ("✕", "tool-status-fail"),
-                    TodoStatus::Skipped => ("–", "dim-label"),
-                    TodoStatus::Pending => ("○", "dim-label"),
-                };
-                row.append(
-                    &gtk::Label::builder()
-                        .label(marker)
-                        .css_classes(["caption", css])
-                        .build(),
-                );
+                match item.status {
+                    TodoStatus::Done => {
+                        let ic = gtk::Image::from_icon_name("agy-circle-check-symbolic");
+                        ic.set_pixel_size(14);
+                        ic.add_css_class("tool-status-ok");
+                        row.append(&ic);
+                    }
+                    TodoStatus::InProgress => {
+                        let ic = gtk::Image::from_icon_name("agy-bolt-symbolic");
+                        ic.set_pixel_size(13);
+                        ic.add_css_class("todo-status-active");
+                        row.append(&ic);
+                    }
+                    TodoStatus::Failed => {
+                        let ic = gtk::Image::from_icon_name("agy-alert-circle-symbolic");
+                        ic.set_pixel_size(14);
+                        ic.add_css_class("tool-status-fail");
+                        row.append(&ic);
+                    }
+                    TodoStatus::Skipped => {
+                        let ic = gtk::Image::from_icon_name("agy-minus-symbolic");
+                        ic.set_pixel_size(13);
+                        ic.add_css_class("dim-label");
+                        row.append(&ic);
+                    }
+                    TodoStatus::Pending => {
+                        let dot = gtk::Box::builder()
+                            .halign(gtk::Align::Center)
+                            .valign(gtk::Align::Center)
+                            .css_classes(["task-step-dot-pending"])
+                            .build();
+                        row.append(&dot);
+                    }
+                }
                 let txt = gtk::Label::builder()
                     .label(&item.title)
                     .halign(gtk::Align::Fill)
@@ -503,7 +551,7 @@ impl PreviewPane {
                     .wrap(true)
                     .wrap_mode(gtk::pango::WrapMode::WordChar)
                     .css_classes(match item.status {
-                        TodoStatus::Done | TodoStatus::Skipped => vec!["caption", "dim-label"],
+                        TodoStatus::Done | TodoStatus::Skipped => vec!["caption", "task-step-done"],
                         TodoStatus::InProgress => vec!["caption", "heading"],
                         _ => vec!["caption"],
                     })
@@ -542,8 +590,9 @@ impl PreviewPane {
                     active_cnt,
                     subagents.len(),
                 );
+                let anchor = self.agent_subagents_hdr.parent();
                 self.agent_subagents_section
-                    .insert_child_after(&summary_card, Some(&self.agent_subagents_hdr));
+                    .insert_child_after(&summary_card, anchor.as_ref());
             }
 
             let mut rendered_indices: HashSet<usize> = HashSet::new();
@@ -645,9 +694,28 @@ impl PreviewPane {
 
         let hdr_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(6)
+            .spacing(8)
             .valign(gtk::Align::Center)
             .build();
+        let sum_badge = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .hexpand(false)
+            .vexpand(false)
+            .width_request(28)
+            .height_request(28)
+            .css_classes(["swarm-header-badge"])
+            .build();
+        let sum_ic = gtk::Image::from_icon_name("agy-bee-symbolic");
+        sum_ic.set_pixel_size(14);
+        sum_ic.set_halign(gtk::Align::Center);
+        sum_ic.set_valign(gtk::Align::Center);
+        sum_ic.set_hexpand(true);
+        sum_ic.set_vexpand(true);
+        sum_ic.add_css_class("swarm-bee-tint");
+        sum_badge.append(&sum_ic);
+        hdr_row.append(&sum_badge);
         hdr_row.append(
             &gtk::Label::builder()
                 .label(&title)
@@ -658,17 +726,21 @@ impl PreviewPane {
                 .css_classes(["heading", "caption"])
                 .build(),
         );
+        let all_done = active_cnt == 0 && done_cnt == total && total > 0;
         let badge_txt = if active_cnt > 0 {
             format!("{done_cnt}/{total} · {active_cnt} в работе")
         } else {
             format!("{done_cnt}/{total}")
         };
-        hdr_row.append(
-            &gtk::Label::builder()
-                .label(badge_txt)
-                .css_classes(["caption", "subagent-type-pill"])
-                .build(),
-        );
+        let pill = gtk::Label::builder()
+            .label(badge_txt)
+            .css_classes(if all_done {
+                vec!["caption", "subagent-type-pill", "swarm-pill-done"]
+            } else {
+                vec!["caption", "subagent-type-pill"]
+            })
+            .build();
+        hdr_row.append(&pill);
         card.append(&hdr_row);
 
         if let Some(goal) = plan.and_then(|p| p.goal.as_ref()) {
@@ -698,7 +770,11 @@ impl PreviewPane {
 
         let bar = gtk::ProgressBar::builder()
             .fraction((done_cnt as f64 / total.max(1) as f64).clamp(0.0, 1.0))
-            .css_classes(["swarm-progress-bar"])
+            .css_classes(if all_done {
+                vec!["swarm-progress-bar", "progress-complete"]
+            } else {
+                vec!["swarm-progress-bar"]
+            })
             .build();
         card.append(&bar);
 
@@ -712,58 +788,27 @@ impl PreviewPane {
         plan: Option<&SwarmPlan>,
         disk_info: Option<&WorkerDiskSnapshot>,
     ) -> gtk::ListBoxRow {
+        let color_class = worker_color_class_by_index(idx);
+        let role_icon = worker_role_icon(sa);
+
         let outer = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(5)
-            .margin_top(6)
-            .margin_bottom(6)
-            .margin_start(6)
-            .margin_end(6)
-            .css_classes(["swarm-board-worker"])
+            .css_classes(["swarm-board-worker", color_class])
             .build();
 
-        let top_row = gtk::Box::builder()
+        let main_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
-            .valign(gtk::Align::Start)
+            .spacing(9)
+            .valign(gtk::Align::Center)
             .build();
 
-        match sa.status {
-            SubagentStatus::Running => {
-                let sp = adw::Spinner::new();
-                sp.set_valign(gtk::Align::Start);
-                sp.set_margin_top(2);
-                top_row.append(&sp);
-            }
-            SubagentStatus::Waiting => {
-                let ic = gtk::Image::from_icon_name("agy-player-pause-symbolic");
-                ic.set_valign(gtk::Align::Start);
-                ic.set_margin_top(2);
-                ic.add_css_class("warning");
-                top_row.append(&ic);
-            }
-            SubagentStatus::Failed => {
-                let ic = gtk::Image::from_icon_name("agy-alert-circle-symbolic");
-                ic.set_valign(gtk::Align::Start);
-                ic.set_margin_top(2);
-                ic.add_css_class("tool-status-fail");
-                top_row.append(&ic);
-            }
-            SubagentStatus::Killed => {
-                let ic = gtk::Image::from_icon_name("agy-circle-x-symbolic");
-                ic.set_valign(gtk::Align::Start);
-                ic.set_margin_top(2);
-                ic.add_css_class("dim-label");
-                top_row.append(&ic);
-            }
-            SubagentStatus::Completed => {
-                let ic = gtk::Image::from_icon_name("agy-circle-check-symbolic");
-                ic.set_valign(gtk::Align::Start);
-                ic.set_margin_top(2);
-                ic.add_css_class("tool-status-ok");
-                top_row.append(&ic);
-            }
-        }
+        let avatar = build_worker_avatar(
+            role_icon,
+            color_class,
+            matches!(sa.status, SubagentStatus::Running),
+        );
+        main_row.append(&avatar);
 
         let resolved_cid = sa
             .child_session_id
@@ -787,37 +832,46 @@ impl PreviewPane {
                 .label(&sa.role)
                 .tooltip_text(&sa.role)
                 .halign(gtk::Align::Start)
-                .hexpand(true)
-                .width_chars(6)
+                .xalign(0.0)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
-                .css_classes(["heading", "caption"])
+                .css_classes(["heading", "caption", "swarm-worker-name", color_class])
                 .build(),
         );
+
+        name_line.append(&build_status_indicator(sa.status));
+
+        if let Some(calls) = transcript.map(|t| t.total_tool_calls).filter(|&c| c > 0) {
+            name_line.append(&build_calls_badge(calls));
+        }
+
+        let spacer = gtk::Box::builder().hexpand(true).build();
+        name_line.append(&spacer);
 
         let eff_model = sa
             .model
             .clone()
             .filter(|m| m != "inherit")
-            .or_else(|| transcript.as_ref().and_then(|t| t.model.clone()));
-        let badge_txt = match (&sa.type_name, &eff_model) {
-            (Some(k), Some(m)) => Some(format!("{k} · {m}")),
-            (Some(k), None) => Some(k.clone()),
-            (None, Some(m)) => Some(m.clone()),
-            (None, None) if sa.is_swarm => Some("swarm".to_string()),
-            _ => None,
-        };
-        if let Some(badge) = badge_txt {
+            .or_else(|| transcript.and_then(|t| t.model.clone()));
+        if let Some(m) = eff_model.as_deref() {
+            name_line.append(&build_model_pill(m));
+        } else if let Some(kind) = sa.type_name.as_deref().filter(|t| !sa.is_swarm && !t.is_empty()) {
             name_line.append(
                 &gtk::Label::builder()
-                    .label(&badge)
-                    .tooltip_text(&badge)
+                    .label(kind)
+                    .tooltip_text(kind)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .max_width_chars(18)
+                    .max_width_chars(16)
                     .css_classes(["caption", "subagent-type-pill"])
                     .build(),
             );
         }
         col.append(&name_line);
+
+        let desc_line = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .valign(gtk::Align::Center)
+            .build();
 
         let task_desc = plan
             .and_then(|p| {
@@ -826,99 +880,54 @@ impl PreviewPane {
                     .and_then(|r| p.tasks.get(r))
                     .or_else(|| p.tasks.get(&sa.role))
             })
-            .map(|s| s.trim().to_string())
+            .map(|s| clean_single_line(s, 96))
             .filter(|s| !s.is_empty())
             .or_else(|| {
                 sa.prompt_preview
                     .as_deref()
-                    .map(str::trim)
+                    .map(|s| clean_single_line(s, 96))
                     .filter(|s| !s.is_empty())
-                    .map(|s| truncate_chars(s, 72))
             });
         if let Some(desc) = task_desc {
-            col.append(
+            desc_line.append(
                 &gtk::Label::builder()
                     .label(&desc)
+                    .tooltip_text(&desc)
                     .halign(gtk::Align::Start)
                     .xalign(0.0)
+                    .hexpand(true)
                     .width_chars(0)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .css_classes(["caption"])
+                    .css_classes(["caption", "swarm-worker-desc"])
                     .build(),
             );
+        } else {
+            desc_line.append(&gtk::Box::builder().hexpand(true).build());
         }
 
-        let live_summary = transcript
-            .as_ref()
-            .and_then(|t| t.live_activity_summary(sa.status.is_active()))
-            .or_else(|| {
-                sa.output_preview
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| truncate_chars(s, 64))
-            });
-        if let Some(act) = live_summary {
-            col.append(
-                &gtk::Label::builder()
-                    .label(&act)
-                    .halign(gtk::Align::Start)
-                    .xalign(0.0)
-                    .width_chars(0)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .css_classes(if sa.status.is_active() {
-                        vec!["caption", "todo-status-active"]
-                    } else {
-                        vec!["caption", "dim-label"]
-                    })
-                    .build(),
-            );
-        }
-
-        top_row.append(&col);
-        outer.append(&top_row);
-
-        // Wrapping action strip (`gtk::FlowBox`) so buttons never clip horizontally on narrow sidebars
-        let actions = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .homogeneous(false)
-            .halign(gtk::Align::Start)
-            .column_spacing(6)
-            .row_spacing(4)
-            .min_children_per_line(1)
-            .max_children_per_line(5)
-            .margin_start(22)
+        // Compact inline inspect buttons right on the 2nd line (zero wasted vertical space!)
+        let inline_actions = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(2)
+            .valign(gtk::Align::Center)
             .build();
-        let append_action = |btn: gtk::Button| {
-            btn.set_halign(gtk::Align::Start);
-            let child = gtk::FlowBoxChild::builder()
-                .child(&btn)
-                .halign(gtk::Align::Start)
-                .focusable(false)
-                .build();
-            actions.append(&child);
-        };
-
         {
-            let log_btn = gtk::Button::builder()
-                .label("Лог")
-                .tooltip_text("Открыть локальный транскрипт воркера в «Просмотр»")
-                .focus_on_click(false)
-                .css_classes(["flat", "caption", "subagent-open-btn", "swarm-action-btn"])
-                .build();
+            let log_btn = build_compact_icon_btn(
+                "agy-eye-symbolic",
+                "Открыть транскрипт воркера в «Просмотр»",
+                &[],
+            );
             let pane_c = self.clone();
             let item = build_transcript_preview_item(sa, resolved_cid.clone(), eff_model);
             log_btn.connect_clicked(move |_| pane_c.show_item(item.clone()));
-            append_action(log_btn);
+            inline_actions.append(&log_btn);
         }
-
         if let Some(cid) = resolved_cid {
-            let chat_btn = gtk::Button::builder()
-                .label("Чат")
-                .tooltip_text(format!("Открыть дочернюю сессию ACP ({cid})"))
-                .focus_on_click(false)
-                .css_classes(["flat", "caption", "subagent-open-btn", "swarm-action-btn"])
-                .build();
+            let chat_btn = build_compact_icon_btn(
+                "agy-message-circle-symbolic",
+                &format!("Открыть дочернюю сессию ACP ({cid})"),
+                &[],
+            );
             let pane_c = self.clone();
             let role_owned = sa.role.clone();
             chat_btn.connect_clicked(move |_| {
@@ -927,12 +936,59 @@ impl PreviewPane {
                     role: role_owned.clone(),
                 });
             });
-            append_action(chat_btn);
+            inline_actions.append(&chat_btn);
+        }
+        desc_line.append(&inline_actions);
+        col.append(&desc_line);
+
+        // Live activity + coordinator controls ONLY when actively running
+        if sa.status.is_active() {
+            if let Some(act) = transcript
+                .and_then(|t| t.live_activity_summary(true))
+                .or_else(|| {
+                    sa.output_preview
+                        .as_deref()
+                        .map(|s| clean_single_line(s, 72))
+                        .filter(|s| !s.is_empty())
+                })
+            {
+                let act_row = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(4)
+                    .valign(gtk::Align::Center)
+                    .build();
+                let act_ic = gtk::Image::from_icon_name("agy-bolt-symbolic");
+                act_ic.set_pixel_size(11);
+                act_ic.add_css_class("todo-status-active");
+                act_row.append(&act_ic);
+                act_row.append(
+                    &gtk::Label::builder()
+                        .label(&act)
+                        .halign(gtk::Align::Start)
+                        .xalign(0.0)
+                        .width_chars(0)
+                        .ellipsize(gtk::pango::EllipsizeMode::End)
+                        .css_classes(["caption", "todo-status-active"])
+                        .build(),
+                );
+                col.append(&act_row);
+            }
         }
 
-        // Only show live coordinator controls (message / status / stop) for active workers;
-        // completed or historical workers stay clean with inspect-only `Лог` / `Чат` actions.
+        main_row.append(&col);
+        outer.append(&main_row);
+
         if sa.status.is_active() {
+            let live_actions = gtk::FlowBox::builder()
+                .selection_mode(gtk::SelectionMode::None)
+                .homogeneous(false)
+                .halign(gtk::Align::Start)
+                .column_spacing(6)
+                .row_spacing(4)
+                .min_children_per_line(1)
+                .max_children_per_line(4)
+                .margin_start(37)
+                .build();
             let target = sa.roster_name.as_deref().unwrap_or(&sa.role).trim();
             let write_text = if sa.is_swarm {
                 format!("@{target} ")
@@ -950,49 +1006,50 @@ impl PreviewPane {
                 format!("Останови субагента «{target}».")
             };
 
-            for (label, tip, text, extra_css) in [
+            for (icon, label, tip, text, extra_css) in [
                 (
+                    "agy-edit-symbolic",
                     "Написать",
                     "Вставить обращение к воркеру в поле ввода",
                     write_text,
                     None,
                 ),
                 (
+                    "agy-radar-symbolic",
                     "Статус",
                     "Вставить запрос статуса воркера в поле ввода",
                     status_text,
                     None,
                 ),
                 (
+                    "agy-player-stop-symbolic",
                     "Стоп",
                     "Вставить команду остановки воркера в поле ввода",
                     stop_text,
                     Some("tool-status-fail"),
                 ),
             ] {
-                let btn = gtk::Button::builder()
-                    .label(label)
-                    .tooltip_text(tip)
-                    .focus_on_click(false)
-                    .css_classes(["flat", "caption", "swarm-action-btn"])
-                    .build();
-                if let Some(css) = extra_css {
-                    btn.add_css_class(css);
-                }
+                let extra: Vec<&str> = extra_css.into_iter().collect();
+                let btn = build_icon_action_btn(icon, label, tip, &extra);
                 let pane_c = self.clone();
                 btn.connect_clicked(move |_| {
                     pane_c.emit(PreviewEvent::InsertComposerText(text.clone()));
                 });
-                append_action(btn);
+                let child = gtk::FlowBoxChild::builder()
+                    .child(&btn)
+                    .halign(gtk::Align::Start)
+                    .focusable(false)
+                    .build();
+                live_actions.append(&child);
             }
+            outer.append(&live_actions);
         }
-
-        outer.append(&actions);
 
         let row = gtk::ListBoxRow::builder()
             .child(&outer)
             .activatable(true)
             .tooltip_text("Нажмите, чтобы открыть транскрипт в «Просмотр»")
+            .css_classes(["swarm-board-list-row"])
             .build();
         row.set_widget_name(&format!("sa:{idx}"));
         row
@@ -1014,7 +1071,16 @@ fn build_thread_header_row(thread: &crate::transcript::SwarmThread) -> gtk::List
     } else {
         thread.title.trim()
     };
-    box_el.append(
+    let title_row = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(5)
+        .valign(gtk::Align::Center)
+        .build();
+    let hex_ic = gtk::Image::from_icon_name("agy-hexagons-symbolic");
+    hex_ic.set_pixel_size(13);
+    hex_ic.add_css_class("dim-label");
+    title_row.append(&hex_ic);
+    title_row.append(
         &gtk::Label::builder()
             .label(title)
             .halign(gtk::Align::Start)
@@ -1023,6 +1089,7 @@ fn build_thread_header_row(thread: &crate::transcript::SwarmThread) -> gtk::List
             .css_classes(["caption", "heading", "dim-label"])
             .build(),
     );
+    box_el.append(&title_row);
     if !thread.goal.trim().is_empty() {
         box_el.append(
             &gtk::Label::builder()

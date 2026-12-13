@@ -8,6 +8,10 @@ use libadwaita as adw;
 
 use crate::state::{PreviewItem, PreviewObjectKind, SubagentItem, SubagentStatus, truncate_chars};
 use crate::transcript::discover_child_conversation_id;
+use crate::ui::swarm_style::{
+    build_model_pill, build_status_indicator, build_worker_avatar, clean_single_line,
+    worker_color_class_by_index, worker_role_icon,
+};
 
 /// Corner-pinned floating dock rendered over the top-right corner of [`super::ChatView`] for active
 /// and recent spawned subagents / `swarm` workers (`invoke_subagent`, `swarm`, `Agent`, `Task`),
@@ -99,20 +103,26 @@ impl SubagentCornerDock {
             .build();
 
         let spinner = adw::Spinner::new();
+        spinner.set_width_request(14);
+        spinner.set_height_request(14);
+        spinner.set_valign(gtk::Align::Center);
         spinner.set_visible(false);
 
         let status_icon = gtk::Image::from_icon_name("agy-users-symbolic");
+        status_icon.set_pixel_size(14);
         status_icon.add_css_class("capsule-icon");
 
         let title_label = gtk::Label::builder()
             .label("Субагенты")
             .halign(gtk::Align::Start)
+            .xalign(0.0)
             .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["caption", "heading"])
             .build();
 
-        let chevron = gtk::Image::from_icon_name("agy-chevron-down-symbolic");
+        let chevron = gtk::Image::from_icon_name("agy-chevron-right-symbolic");
+        chevron.set_pixel_size(13);
         chevron.add_css_class("dim-label");
 
         toggle_inner.append(&spinner);
@@ -163,14 +173,16 @@ impl SubagentCornerDock {
             .build();
         body_wrap.append(&scroller);
 
+        // Default collapsed to a sleek corner status pill so the dock never covers chat text
+        // or InlineSwarmCard; users can click to expand anytime.
         let revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideDown)
             .transition_duration(140)
-            .reveal_child(true)
+            .reveal_child(false)
             .child(&body_wrap)
             .build();
 
-        let user_collapsed = Rc::new(Cell::new(false));
+        let user_collapsed = Rc::new(Cell::new(true));
         let dismissed = Rc::new(Cell::new(false));
 
         {
@@ -304,12 +316,16 @@ impl SubagentCornerDock {
         self.status_icon.set_visible(active_count == 0);
         self.status_icon.remove_css_class("tool-status-ok");
         self.status_icon.remove_css_class("tool-status-fail");
+        self.status_icon.remove_css_class("swarm-bee-tint");
         if active_count == 0 {
             if failed_count > 0 {
                 self.status_icon.set_icon_name(Some("agy-alert-circle-symbolic"));
                 self.status_icon.add_css_class("tool-status-fail");
+            } else if any_swarm {
+                self.status_icon.set_icon_name(Some("agy-bee-symbolic"));
+                self.status_icon.add_css_class("swarm-bee-tint");
             } else {
-                self.status_icon.set_icon_name(Some("agy-users-symbolic"));
+                self.status_icon.set_icon_name(Some("agy-robot-symbolic"));
                 self.status_icon.add_css_class("tool-status-ok");
             }
         }
@@ -323,46 +339,30 @@ impl SubagentCornerDock {
             self.chevron.set_icon_name(Some("agy-chevron-right-symbolic"));
         }
 
-        for sa in items {
-            let row = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(7)
-                .valign(gtk::Align::Center)
-                .css_classes(["subagent-corner-row"])
-                .build();
-
+        for (idx, sa) in items.iter().enumerate() {
             let eff_status = if replaying && sa.status.is_active() {
                 SubagentStatus::Completed
             } else {
                 sa.status
             };
 
-            match eff_status {
-                SubagentStatus::Running => {
-                    let sp = adw::Spinner::new();
-                    row.append(&sp);
-                }
-                SubagentStatus::Waiting => {
-                    let ic = gtk::Image::from_icon_name("agy-player-pause-symbolic");
-                    ic.add_css_class("warning");
-                    row.append(&ic);
-                }
-                SubagentStatus::Failed => {
-                    let ic = gtk::Image::from_icon_name("agy-alert-circle-symbolic");
-                    ic.add_css_class("tool-status-fail");
-                    row.append(&ic);
-                }
-                SubagentStatus::Killed => {
-                    let ic = gtk::Image::from_icon_name("agy-circle-x-symbolic");
-                    ic.add_css_class("dim-label");
-                    row.append(&ic);
-                }
-                SubagentStatus::Completed => {
-                    let ic = gtk::Image::from_icon_name("agy-circle-check-symbolic");
-                    ic.add_css_class("tool-status-ok");
-                    row.append(&ic);
-                }
-            }
+            let lookup_key = sa.roster_name.as_deref().unwrap_or(&sa.role);
+            let color_class = worker_color_class_by_index(idx);
+            let role_icon = worker_role_icon(sa);
+
+            let row = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(8)
+                .valign(gtk::Align::Center)
+                .css_classes(["subagent-corner-row", color_class])
+                .build();
+
+            let avatar = build_worker_avatar(
+                role_icon,
+                color_class,
+                matches!(eff_status, SubagentStatus::Running),
+            );
+            row.append(&avatar);
 
             let text_col = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
@@ -381,25 +381,21 @@ impl SubagentCornerDock {
                     .label(&sa.role)
                     .tooltip_text(&sa.role)
                     .halign(gtk::Align::Start)
-                    .hexpand(true)
-                    .width_chars(8)
+                    .xalign(0.0)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .css_classes(["caption", "heading"])
+                    .css_classes(["caption", "heading", "swarm-worker-name", color_class])
                     .build(),
             );
+            top_row.append(&build_status_indicator(eff_status));
+            top_row.append(&gtk::Box::builder().hexpand(true).build());
 
-            let badge = match (&sa.type_name, &sa.model) {
-                (Some(k), Some(m)) if m != "inherit" => Some(format!("{k}·{m}")),
-                (Some(k), _) => Some(k.clone()),
-                (None, Some(m)) if m != "inherit" => Some(m.clone()),
-                (None, _) if sa.is_swarm => Some("swarm".to_string()),
-                _ => None,
-            };
-            if let Some(badge_txt) = badge {
+            if let Some(m) = sa.model.as_deref().filter(|m| !m.is_empty() && *m != "inherit") {
+                top_row.append(&build_model_pill(m));
+            } else if let Some(kind) = sa.type_name.as_deref().filter(|t| !sa.is_swarm && !t.is_empty()) {
                 top_row.append(
                     &gtk::Label::builder()
-                        .label(&badge_txt)
-                        .tooltip_text(&badge_txt)
+                        .label(kind)
+                        .tooltip_text(kind)
                         .ellipsize(gtk::pango::EllipsizeMode::End)
                         .max_width_chars(14)
                         .css_classes(["caption", "subagent-type-pill"])
@@ -409,8 +405,8 @@ impl SubagentCornerDock {
             text_col.append(&top_row);
 
             let sub_text = match (&sa.output_preview, &sa.prompt_preview) {
-                (Some(out), _) if !out.trim().is_empty() => truncate_chars(out.trim(), 56),
-                (_, Some(pr)) if !pr.trim().is_empty() => truncate_chars(pr.trim(), 56),
+                (Some(out), _) if !out.trim().is_empty() => clean_single_line(out, 56),
+                (_, Some(pr)) if !pr.trim().is_empty() => clean_single_line(pr, 56),
                 _ => match eff_status {
                     SubagentStatus::Running => "Работает в фоне…".to_string(),
                     SubagentStatus::Waiting => "Ожидает ответа…".to_string(),
@@ -423,6 +419,7 @@ impl SubagentCornerDock {
                 &gtk::Label::builder()
                     .label(&sub_text)
                     .halign(gtk::Align::Start)
+                    .xalign(0.0)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
                     .css_classes(["dim-label", "caption"])
                     .build(),
@@ -430,7 +427,6 @@ impl SubagentCornerDock {
 
             row.append(&text_col);
 
-            let lookup_key = sa.roster_name.as_deref().unwrap_or(&sa.role);
             let resolved_cid = sa.child_session_id.clone().or_else(|| {
                 if sa.parent_session_id.is_empty() {
                     None

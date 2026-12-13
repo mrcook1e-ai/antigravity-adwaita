@@ -329,7 +329,78 @@ impl TaskActivityModel {
         None
     }
 
+    /// Returns a concise, never-truncated headline for the card header (live action when running,
+    /// or crisp action total when idle/done; breakdown metrics render separately underneath).
+    pub(super) fn headline_title(&self) -> String {
+        if self.is_running() {
+            return self
+                .current_running_label()
+                .unwrap_or_else(|| "Выполняет задачу…".to_string());
+        }
+        let actions_count = self.stats.total_actions();
+        if actions_count > 0 {
+            let count_str = plural_ru(actions_count, "действие", "действия", "действий");
+            format!("Выполнено {count_str}")
+        } else if self.stats.thoughts > 0 {
+            format!(
+                "Размышления ({})",
+                plural_ru(self.stats.thoughts, "фрагмент", "фрагмента", "фрагментов")
+            )
+        } else if !self.todos.is_empty() {
+            let done = self
+                .todos
+                .iter()
+                .filter(|t| t.status == TodoStatus::Done)
+                .count();
+            format!("План · {done}/{}", self.todos.len())
+        } else {
+            "Готово".to_string()
+        }
+    }
+
+    /// Returns icon + label metric pairs for the quiet sub-header strip.
+    pub(super) fn breakdown_metrics(&self) -> Vec<(&'static str, String)> {
+        let mut out = Vec::new();
+        if self.stats.commands > 0 {
+            out.push((
+                "agy-terminal-symbolic",
+                plural_ru(self.stats.commands, "команда", "команды", "команд"),
+            ));
+        }
+        let file_count = if !self.changed_files.is_empty() {
+            self.changed_files.len()
+        } else {
+            self.stats.edits
+        };
+        if file_count > 0 {
+            out.push((
+                "agy-edit-symbolic",
+                plural_ru(file_count, "файл", "файла", "файлов"),
+            ));
+        }
+        if self.stats.reads > 0 {
+            out.push((
+                "agy-eye-symbolic",
+                plural_ru(self.stats.reads, "чтение", "чтения", "чтений"),
+            ));
+        }
+        if self.stats.searches > 0 {
+            out.push((
+                "agy-search-symbolic",
+                plural_ru(self.stats.searches, "поиск", "поиска", "поисков"),
+            ));
+        }
+        if self.stats.other > 0 {
+            out.push((
+                "agy-tool-symbolic",
+                plural_ru(self.stats.other, "операция", "операции", "операций"),
+            ));
+        }
+        out
+    }
+
     /// Returns the primary header title (live action when running, or summary when idle/done).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn header_title(&self) -> String {
         if self.is_running() {
             self.current_running_label()
@@ -578,9 +649,12 @@ enum DeferredDetailItem {
 /// viewers are only built into GTK widgets when the user expands the drawer.
 pub(super) struct TaskActivityCard {
     model: TaskActivityModel,
+    header_badge: gtk::Box,
     header_spinner: adw::Spinner,
     header_icon: gtk::Image,
     title_label: gtk::Label,
+    metrics_box: gtk::FlowBox,
+    last_metrics_key: RefCell<String>,
     elapsed_label: gtk::Label,
     error_badge: gtk::Label,
     details_btn: gtk::glib::WeakRef<gtk::Button>,
@@ -621,28 +695,78 @@ impl TaskActivityCard {
             .css_classes(["task-activity-card"])
             .build();
 
-        // 1. Header bar
+        // 1. Calm 2-tier Header bar
         let header_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
+            .spacing(10)
             .valign(gtk::Align::Center)
             .css_classes(["task-activity-header"])
             .build();
 
+        let header_badge = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .hexpand(false)
+            .vexpand(false)
+            .width_request(26)
+            .height_request(26)
+            .css_classes(["task-status-badge"])
+            .build();
+
         let header_spinner = adw::Spinner::new();
+        header_spinner.set_margin_top(5);
+        header_spinner.set_margin_bottom(5);
+        header_spinner.set_margin_start(5);
+        header_spinner.set_margin_end(5);
+        header_spinner.set_halign(gtk::Align::Center);
+        header_spinner.set_valign(gtk::Align::Center);
+        header_spinner.set_hexpand(true);
+        header_spinner.set_vexpand(true);
         header_spinner.set_visible(!replaying);
 
         let header_icon = gtk::Image::from_icon_name("agy-circle-check-symbolic");
+        header_icon.set_pixel_size(14);
+        header_icon.set_halign(gtk::Align::Center);
+        header_icon.set_valign(gtk::Align::Center);
+        header_icon.set_hexpand(true);
+        header_icon.set_vexpand(true);
         header_icon.add_css_class("tool-status-ok");
         header_icon.set_visible(replaying);
+
+        header_badge.append(&header_spinner);
+        header_badge.append(&header_icon);
+
+        let header_text_col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
 
         let title_label = gtk::Label::builder()
             .label(if replaying { "Готово" } else { "Выполняет задачу…" })
             .halign(gtk::Align::Start)
+            .xalign(0.0)
             .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["task-activity-title"])
             .build();
+
+        let metrics_box = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .homogeneous(false)
+            .halign(gtk::Align::Start)
+            .column_spacing(10)
+            .row_spacing(2)
+            .min_children_per_line(1)
+            .max_children_per_line(6)
+            .visible(false)
+            .css_classes(["task-activity-metrics"])
+            .build();
+
+        header_text_col.append(&title_label);
+        header_text_col.append(&metrics_box);
 
         let error_badge = gtk::Label::builder()
             .visible(false)
@@ -665,6 +789,7 @@ impl TaskActivityCard {
             .css_classes(["caption"])
             .build();
         let details_chevron = gtk::Image::from_icon_name("agy-chevron-right-symbolic");
+        details_chevron.set_pixel_size(13);
         details_chevron.add_css_class("dim-label");
         details_inner.append(&details_label);
         details_inner.append(&details_chevron);
@@ -673,41 +798,45 @@ impl TaskActivityCard {
             .child(&details_inner)
             .focus_on_click(false)
             .visible(false)
+            .valign(gtk::Align::Center)
             .css_classes(["flat", "quiet-disclosure-btn", "task-activity-details-toggle"])
             .build();
 
-        header_row.append(&header_spinner);
-        header_row.append(&header_icon);
-        header_row.append(&title_label);
+        header_row.append(&header_badge);
+        header_row.append(&header_text_col);
         header_row.append(&error_badge);
         header_row.append(&elapsed_label);
         header_row.append(&details_btn);
         root.append(&header_row);
 
-        // 2. Embedded Task Checklist section
+        // 2. Integrated Task Plan section (clean hairline divider — no heavy nested box)
         let steps_section = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
-            .margin_top(8)
             .visible(false)
             .css_classes(["task-activity-steps"])
             .build();
 
         let steps_hdr = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .spacing(8)
+            .spacing(6)
             .valign(gtk::Align::Center)
             .build();
+        let steps_ic = gtk::Image::from_icon_name("agy-checklist-symbolic");
+        steps_ic.set_pixel_size(13);
+        steps_ic.add_css_class("dim-label");
         let steps_title = gtk::Label::builder()
             .label("План выполнения")
             .halign(gtk::Align::Start)
+            .xalign(0.0)
             .hexpand(true)
-            .css_classes(["heading", "caption"])
+            .css_classes(["caption", "dim-label", "task-section-kicker"])
             .build();
         let steps_progress_pill = gtk::Label::builder()
             .label("0/0")
-            .css_classes(["task-activity-meta", "caption"])
+            .css_classes(["task-steps-counter", "caption", "numeric"])
             .build();
+        steps_hdr.append(&steps_ic);
         steps_hdr.append(&steps_title);
         steps_hdr.append(&steps_progress_pill);
 
@@ -718,7 +847,7 @@ impl TaskActivityCard {
 
         let steps_list_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .spacing(4)
+            .spacing(3)
             .build();
 
         steps_section.append(&steps_hdr);
@@ -726,7 +855,7 @@ impl TaskActivityCard {
         steps_section.append(&steps_list_box);
         root.append(&steps_section);
 
-        // 3. Changed Files Strip (ALWAYS visible outside collapsed details drawer when >=1 file edited)
+        // 3. Clean Modified Files Footer Strip
         let files_strip_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(6)
@@ -737,8 +866,8 @@ impl TaskActivityCard {
             .vscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_width(false)
             .propagate_natural_height(true)
-            .margin_top(8)
             .visible(false)
+            .css_classes(["task-activity-files-footer"])
             .child(&files_strip_box)
             .build();
         root.append(&files_strip_scroll);
@@ -747,7 +876,6 @@ impl TaskActivityCard {
         let details_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(5)
-            .margin_top(8)
             .css_classes(["task-activity-details"])
             .build();
         let details_revealer = gtk::Revealer::builder()
@@ -764,9 +892,12 @@ impl TaskActivityCard {
 
         let card = Rc::new(RefCell::new(Self {
             model: TaskActivityModel::new(replaying, session_cwd),
+            header_badge,
             header_spinner,
             header_icon,
             title_label,
+            metrics_box,
+            last_metrics_key: RefCell::new(String::new()),
             elapsed_label,
             error_badge,
             details_btn: details_btn.downgrade(),
@@ -1086,21 +1217,72 @@ impl TaskActivityCard {
         self.header_icon.set_visible(!running);
         self.header_icon.remove_css_class("tool-status-ok");
         self.header_icon.remove_css_class("tool-status-fail");
+        self.header_badge.remove_css_class("task-status-badge-ok");
+        self.header_badge.remove_css_class("task-status-badge-fail");
+        self.header_badge.remove_css_class("task-status-badge-active");
 
-        if !running {
-            if self.model.stats.failed > 0 {
-                self.header_icon
-                    .set_icon_name(Some("agy-alert-triangle-symbolic"));
-                self.header_icon.add_css_class("tool-status-fail");
-            } else {
-                self.header_icon.set_icon_name(Some("agy-circle-check-symbolic"));
-                self.header_icon.add_css_class("tool-status-ok");
-            }
+        if running {
+            self.header_badge.add_css_class("task-status-badge-active");
+        } else if self.model.stats.failed > 0 {
+            self.header_icon
+                .set_icon_name(Some("agy-alert-triangle-symbolic"));
+            self.header_icon.add_css_class("tool-status-fail");
+            self.header_badge.add_css_class("task-status-badge-fail");
+        } else {
+            self.header_icon.set_icon_name(Some("agy-circle-check-symbolic"));
+            self.header_icon.add_css_class("tool-status-ok");
+            self.header_badge.add_css_class("task-status-badge-ok");
         }
 
-        let next_title = self.model.header_title();
+        let next_title = self.model.headline_title();
         if self.title_label.label().as_str() != next_title.as_str() {
             self.title_label.set_label(&next_title);
+        }
+
+        let metrics = self.model.breakdown_metrics();
+        let metrics_key = if running || metrics.is_empty() {
+            String::new()
+        } else {
+            metrics
+                .iter()
+                .map(|(ic, txt)| format!("{ic}:{txt}"))
+                .collect::<Vec<_>>()
+                .join("|")
+        };
+        if *self.last_metrics_key.borrow() != metrics_key {
+            *self.last_metrics_key.borrow_mut() = metrics_key.clone();
+            while let Some(c) = self.metrics_box.first_child() {
+                self.metrics_box.remove(&c);
+            }
+            if metrics_key.is_empty() {
+                self.metrics_box.set_visible(false);
+            } else {
+                for (icon_name, label) in metrics {
+                    let item = gtk::Box::builder()
+                        .orientation(gtk::Orientation::Horizontal)
+                        .spacing(4)
+                        .valign(gtk::Align::Center)
+                        .css_classes(["task-metric-item"])
+                        .build();
+                    let ic = gtk::Image::from_icon_name(icon_name);
+                    ic.set_pixel_size(11);
+                    ic.add_css_class("dim-label");
+                    item.append(&ic);
+                    item.append(
+                        &gtk::Label::builder()
+                            .label(&label)
+                            .css_classes(["caption", "dim-label"])
+                            .build(),
+                    );
+                    let child = gtk::FlowBoxChild::builder()
+                        .child(&item)
+                        .halign(gtk::Align::Start)
+                        .focusable(false)
+                        .build();
+                    self.metrics_box.append(&child);
+                }
+                self.metrics_box.set_visible(true);
+            }
         }
 
         if let Some(secs) = self.final_elapsed_secs {
@@ -1155,6 +1337,13 @@ impl TaskActivityCard {
         self.steps_progress_pill.set_label(&format!("{done}/{total}"));
         self.steps_progress_bar
             .set_fraction((done as f64 / total as f64).clamp(0.0, 1.0));
+        if done == total {
+            self.steps_progress_bar.add_css_class("progress-complete");
+            self.steps_progress_pill.add_css_class("tool-status-ok");
+        } else {
+            self.steps_progress_bar.remove_css_class("progress-complete");
+            self.steps_progress_pill.remove_css_class("tool-status-ok");
+        }
 
         let card_finished = self.model.finished || self.model.replaying;
         for step in self.model.step_summaries() {
@@ -1166,37 +1355,44 @@ impl TaskActivityCard {
 
             let row = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
-                .spacing(6)
+                .spacing(8)
                 .valign(gtk::Align::Center)
                 .build();
 
             let is_live_step = step.status == TodoStatus::InProgress && !card_finished;
             if is_live_step {
                 let sp = adw::Spinner::new();
+                sp.set_size_request(14, 14);
                 row.append(&sp);
             } else {
-                // On a finished/replayed card, do not show a lingering active blue dot (`●`)
-                // for steps whose agent never emitted a final status transition.
-                let marker = match step.status {
-                    TodoStatus::Done => "✓",
-                    TodoStatus::InProgress if !card_finished => "●",
-                    TodoStatus::InProgress => "○",
-                    TodoStatus::Failed => "✕",
-                    TodoStatus::Skipped => "–",
-                    TodoStatus::Pending => "○",
-                };
-                let m_lbl = gtk::Label::new(Some(marker));
                 match step.status {
-                    TodoStatus::Done => m_lbl.add_css_class("tool-status-ok"),
-                    TodoStatus::Failed => m_lbl.add_css_class("tool-status-fail"),
-                    TodoStatus::InProgress if !card_finished => {
-                        m_lbl.add_css_class("todo-status-active")
+                    TodoStatus::Done => {
+                        let ic = gtk::Image::from_icon_name("agy-circle-check-symbolic");
+                        ic.set_pixel_size(14);
+                        ic.add_css_class("tool-status-ok");
+                        row.append(&ic);
                     }
-                    TodoStatus::InProgress | TodoStatus::Pending | TodoStatus::Skipped => {
-                        m_lbl.add_css_class("dim-label")
+                    TodoStatus::Failed => {
+                        let ic = gtk::Image::from_icon_name("agy-alert-circle-symbolic");
+                        ic.set_pixel_size(14);
+                        ic.add_css_class("tool-status-fail");
+                        row.append(&ic);
+                    }
+                    TodoStatus::Skipped => {
+                        let ic = gtk::Image::from_icon_name("agy-minus-symbolic");
+                        ic.set_pixel_size(13);
+                        ic.add_css_class("dim-label");
+                        row.append(&ic);
+                    }
+                    TodoStatus::InProgress | TodoStatus::Pending => {
+                        let dot = gtk::Box::builder()
+                            .halign(gtk::Align::Center)
+                            .valign(gtk::Align::Center)
+                            .css_classes(["task-step-dot-pending"])
+                            .build();
+                        row.append(&dot);
                     }
                 }
-                row.append(&m_lbl);
             }
 
             let title_lbl = gtk::Label::builder()
@@ -1210,7 +1406,7 @@ impl TaskActivityCard {
                 .css_classes(["caption"])
                 .build();
             match step.status {
-                TodoStatus::Done | TodoStatus::Skipped => title_lbl.add_css_class("dim-label"),
+                TodoStatus::Done | TodoStatus::Skipped => title_lbl.add_css_class("task-step-done"),
                 TodoStatus::InProgress if !card_finished => title_lbl.add_css_class("heading"),
                 TodoStatus::InProgress => title_lbl.add_css_class("dim-label"),
                 TodoStatus::Failed | TodoStatus::Pending => {}
@@ -1218,11 +1414,26 @@ impl TaskActivityCard {
             row.append(&title_lbl);
 
             if step.action_count > 0 {
-                let count_lbl = gtk::Label::builder()
-                    .label(step.action_count.to_string())
-                    .css_classes(["task-activity-meta", "caption", "dim-label"])
+                let count_box = gtk::Box::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .spacing(3)
+                    .valign(gtk::Align::Center)
+                    .tooltip_text(format!(
+                        "{} на этом шаге",
+                        plural_ru(step.action_count, "действие", "действия", "действий")
+                    ))
+                    .css_classes(["task-step-count"])
                     .build();
-                row.append(&count_lbl);
+                let bolt = gtk::Image::from_icon_name("agy-bolt-symbolic");
+                bolt.set_pixel_size(10);
+                count_box.append(&bolt);
+                count_box.append(
+                    &gtk::Label::builder()
+                        .label(step.action_count.to_string())
+                        .css_classes(["caption", "numeric"])
+                        .build(),
+                );
+                row.append(&count_box);
             }
 
             row_wrap.append(&row);
@@ -1264,13 +1475,14 @@ impl TaskActivityCard {
                 .valign(gtk::Align::Center)
                 .build();
 
-            let icon = gtk::Image::from_icon_name("agy-edit-symbolic");
-            icon.add_css_class("capsule-icon");
+            let icon = gtk::Image::from_icon_name("agy-file-code-symbolic");
+            icon.set_pixel_size(13);
+            icon.add_css_class("dim-label");
             chip_inner.append(&icon);
 
             let name_lbl = gtk::Label::builder()
                 .label(&file.display_name)
-                .css_classes(["caption"])
+                .css_classes(["caption", "task-file-name"])
                 .build();
             chip_inner.append(&name_lbl);
 

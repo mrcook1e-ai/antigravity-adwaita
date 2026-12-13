@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gtk4 as gtk;
@@ -8,16 +8,45 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use crate::customizations::{
-    CustomizationsInventory, CustomizationScope, add_mcp_server, discover_customizations,
+    CustomizationScope, CustomizationsInventory, add_mcp_server, discover_customizations,
     global_mcp_config_path, global_skills_json_path, remove_mcp_server, set_mcp_server_enabled,
     set_skill_enabled, workspace_skills_json_path,
 };
-use crate::state::truncate_chars;
+use crate::state::{compact_path, truncate_chars};
 
-use super::helpers::{PreferencesContext, build_apply_group};
+use super::helpers::{
+    ApplyBanner, PreferencesContext, add_row_icon, build_connection_apply_banner, build_header_pill,
+};
 
-/// Builds Page 2 ("MCP и навыки") for live toggling of MCP servers, Skills, and Plugins.
-/// Returns the constructed page and its "Переподключить ACP" button.
+fn compact_command_summary(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((first, rest)) = trimmed.split_once(char::is_whitespace)
+        && first.starts_with('/')
+    {
+        return format!("{} {}", compact_path(Path::new(first)), rest.trim());
+    }
+    if trimmed.starts_with('/') {
+        return compact_path(Path::new(trimmed));
+    }
+    trimmed.to_string()
+}
+
+fn build_scope_pill(scope: CustomizationScope) -> gtk::Label {
+    let label = match scope {
+        CustomizationScope::Workspace => "Проект",
+        CustomizationScope::Global => "Глобальный",
+        CustomizationScope::Builtin => "Встроенный",
+        CustomizationScope::Plugin(_) => "Плагин",
+    };
+    gtk::Label::builder()
+        .label(label)
+        .valign(gtk::Align::Center)
+        .css_classes(["pref-scope-pill"])
+        .build()
+}
+
+/// Builds Page 2 ("Расширения") for live toggling of MCP servers, Skills, and Plugins.
+/// Places a conditional reconnect banner at the top so changes never require scrolling past 20+ skills.
 pub(super) fn build_extensions_page(
     workspace_cwd: Option<&PathBuf>,
     dialog: &adw::PreferencesDialog,
@@ -25,14 +54,29 @@ pub(super) fn build_extensions_page(
 ) -> (adw::PreferencesPage, gtk::Button) {
     let ext_page = adw::PreferencesPage::builder()
         .name("extensions")
-        .title("MCP и навыки")
+        .title("Расширения")
         .icon_name("agy-puzzle-symbolic")
         .build();
+
+    let reconnect_banner = build_connection_apply_banner(
+        "Требуется переподключение",
+        "Изменения MCP и плагинов применятся после перезапуска ACP",
+        "Переподключить",
+        "Переподключить",
+    );
+    reconnect_banner.mark_dirty("Изменения MCP и плагинов применятся после перезапуска ACP");
+    reconnect_banner.group.set_visible(false);
+    ext_page.add(&reconnect_banner.group);
 
     let workspace_owned = workspace_cwd.cloned();
     let inventory = discover_customizations(workspace_owned.as_deref());
 
-    ext_page.add(&build_mcp_group(&inventory, workspace_owned.clone(), ctx));
+    ext_page.add(&build_mcp_group(
+        &inventory,
+        workspace_owned.clone(),
+        &reconnect_banner,
+        ctx,
+    ));
     ext_page.add(&build_skills_group(
         &inventory,
         workspace_owned.as_deref(),
@@ -41,188 +85,278 @@ pub(super) fn build_extensions_page(
     ));
 
     if !inventory.plugins.is_empty() {
-        ext_page.add(&build_plugins_group(&inventory, ctx));
+        ext_page.add(&build_plugins_group(&inventory, &reconnect_banner, ctx));
     }
 
-    let (ext_apply_group, _ext_apply_row, ext_apply_btn) = build_apply_group(
-        "Применить изменения MCP и навыков",
-        "Запускает обновлённый процесс agy acp для подхвата новых инструментов",
-        "Переподключить ACP",
-    );
-    ext_page.add(&ext_apply_group);
-
-    (ext_page, ext_apply_btn)
+    (ext_page, reconnect_banner.button)
 }
 
 fn build_mcp_group(
     initial_inventory: &CustomizationsInventory,
     workspace_cwd: Option<PathBuf>,
+    reconnect_banner: &ApplyBanner,
     ctx: &Rc<PreferencesContext>,
 ) -> adw::PreferencesGroup {
     let mcp_group = adw::PreferencesGroup::builder()
         .title("MCP-серверы")
-        .description("Включение и отключение серверов из ~/.gemini/config/mcp_config.json и проекта")
+        .description("Инструменты из mcp_config.json и конфигурации проекта")
         .build();
+
+    let hdr_suffix = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .valign(gtk::Align::Center)
+        .build();
+    let count_pill = build_header_pill("0", false);
+
+    let add_toggle_inner = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(4)
+        .valign(gtk::Align::Center)
+        .build();
+    let add_ic = gtk::Image::from_icon_name("agy-plus-symbolic");
+    add_ic.set_pixel_size(13);
+    add_toggle_inner.append(&add_ic);
+    add_toggle_inner.append(
+        &gtk::Label::builder()
+            .label("Добавить")
+            .css_classes(["caption"])
+            .build(),
+    );
+    let add_toggle_btn = gtk::ToggleButton::builder()
+        .child(&add_toggle_inner)
+        .valign(gtk::Align::Center)
+        .focus_on_click(false)
+        .tooltip_text("Добавить новый MCP-сервер")
+        .css_classes(["flat"])
+        .build();
+
+    hdr_suffix.append(&count_pill);
+    hdr_suffix.append(&add_toggle_btn);
+    mcp_group.set_header_suffix(Some(&hdr_suffix));
 
     let mcp_list_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(0)
         .build();
 
+    let banner_for_render = reconnect_banner.clone();
+    let count_pill_weak = count_pill.downgrade();
     let render_mcp_rows: Rc<dyn Fn(&gtk::Box, Option<&CustomizationsInventory>)> = {
         let ws_opt = workspace_cwd;
         let on_mcp_cli = Rc::clone(&ctx.on_toggle_mcp_cli);
         let on_cust_changed = Rc::clone(&ctx.on_customizations_changed);
         let on_toast_c = Rc::clone(&ctx.on_toast);
-        Rc::new(move |container: &gtk::Box, cached_inv: Option<&CustomizationsInventory>| {
-            while let Some(c) = container.first_child() {
-                container.remove(&c);
-            }
-            let owned_inv;
-            let inv = match cached_inv {
-                Some(inv) => inv,
-                None => {
-                    owned_inv = discover_customizations(ws_opt.as_deref());
-                    &owned_inv
+        Rc::new(
+            move |container: &gtk::Box, cached_inv: Option<&CustomizationsInventory>| {
+                while let Some(c) = container.first_child() {
+                    container.remove(&c);
                 }
-            };
-            let list_box = gtk::ListBox::builder()
-                .selection_mode(gtk::SelectionMode::None)
-                .css_classes(["boxed-list"])
-                .build();
+                let owned_inv;
+                let inv = match cached_inv {
+                    Some(inv) => inv,
+                    None => {
+                        owned_inv = discover_customizations(ws_opt.as_deref());
+                        &owned_inv
+                    }
+                };
 
-            let append_empty = |lb: &gtk::ListBox| {
-                let empty_row = adw::ActionRow::builder()
-                    .title("MCP-серверы не настроены")
-                    .subtitle("Добавьте сервер ниже или отредактируйте ~/.gemini/config/mcp_config.json")
+                let total = inv.mcp_servers.len();
+                let enabled = inv.mcp_servers.iter().filter(|s| s.enabled).count();
+                if let Some(pill) = count_pill_weak.upgrade() {
+                    if total == 0 {
+                        pill.set_label("0");
+                        pill.remove_css_class("pref-header-pill-accent");
+                    } else {
+                        pill.set_label(&format!("{enabled} / {total}"));
+                        if enabled > 0 {
+                            pill.add_css_class("pref-header-pill-accent");
+                        } else {
+                            pill.remove_css_class("pref-header-pill-accent");
+                        }
+                    }
+                }
+
+                let list_box = gtk::ListBox::builder()
+                    .selection_mode(gtk::SelectionMode::None)
+                    .css_classes(["boxed-list"])
                     .build();
-                lb.append(&empty_row);
-            };
 
-            if inv.mcp_servers.is_empty() {
-                append_empty(&list_box);
-            } else {
-                for server in &inv.mcp_servers {
-                    let sub = format!(
-                        "{} · {} · {}",
-                        server.scope.label(),
-                        server.transport,
-                        truncate_chars(&server.summary, 64)
-                    );
-                    let title_esc = gtk::glib::markup_escape_text(&server.name);
-                    let sub_esc = gtk::glib::markup_escape_text(&sub);
-                    let row = adw::SwitchRow::builder()
-                        .title(title_esc.as_str())
-                        .subtitle(sub_esc.as_str())
-                        .active(server.enabled)
-                        .sensitive(server.editable)
+                if inv.mcp_servers.is_empty() {
+                    let empty_row = adw::ActionRow::builder()
+                        .title("MCP-серверы не настроены")
+                        .subtitle("Нажмите «+ Добавить» сверху, чтобы подключить stdio или HTTP сервер")
                         .build();
-
-                    if server.editable {
-                        let path_c = server.source_path.clone();
-                        let name_c = server.name.clone();
-                        let is_global = server.scope == CustomizationScope::Global;
-                        let cli_cb = Rc::clone(&on_mcp_cli);
-                        let cust_cb = Rc::clone(&on_cust_changed);
-                        let toast_cb = Rc::clone(&on_toast_c);
-                        row.connect_active_notify(move |sw| {
-                            let active = sw.is_active();
-                            match set_mcp_server_enabled(&path_c, &name_c, active) {
-                                Ok(()) => {
-                                    cust_cb();
-                                    if is_global {
-                                        cli_cb(name_c.clone(), active);
-                                    } else {
-                                        toast_cb(format!(
-                                            "MCP «{}» {} (в проекте)",
-                                            name_c,
-                                            if active { "включён" } else { "отключён" }
-                                        ));
-                                    }
-                                }
-                                Err(err) => {
-                                    toast_cb(format!("Ошибка mcp_config.json: {err}"));
-                                }
-                            }
-                        });
-
-                        let del_btn = gtk::Button::builder()
-                            .icon_name("agy-trash-symbolic")
-                            .tooltip_text("Удалить MCP-сервер из конфига")
-                            .valign(gtk::Align::Center)
-                            .css_classes(["flat", "circular"])
+                    add_row_icon(&empty_row, "agy-mcp-symbolic");
+                    list_box.append(&empty_row);
+                } else {
+                    for server in &inv.mcp_servers {
+                        let clean_summary = compact_command_summary(&server.summary);
+                        let sub = format!(
+                            "{} · {}",
+                            server.transport,
+                            truncate_chars(&clean_summary, 58)
+                        );
+                        let title_esc = gtk::glib::markup_escape_text(&server.name);
+                        let sub_esc = gtk::glib::markup_escape_text(&sub);
+                        let row = adw::SwitchRow::builder()
+                            .title(title_esc.as_str())
+                            .subtitle(sub_esc.as_str())
+                            .active(server.enabled)
+                            .sensitive(server.editable)
                             .build();
-                        let path_del = server.source_path.clone();
-                        let name_del = server.name.clone();
-                        let toast_del = Rc::clone(&on_toast_c);
-                        let cust_del = Rc::clone(&on_cust_changed);
-                        let lb_weak = list_box.downgrade();
-                        let row_weak = row.downgrade();
-                        del_btn.connect_clicked(move |_| {
-                            match remove_mcp_server(&path_del, &name_del) {
-                                Ok(()) => {
-                                    if let (Some(lb_ref), Some(row_ref)) =
-                                        (lb_weak.upgrade(), row_weak.upgrade())
-                                    {
-                                        lb_ref.remove(&row_ref);
-                                        if lb_ref.first_child().is_none() {
-                                            let empty_row = adw::ActionRow::builder()
-                                                .title("MCP-серверы не настроены")
-                                                .subtitle("Добавьте сервер ниже или отредактируйте ~/.gemini/config/mcp_config.json")
-                                                .build();
-                                            lb_ref.append(&empty_row);
+                        add_row_icon(&row, "agy-mcp-symbolic");
+
+                        if server.scope != CustomizationScope::Global {
+                            row.add_suffix(&build_scope_pill(server.scope.clone()));
+                        }
+
+                        if server.editable {
+                            let path_c = server.source_path.clone();
+                            let name_c = server.name.clone();
+                            let is_global = server.scope == CustomizationScope::Global;
+                            let cli_cb = Rc::clone(&on_mcp_cli);
+                            let cust_cb = Rc::clone(&on_cust_changed);
+                            let toast_cb = Rc::clone(&on_toast_c);
+                            let banner_grp = banner_for_render.group.downgrade();
+                            row.connect_active_notify(move |sw| {
+                                let active = sw.is_active();
+                                match set_mcp_server_enabled(&path_c, &name_c, active) {
+                                    Ok(()) => {
+                                        if let Some(bg) = banner_grp.upgrade() {
+                                            bg.set_visible(true);
+                                        }
+                                        cust_cb();
+                                        if is_global {
+                                            cli_cb(name_c.clone(), active);
+                                        } else {
+                                            toast_cb(format!(
+                                                "MCP «{}» {} (в проекте)",
+                                                name_c,
+                                                if active { "включён" } else { "отключён" }
+                                            ));
                                         }
                                     }
-                                    cust_del();
-                                    toast_del(format!("MCP «{name_del}» удалён"));
+                                    Err(err) => {
+                                        toast_cb(format!("Ошибка mcp_config.json: {err}"));
+                                    }
                                 }
-                                Err(err) => {
-                                    toast_del(format!("Не удалось удалить MCP: {err}"));
+                            });
+
+                            let del_btn = gtk::Button::builder()
+                                .icon_name("agy-trash-symbolic")
+                                .tooltip_text("Удалить MCP-сервер из конфига")
+                                .valign(gtk::Align::Center)
+                                .focus_on_click(false)
+                                .css_classes(["flat", "circular"])
+                                .build();
+                            let path_del = server.source_path.clone();
+                            let name_del = server.name.clone();
+                            let toast_del = Rc::clone(&on_toast_c);
+                            let cust_del = Rc::clone(&on_cust_changed);
+                            let lb_weak = list_box.downgrade();
+                            let row_weak = row.downgrade();
+                            let banner_grp_del = banner_for_render.group.downgrade();
+                            del_btn.connect_clicked(move |_| {
+                                match remove_mcp_server(&path_del, &name_del) {
+                                    Ok(()) => {
+                                        if let Some(bg) = banner_grp_del.upgrade() {
+                                            bg.set_visible(true);
+                                        }
+                                        if let (Some(lb_ref), Some(row_ref)) =
+                                            (lb_weak.upgrade(), row_weak.upgrade())
+                                        {
+                                            lb_ref.remove(&row_ref);
+                                            if lb_ref.first_child().is_none() {
+                                                let empty_row = adw::ActionRow::builder()
+                                                    .title("MCP-серверы не настроены")
+                                                    .subtitle("Нажмите «+ Добавить» сверху, чтобы подключить сервер")
+                                                    .build();
+                                                add_row_icon(&empty_row, "agy-mcp-symbolic");
+                                                lb_ref.append(&empty_row);
+                                            }
+                                        }
+                                        cust_del();
+                                        toast_del(format!("MCP «{name_del}» удалён"));
+                                    }
+                                    Err(err) => {
+                                        toast_del(format!("Не удалось удалить MCP: {err}"));
+                                    }
                                 }
-                            }
-                        });
-                        row.add_suffix(&del_btn);
-                    } else {
-                        row.set_tooltip_text(Some(
-                            "Управляется вместе с родительским плагином ниже",
-                        ));
+                            });
+                            row.add_suffix(&del_btn);
+                        } else {
+                            row.set_tooltip_text(Some(
+                                "Управляется вместе с родительским плагином ниже",
+                            ));
+                        }
+
+                        list_box.append(&row);
                     }
-
-                    list_box.append(&row);
                 }
-            }
 
-            container.append(&list_box);
-        })
+                container.append(&list_box);
+            },
+        )
     };
     render_mcp_rows(&mcp_list_box, Some(initial_inventory));
     mcp_group.add(&mcp_list_box);
 
-    let add_mcp_exp = adw::ExpanderRow::builder()
-        .title("Добавить MCP-сервер")
-        .subtitle("Stdio-команда или Streamable HTTP URL → ~/.gemini/config/mcp_config.json")
+    // Inline add-server form revealed cleanly BELOW the MCP list when «+ Добавить» is clicked
+    let add_form_list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list", "pref-add-panel"])
         .build();
     let new_mcp_name = adw::EntryRow::builder()
         .title("Имя сервера (например, github или sqlite)")
         .build();
     let new_mcp_cmd = adw::EntryRow::builder()
-        .title("Команда или URL (например, npx или https://.../mcp)")
+        .title("Команда или URL (npx или https://.../mcp)")
         .build();
     let new_mcp_args = adw::EntryRow::builder()
         .title("Аргументы (через пробел, для stdio)")
         .build();
     let add_mcp_action_row = adw::ActionRow::builder()
-        .title("Сохранить в глобальный mcp_config.json")
+        .title("Новый MCP-сервер")
+        .subtitle("Сохранится в ~/.gemini/config/mcp_config.json")
         .build();
     let add_mcp_btn = gtk::Button::builder()
-        .label("Добавить")
+        .label("Сохранить")
         .valign(gtk::Align::Center)
+        .focus_on_click(false)
         .sensitive(false)
         .css_classes(["suggested-action"])
         .build();
     add_mcp_action_row.add_suffix(&add_mcp_btn);
 
-    // Enable «Добавить» only when both name and command/URL are non-empty.
+    add_form_list.append(&new_mcp_name);
+    add_form_list.append(&new_mcp_cmd);
+    add_form_list.append(&new_mcp_args);
+    add_form_list.append(&add_mcp_action_row);
+
+    let add_revealer = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideDown)
+        .transition_duration(150)
+        .reveal_child(false)
+        .child(&add_form_list)
+        .build();
+    mcp_group.add(&add_revealer);
+
+    {
+        let rev_weak = add_revealer.downgrade();
+        let name_weak = new_mcp_name.downgrade();
+        add_toggle_btn.connect_toggled(move |btn| {
+            let open = btn.is_active();
+            if let Some(rev) = rev_weak.upgrade() {
+                rev.set_reveal_child(open);
+            }
+            if open && let Some(n) = name_weak.upgrade() {
+                n.grab_focus();
+            }
+        });
+    }
+
+    // Enable «Сохранить» only when both name and command/URL are non-empty.
     {
         let sync_add_sens = {
             let n_weak = new_mcp_name.downgrade();
@@ -246,17 +380,17 @@ fn build_mcp_group(
         let n_weak = new_mcp_name.downgrade();
         let c_weak = new_mcp_cmd.downgrade();
         let a_weak = new_mcp_args.downgrade();
-        let exp_weak = add_mcp_exp.downgrade();
+        let toggle_weak = add_toggle_btn.downgrade();
         let box_weak = mcp_list_box.downgrade();
         let rerender = Rc::clone(&render_mcp_rows);
         let cust_cb = Rc::clone(&ctx.on_customizations_changed);
         let toast_cb = Rc::clone(&ctx.on_toast);
+        let banner_grp = reconnect_banner.group.downgrade();
         Rc::new(move || {
-            let (Some(n_row), Some(c_row), Some(a_row), Some(exp_ref), Some(box_ref)) = (
+            let (Some(n_row), Some(c_row), Some(a_row), Some(box_ref)) = (
                 n_weak.upgrade(),
                 c_weak.upgrade(),
                 a_weak.upgrade(),
-                exp_weak.upgrade(),
                 box_weak.upgrade(),
             ) else {
                 return;
@@ -280,7 +414,12 @@ fn build_mcp_group(
                     n_row.set_text("");
                     c_row.set_text("");
                     a_row.set_text("");
-                    exp_ref.set_expanded(false);
+                    if let Some(t) = toggle_weak.upgrade() {
+                        t.set_active(false);
+                    }
+                    if let Some(bg) = banner_grp.upgrade() {
+                        bg.set_visible(true);
+                    }
                     rerender(&box_ref, None);
                     cust_cb();
                     toast_cb(format!(
@@ -302,17 +441,12 @@ fn build_mcp_group(
         entry.connect_entry_activated(move |_| sub());
     }
 
-    add_mcp_exp.add_row(&new_mcp_name);
-    add_mcp_exp.add_row(&new_mcp_cmd);
-    add_mcp_exp.add_row(&new_mcp_args);
-    add_mcp_exp.add_row(&add_mcp_action_row);
-    mcp_group.add(&add_mcp_exp);
     mcp_group
 }
 
 fn build_skills_group(
     inventory: &CustomizationsInventory,
-    workspace_cwd: Option<&std::path::Path>,
+    workspace_cwd: Option<&Path>,
     dialog: &adw::PreferencesDialog,
     ctx: &Rc<PreferencesContext>,
 ) -> adw::PreferencesGroup {
@@ -321,16 +455,22 @@ fn build_skills_group(
     let enabled_count = Rc::new(Cell::new(initial_enabled));
 
     let skills_group = adw::PreferencesGroup::builder()
-        .title(if total_skills > 0 {
-            format!("Навыки / Skills ({initial_enabled}/{total_skills} вкл.)")
-        } else {
-            "Навыки / Skills (0)".to_string()
-        })
-        .description("Переключение сохраняется в exclude списка skills.json; глаз открывает SKILL.md")
+        .title("Навыки")
+        .description("Подключаемые инструкции SKILL.md для агента")
         .build();
 
+    let skills_pill = build_header_pill(
+        &if total_skills > 0 {
+            format!("{initial_enabled} / {total_skills}")
+        } else {
+            "0".to_string()
+        },
+        initial_enabled > 0,
+    );
+    skills_group.set_header_suffix(Some(&skills_pill));
+
     let skills_filter = gtk::SearchEntry::builder()
-        .placeholder_text("Фильтр навыков по имени или описанию…")
+        .placeholder_text("Поиск навыков по имени или описанию…")
         .margin_bottom(8)
         .visible(total_skills > 0)
         .build();
@@ -353,30 +493,34 @@ fn build_skills_group(
             .title("Навыки не найдены")
             .subtitle("Проверьте ~/.gemini/config/skills, ~/.agents/skills или .agents/skills")
             .build();
+        add_row_icon(&empty, "agy-sparkles-symbolic");
         skills_list_box.append(&empty);
     } else {
         for skill in &inventory.skills {
-            let sub = if skill.description.is_empty() {
+            let desc_clean = if skill.description.is_empty() {
                 skill.scope.label()
             } else {
-                format!(
-                    "{} · {}",
-                    skill.scope.label(),
-                    truncate_chars(&skill.description, 88)
-                )
+                truncate_chars(&skill.description, 110)
             };
             let title_esc = gtk::glib::markup_escape_text(&skill.name);
-            let sub_esc = gtk::glib::markup_escape_text(&sub);
+            let sub_esc = gtk::glib::markup_escape_text(&desc_clean);
             let row = adw::SwitchRow::builder()
                 .title(title_esc.as_str())
                 .subtitle(sub_esc.as_str())
+                .subtitle_lines(2)
                 .active(skill.enabled)
                 .build();
+            add_row_icon(&row, "agy-sparkles-symbolic");
+
+            if skill.scope != CustomizationScope::Global {
+                row.add_suffix(&build_scope_pill(skill.scope.clone()));
+            }
 
             let preview_btn = gtk::Button::builder()
                 .icon_name("agy-eye-symbolic")
-                .tooltip_text("Просмотреть SKILL.md в панели предпросмотра")
+                .tooltip_text("Открыть SKILL.md в предпросмотре")
                 .valign(gtk::Align::Center)
+                .focus_on_click(false)
                 .css_classes(["flat", "circular"])
                 .build();
             let md_path = skill.skill_md_path.clone();
@@ -400,7 +544,7 @@ fn build_skills_group(
             let toast_cb = Rc::clone(&ctx.on_toast);
             let cust_cb = Rc::clone(&ctx.on_customizations_changed);
             let enabled_ref = Rc::clone(&enabled_count);
-            let group_weak = skills_group.downgrade();
+            let pill_weak = skills_pill.downgrade();
             row.connect_active_notify(move |sw| {
                 let active = sw.is_active();
                 let Some(path) = target_json.as_deref() else {
@@ -416,10 +560,13 @@ fn build_skills_group(
                             cur.saturating_sub(1)
                         };
                         enabled_ref.set(next);
-                        if let Some(group_ref) = group_weak.upgrade() {
-                            group_ref.set_title(&format!(
-                                "Навыки / Skills ({next}/{total_skills} вкл.)"
-                            ));
+                        if let Some(pill) = pill_weak.upgrade() {
+                            pill.set_label(&format!("{next} / {total_skills}"));
+                            if next > 0 {
+                                pill.add_css_class("pref-header-pill-accent");
+                            } else {
+                                pill.remove_css_class("pref-header-pill-accent");
+                            }
                         }
                         cust_cb();
                         toast_cb(format!(
@@ -470,15 +617,18 @@ fn build_skills_group(
 
 fn build_plugins_group(
     inventory: &CustomizationsInventory,
+    reconnect_banner: &ApplyBanner,
     ctx: &Rc<PreferencesContext>,
 ) -> adw::PreferencesGroup {
     let plugins_group = adw::PreferencesGroup::builder()
-        .title(format!("Плагины ({})", inventory.plugins.len()))
-        .description("Пакеты навыков, правил и MCP-серверов (agy plugin enable/disable)")
+        .title("Плагины")
+        .description("Пакеты навыков, правил и MCP-серверов")
         .build();
+    let count_pill = build_header_pill(&inventory.plugins.len().to_string(), true);
+    plugins_group.set_header_suffix(Some(&count_pill));
 
     for plugin in &inventory.plugins {
-        let mut meta = vec![plugin.scope.label()];
+        let mut meta = Vec::new();
         if plugin.skills_count > 0 {
             meta.push(format!("навыков: {}", plugin.skills_count));
         }
@@ -486,7 +636,13 @@ fn build_plugins_group(
             meta.push(format!("MCP: {}", plugin.mcp_count));
         }
         let sub = if plugin.description.is_empty() {
-            meta.join(" · ")
+            if meta.is_empty() {
+                plugin.scope.label()
+            } else {
+                meta.join(" · ")
+            }
+        } else if meta.is_empty() {
+            truncate_chars(&plugin.description, 84)
         } else {
             format!(
                 "{} — {}",
@@ -499,11 +655,18 @@ fn build_plugins_group(
         let row = adw::SwitchRow::builder()
             .title(title_esc.as_str())
             .subtitle(sub_esc.as_str())
+            .subtitle_lines(2)
             .active(plugin.enabled)
             .build();
+        add_row_icon(&row, "agy-package-symbolic");
+
         let dir_name = plugin.dir_name.clone();
         let plugin_cb = Rc::clone(&ctx.on_toggle_plugin_cli);
+        let banner_grp = reconnect_banner.group.downgrade();
         row.connect_active_notify(move |sw| {
+            if let Some(bg) = banner_grp.upgrade() {
+                bg.set_visible(true);
+            }
             plugin_cb(dir_name.clone(), sw.is_active());
         });
         plugins_group.add(&row);

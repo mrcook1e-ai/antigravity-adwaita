@@ -74,8 +74,9 @@ pub(super) fn render_quotas(quotas_box: &gtk::Box, data: &StatsDashboardData) {
     };
 
     for group in &quota.groups {
+        let escaped_title = gtk::glib::markup_escape_text(&group.name);
         let pref_group = adw::PreferencesGroup::builder()
-            .title(&group.name)
+            .title(escaped_title.as_str())
             .build();
 
         if !group.description.is_empty() {
@@ -85,7 +86,8 @@ pub(super) fn render_quotas(quotas_box: &gtk::Box, data: &StatsDashboardData) {
                 .unwrap_or(&group.description)
                 .trim();
             if !clean_desc.is_empty() {
-                pref_group.set_description(Some(clean_desc));
+                let escaped_desc = gtk::glib::markup_escape_text(clean_desc);
+                pref_group.set_description(Some(escaped_desc.as_str()));
             }
         }
 

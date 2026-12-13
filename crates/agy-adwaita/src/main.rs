@@ -7,6 +7,8 @@ mod state;
 mod transcript;
 mod tray;
 mod ui;
+#[cfg(test)]
+mod ux_audit;
 
 use std::cell::RefCell;
 

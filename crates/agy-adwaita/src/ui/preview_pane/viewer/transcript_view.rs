@@ -899,21 +899,42 @@ fn render_steps_checklist(steps_box: &gtk::Box, steps: &[TodoItem]) {
         let row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(8)
-            .valign(gtk::Align::Start)
+            .valign(gtk::Align::Center)
             .build();
-        let (marker, css) = match item.status {
-            TodoStatus::Done => ("✓", "tool-status-ok"),
-            TodoStatus::InProgress => ("●", "todo-status-active"),
-            TodoStatus::Failed => ("✕", "tool-status-fail"),
-            TodoStatus::Skipped => ("–", "dim-label"),
-            TodoStatus::Pending => ("○", "dim-label"),
-        };
-        row.append(
-            &gtk::Label::builder()
-                .label(marker)
-                .css_classes(["caption", css])
-                .build(),
-        );
+        match item.status {
+            TodoStatus::Done => {
+                let ic = gtk::Image::from_icon_name("agy-circle-check-symbolic");
+                ic.set_pixel_size(13);
+                ic.add_css_class("tool-status-ok");
+                row.append(&ic);
+            }
+            TodoStatus::InProgress => {
+                let ic = gtk::Image::from_icon_name("agy-bolt-symbolic");
+                ic.set_pixel_size(13);
+                ic.add_css_class("todo-status-active");
+                row.append(&ic);
+            }
+            TodoStatus::Failed => {
+                let ic = gtk::Image::from_icon_name("agy-alert-circle-symbolic");
+                ic.set_pixel_size(13);
+                ic.add_css_class("tool-status-fail");
+                row.append(&ic);
+            }
+            TodoStatus::Skipped => {
+                let ic = gtk::Image::from_icon_name("agy-minus-symbolic");
+                ic.set_pixel_size(12);
+                ic.add_css_class("dim-label");
+                row.append(&ic);
+            }
+            TodoStatus::Pending => {
+                let dot = gtk::Box::builder()
+                    .halign(gtk::Align::Center)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["task-step-dot-pending"])
+                    .build();
+                row.append(&dot);
+            }
+        }
         row.append(
             &gtk::Label::builder()
                 .label(&item.title)

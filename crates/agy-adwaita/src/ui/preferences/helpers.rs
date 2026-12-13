@@ -28,7 +28,11 @@ pub(super) struct PreferencesContext {
 }
 
 impl PreferencesContext {
-    pub fn new(current: AppSettings, current_cli: AgyCliSettings, callbacks: PreferencesCallbacks) -> Self {
+    pub fn new(
+        current: AppSettings,
+        current_cli: AgyCliSettings,
+        callbacks: PreferencesCallbacks,
+    ) -> Self {
         Self {
             draft: Rc::new(RefCell::new(current)),
             draft_cli: Rc::new(RefCell::new(current_cli)),
@@ -53,7 +57,11 @@ impl PreferencesContext {
         (self.on_live)(updated);
     }
 
-    pub fn save_cli_setting(&self, field_name: &'static str, mutate: impl FnOnce(&mut AgyCliSettings)) {
+    pub fn save_cli_setting(
+        &self,
+        field_name: &'static str,
+        mutate: impl FnOnce(&mut AgyCliSettings),
+    ) {
         let mut cli = self.draft_cli.borrow_mut();
         mutate(&mut cli);
         if let Err(err) = cli.save() {
@@ -62,28 +70,143 @@ impl PreferencesContext {
     }
 }
 
-/// Builds a trailing action group with a suggested apply button and its row handle for dirty hints.
-pub(super) fn build_apply_group(
+/// Adds a consistent, calm 16px bundled Tabler symbolic icon as row prefix.
+pub(super) fn add_row_icon(row: &impl IsA<adw::ActionRow>, icon_name: &str) {
+    let ic = gtk::Image::from_icon_name(icon_name);
+    ic.set_pixel_size(16);
+    ic.set_valign(gtk::Align::Center);
+    ic.add_css_class("pref-row-icon");
+    row.add_prefix(&ic);
+}
+
+/// Adds a consistent, calm 16px bundled Tabler symbolic icon as `adw::ExpanderRow` prefix.
+pub(super) fn add_expander_icon(row: &adw::ExpanderRow, icon_name: &str) {
+    let ic = gtk::Image::from_icon_name(icon_name);
+    ic.set_pixel_size(16);
+    ic.set_valign(gtk::Align::Center);
+    ic.add_css_class("pref-row-icon");
+    row.add_prefix(&ic);
+}
+
+/// Builds a quiet header badge pill suitable for `adw::PreferencesGroup::set_header_suffix`.
+pub(super) fn build_header_pill(text: &str, accent: bool) -> gtk::Label {
+    let mut classes = vec!["pref-header-pill", "numeric"];
+    if accent {
+        classes.push("pref-header-pill-accent");
+    }
+    gtk::Label::builder()
+        .label(text)
+        .valign(gtk::Align::Center)
+        .css_classes(classes)
+        .build()
+}
+
+/// Handle for a top-of-page Connection Status & Apply strip whose visual emphasis
+/// elevates only when reconnect-requiring settings have unsaved changes.
+#[derive(Clone)]
+pub(super) struct ApplyBanner {
+    pub group: adw::PreferencesGroup,
+    pub button: gtk::Button,
+    row: adw::ActionRow,
+    status_icon: gtk::Image,
+    dirty_button_label: &'static str,
+}
+
+impl ApplyBanner {
+    pub fn mark_dirty(&self, hint: &str) {
+        self.row.set_subtitle(hint);
+        self.status_icon
+            .set_icon_name(Some("agy-alert-circle-symbolic"));
+        self.status_icon.remove_css_class("pref-status-icon-ok");
+        self.status_icon.add_css_class("pref-status-icon-dirty");
+        self.button.set_label(self.dirty_button_label);
+        self.button.add_css_class("suggested-action");
+    }
+}
+
+/// Builds a compact top Connection Status + Apply card.
+/// Stays calm while clean (`Переподключить`) and highlights (`suggested-action`) as soon
+/// as any reconnect-requiring option changes.
+pub(super) fn build_connection_apply_banner(
     title: &str,
     escaped_subtitle: &str,
-    button_label: &str,
-) -> (adw::PreferencesGroup, adw::ActionRow, gtk::Button) {
+    clean_button_label: &str,
+    dirty_button_label: &'static str,
+) -> ApplyBanner {
     let group = adw::PreferencesGroup::new();
+
+    let status_icon = gtk::Image::from_icon_name("agy-circle-check-symbolic");
+    status_icon.set_pixel_size(18);
+    status_icon.set_valign(gtk::Align::Center);
+    status_icon.add_css_class("pref-status-icon-ok");
+
     let button = gtk::Button::builder()
-        .label(button_label)
+        .label(clean_button_label)
         .valign(gtk::Align::Center)
-        .css_classes(["suggested-action"])
+        .focus_on_click(false)
         .build();
+
     let row = adw::ActionRow::builder()
         .title(title)
         .subtitle(escaped_subtitle)
         .build();
+    row.add_prefix(&status_icon);
     row.add_suffix(&button);
     group.add(&row);
-    (group, row, button)
+
+    ApplyBanner {
+        group,
+        button,
+        row,
+        status_icon,
+        dirty_button_label,
+    }
 }
 
-/// Builds an [`adw::ActionRow`] with quick in-app editor preview and external open buttons.
+/// Builds a linked segmented toggle strip (`Option A | Option B | Option C`) for 1-click choices.
+pub(super) fn build_segmented_toggle<F>(
+    items: &[(&str, &str)],
+    initial_idx: usize,
+    on_selected: F,
+) -> gtk::Box
+where
+    F: Fn(usize) + 'static,
+{
+    let box_ = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .valign(gtk::Align::Center)
+        .css_classes(["linked", "pref-segmented"])
+        .build();
+
+    let cb = Rc::new(on_selected);
+    let mut first_btn: Option<gtk::ToggleButton> = None;
+
+    for (idx, (label, tooltip)) in items.iter().enumerate() {
+        let btn = gtk::ToggleButton::builder()
+            .label(*label)
+            .tooltip_text(*tooltip)
+            .focus_on_click(false)
+            .active(idx == initial_idx)
+            .build();
+        if let Some(ref group_head) = first_btn {
+            btn.set_group(Some(group_head));
+        } else {
+            first_btn = Some(btn.clone());
+        }
+        let cb_c = Rc::clone(&cb);
+        btn.connect_toggled(move |b| {
+            if b.is_active() {
+                cb_c(idx);
+            }
+        });
+        box_.append(&btn);
+    }
+
+    box_
+}
+
+/// Builds an [`adw::ActionRow`] for a JSON config file with crisp symbolic icon prefix
+/// and sleek circular preview + external open icon buttons (zero heavy grey button walls).
 pub(super) fn build_config_file_row(
     title: &str,
     path: Option<PathBuf>,
@@ -102,6 +225,7 @@ pub(super) fn build_config_file_row(
         .title(title)
         .subtitle(sub_esc.as_str())
         .build();
+    add_row_icon(&row, "agy-file-code-symbolic");
 
     let suffix_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -113,14 +237,17 @@ pub(super) fn build_config_file_row(
         .icon_name("agy-eye-symbolic")
         .tooltip_text("Открыть во встроенном редакторе")
         .valign(gtk::Align::Center)
+        .focus_on_click(false)
         .sensitive(path.as_ref().is_some_and(|p| p.is_file()))
         .css_classes(["flat", "circular"])
         .build();
     let open_btn = gtk::Button::builder()
-        .label("Открыть")
+        .icon_name("agy-external-link-symbolic")
         .tooltip_text("Открыть во внешнем редакторе")
         .valign(gtk::Align::Center)
+        .focus_on_click(false)
         .sensitive(path.is_some())
+        .css_classes(["flat", "circular"])
         .build();
 
     if let Some(p) = path {
