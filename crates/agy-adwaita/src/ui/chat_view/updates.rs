@@ -10,13 +10,14 @@ use gtk4 as gtk;
 use gtk::gdk;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::{PreviewItem, SubagentStatus, format_tokens};
 use crate::ui::markdown::MarkdownView;
 
 use super::clarification_card::{build_clarification_card, extract_clarification_questions};
 use super::media_card::{build_model_audio_card, build_model_image_card};
 use super::permission_card::build_permission_card;
-use super::recap::{RecapData, RecapFileStat, build_recap_card, plural_ru};
+use super::recap::{RecapData, RecapFileStat, build_recap_card};
 use super::subagent_parser::{
     SubagentToolRole, apply_subagent_action, apply_subagent_update, extract_subagent_message,
     extract_todos_from_plan, extract_todos_from_tool_call, parse_subagent_tool_call,
@@ -57,10 +58,7 @@ impl ChatView {
                         skel.last_label_update = Some(now);
                         Some((
                             skel.status_label.clone(),
-                            format!(
-                                "Загрузка истории · {}…",
-                                plural_ru(skel.turns_seen, "сообщение", "сообщения", "сообщений")
-                            ),
+                            i18n::tn("chat.history.loading_messages", skel.turns_seen),
                         ))
                     } else {
                         None
@@ -718,7 +716,7 @@ impl ChatView {
                                 .map(gtk::Widget::from)
                                 .unwrap_or_else(|| {
                                     gtk::Label::builder()
-                                        .label("[Изображение]")
+                                        .label(i18n::t("chat.msg.image_fallback"))
                                         .halign(gtk::Align::Start)
                                         .css_classes(["dim-label", "caption"])
                                         .build()
@@ -735,7 +733,7 @@ impl ChatView {
                                 .map(gtk::Widget::from)
                                 .unwrap_or_else(|| {
                                     gtk::Label::builder()
-                                        .label("[Аудио]")
+                                        .label(i18n::t("chat.msg.audio_fallback"))
                                         .halign(gtk::Align::Start)
                                         .css_classes(["dim-label", "caption"])
                                         .build()
@@ -781,14 +779,14 @@ impl ChatView {
                                 .map(gtk::Widget::from)
                                 .unwrap_or_else(|| {
                                     gtk::Label::builder()
-                                        .label("[Изображение]")
+                                        .label(i18n::t("chat.msg.image_fallback"))
                                         .halign(gtk::Align::Start)
                                         .css_classes(["dim-label", "caption"])
                                         .build()
                                         .upcast()
                                 });
                                 card.append(&media_widget);
-                                ("[Изображение]".to_string(), None)
+                                (i18n::t("chat.msg.image_fallback").to_string(), None)
                             }
                             UserChunkPayload::Audio { data, mime_type } => {
                                 let media_widget: gtk::Widget = build_model_audio_card(
@@ -799,14 +797,14 @@ impl ChatView {
                                 .map(gtk::Widget::from)
                                 .unwrap_or_else(|| {
                                     gtk::Label::builder()
-                                        .label("[Аудио]")
+                                        .label(i18n::t("chat.msg.audio_fallback"))
                                         .halign(gtk::Align::Start)
                                         .css_classes(["dim-label", "caption"])
                                         .build()
                                         .upcast()
                                 });
                                 card.append(&media_widget);
-                                ("[Аудио]".to_string(), None)
+                                (i18n::t("chat.msg.audio_fallback").to_string(), None)
                             }
                         };
                         target_box.append(&card);
@@ -966,7 +964,7 @@ impl ChatView {
         let turn_box = self.ensure_current_live_turn_box();
         if matches!(stop_reason, StopReason::Cancelled) {
             let lbl = gtk::Label::builder()
-                .label("Генерация остановлена")
+                .label(i18n::t("chat.turn.cancelled"))
                 .halign(gtk::Align::Start)
                 .css_classes(["dim-label", "caption"])
                 .build();
@@ -1004,7 +1002,7 @@ impl ChatView {
             if !turn_md.is_empty() {
                 let copy_btn = gtk::Button::builder()
                     .icon_name("agy-copy-symbolic")
-                    .tooltip_text("Скопировать ответ (Markdown)")
+                    .tooltip_text(i18n::t("chat.turn.copy_markdown_tooltip"))
                     .focus_on_click(false)
                     .css_classes(["flat", "turn-copy-btn"])
                     .build();
@@ -1013,7 +1011,7 @@ impl ChatView {
                     if let Some(display) = gdk::Display::default() {
                         display.clipboard().set_text(&turn_md);
                     }
-                    toast_cb("Ответ скопирован (Markdown)");
+                    toast_cb(i18n::t("chat.turn.copied_markdown_toast"));
                 });
                 meta_row.append(&copy_btn);
             }
@@ -1178,7 +1176,7 @@ fn build_user_text_row(
     let shared_text = Rc::new(RefCell::new(text.to_string()));
     let copy_btn = gtk::Button::builder()
         .icon_name("agy-copy-symbolic")
-        .tooltip_text("Скопировать сообщение")
+        .tooltip_text(i18n::t("chat.msg.copy_tooltip"))
         .valign(gtk::Align::Start)
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -1188,7 +1186,7 @@ fn build_user_text_row(
         if let Some(display) = gdk::Display::default() {
             display.clipboard().set_text(&txt_ref.borrow());
         }
-        toast_cb("Сообщение скопировано");
+        toast_cb(i18n::t("chat.msg.copied_toast"));
     });
     row.append(&label);
     row.append(&copy_btn);
@@ -1260,33 +1258,49 @@ fn format_turn_usage_line(u: &TokenUsage) -> Option<(String, String)> {
 
     let mut parts = Vec::new();
     if let Some(hit) = u.cache_hit_percent() {
-        parts.push(format!(
-            "Кэш {hit:.0}% ({}/{})",
-            format_tokens(u.cached_read_tokens),
-            format_tokens(eff_in),
+        parts.push(i18n::tf(
+            "chat.usage.cache",
+            &[
+                ("pct", &format!("{hit:.0}")),
+                ("read", &format_tokens(u.cached_read_tokens)),
+                ("input", &format_tokens(eff_in)),
+            ],
         ));
     } else if eff_in > 0 {
-        parts.push(format!("Вход {}", format_tokens(eff_in)));
+        parts.push(i18n::tf(
+            "chat.usage.input",
+            &[("tokens", &format_tokens(eff_in))],
+        ));
     }
 
     if u.output_tokens > 0 {
-        parts.push(format!("Вывод {}", format_tokens(u.output_tokens)));
+        parts.push(i18n::tf(
+            "chat.usage.output",
+            &[("tokens", &format_tokens(u.output_tokens))],
+        ));
     }
     if u.thought_tokens > 0 {
-        parts.push(format!("Мысли {}", format_tokens(u.thought_tokens)));
+        parts.push(i18n::tf(
+            "chat.usage.thought",
+            &[("tokens", &format_tokens(u.thought_tokens))],
+        ));
     }
 
-    let tooltip = format!(
-        "Попадание в кэш: {}\n  cachedReadTokens: {}\n  cachedWriteTokens: {}\n  inputTokens: {}\n  outputTokens: {}\n  thoughtTokens: {}\n  totalTokens: {}",
-        u.cache_hit_percent()
-            .map(|p| format!("{p:.1}%"))
-            .unwrap_or_else(|| "n/a".into()),
-        u.cached_read_tokens,
-        u.cached_write_tokens,
-        u.input_tokens,
-        u.output_tokens,
-        u.thought_tokens,
-        u.total_tokens,
+    let cache_hit = u
+        .cache_hit_percent()
+        .map(|p| format!("{p:.1}%"))
+        .unwrap_or_else(|| i18n::t("chat.usage.na").to_string());
+    let tooltip = i18n::tf(
+        "chat.usage.tooltip",
+        &[
+            ("cache_hit", &cache_hit),
+            ("cached_read", &u.cached_read_tokens.to_string()),
+            ("cached_write", &u.cached_write_tokens.to_string()),
+            ("input", &u.input_tokens.to_string()),
+            ("output", &u.output_tokens.to_string()),
+            ("thought", &u.thought_tokens.to_string()),
+            ("total", &u.total_tokens.to_string()),
+        ],
     );
 
     Some((parts.join(" · "), tooltip))

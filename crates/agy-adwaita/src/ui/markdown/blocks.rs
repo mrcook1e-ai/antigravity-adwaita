@@ -5,6 +5,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 
+use crate::i18n;
 use crate::ui::code_block::{CodeBlockWidget, normalize_language_id};
 
 use super::cards::{
@@ -331,7 +332,9 @@ fn render_event_slice(
                     render_event_slice(&inner_events, &mut sub_idx, callbacks, list_depth);
                 widgets.push(
                     build_details_card(
-                        summary_title.as_deref().unwrap_or("Подробности"),
+                        summary_title
+                            .as_deref()
+                            .unwrap_or_else(|| i18n::t("chat.md.details_default")),
                         children,
                     )
                     .upcast(),

@@ -11,6 +11,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 use similar::{ChangeTag, TextDiff};
 
+use crate::i18n;
 use crate::state::{
     PreviewItem, PreviewObjectKind, compact_path, folder_display_name, truncate_chars,
 };
@@ -257,7 +258,7 @@ impl StandaloneToolCard {
 
         let preview_btn = gtk::Button::builder()
             .icon_name("agy-eye-symbolic")
-            .tooltip_text("Открыть полностью в панели предпросмотра")
+            .tooltip_text(i18n::t("chat.tool.open_full_preview_tooltip"))
             .focus_on_click(false)
             .visible(false)
             .margin_end(4)
@@ -463,7 +464,7 @@ impl StandaloneToolCard {
         let preview_item = PreviewItem {
             id: format!("out:{}", self.tool_call_id),
             title: collapse_single_line(&cmd, 46),
-            subtitle: Some(format!("{lines} строк вывода")),
+            subtitle: Some(i18n::tn("chat.output.lines", lines)),
             icon_name: "agy-terminal-symbolic",
             badge: Some(format!("{lines}L")),
             kind: PreviewObjectKind::CommandOutput {
@@ -638,7 +639,7 @@ impl StandaloneToolCard {
                     let cmd_lbl = self
                         .raw_command
                         .clone()
-                        .unwrap_or_else(|| format!("Терминал · {terminal_id}"));
+                        .unwrap_or_else(|| i18n::tf("chat.tool.terminal_id", &[("id", terminal_id)]));
                     if let Some(out_text) = term_out {
                         let trimmed = out_text.trim();
                         if !trimmed.is_empty() {
@@ -660,9 +661,9 @@ impl StandaloneToolCard {
                         }
                     } else {
                         let status_line = if self.spinner.is_visible() {
-                            format!("Терминал {terminal_id} · выполняется…")
+                            i18n::tf("chat.tool.terminal_running", &[("id", terminal_id)])
                         } else {
-                            format!("Терминал {terminal_id} · нет вывода")
+                            i18n::tf("chat.tool.terminal_no_output", &[("id", terminal_id)])
                         };
                         chunks.push(DeferredBodyChunk::StatusLine(status_line));
                     }
@@ -693,7 +694,7 @@ impl StandaloneToolCard {
             Some(PreviewItem {
                 id: format!("out:{}", self.tool_call_id),
                 title,
-                subtitle: Some(format!("{lines} строк вывода")),
+                subtitle: Some(i18n::tn("chat.output.lines", lines)),
                 icon_name: if matches!(self.kind, Some(ToolKind::Execute)) {
                     "agy-terminal-symbolic"
                 } else {
@@ -779,7 +780,7 @@ fn materialize_body_chunks(
                     && let Some(open_cb) = on_open_preview.clone()
                 {
                     let open_full = gtk::Button::builder()
-                        .label("Открыть весь diff в панели →")
+                        .label(i18n::t("chat.tool.open_full_diff_btn"))
                         .halign(gtk::Align::Start)
                         .focus_on_click(false)
                         .css_classes(["flat", "caption", "capsule-more-link"])
@@ -955,7 +956,7 @@ pub(super) fn extract_preview_item_from_tool_call(info: &ToolCallInfo) -> Option
     Some(PreviewItem {
         id: format!("out:{}", info.tool_call_id),
         title: truncate_chars(&cmd, 46),
-        subtitle: Some(format!("{lines} строк вывода")),
+        subtitle: Some(i18n::tn("chat.output.lines", lines)),
         icon_name: if matches!(info.kind, Some(ToolKind::Execute)) {
             "agy-terminal-symbolic"
         } else {

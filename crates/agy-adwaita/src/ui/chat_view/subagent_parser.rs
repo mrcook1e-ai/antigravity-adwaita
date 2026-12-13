@@ -3,6 +3,7 @@ use agy_acp::{
     ToolKind,
 };
 
+use crate::i18n;
 use crate::state::{SubagentItem, SubagentStatus, TodoItem, TodoStatus, truncate_chars};
 
 #[derive(Clone)]
@@ -718,7 +719,7 @@ pub(super) fn extract_subagent_message(
     let obj = raw_input?.as_object()?;
     let recipient = json_str_field(obj, &["Recipient", "recipient", "to"])?;
     let msg = json_str_field(obj, &["Message", "message", "body"])
-        .unwrap_or_else(|| "сообщение".to_string());
+        .unwrap_or_else(|| i18n::t("chat.swarm.message_fallback").to_string());
     Some((recipient, truncate_chars(&msg, 48)))
 }
 

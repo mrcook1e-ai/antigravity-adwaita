@@ -11,6 +11,7 @@ use libadwaita as adw;
 use sourceview5 as sv;
 use sourceview5::prelude::*;
 
+use crate::i18n;
 use crate::state::{PreviewItem, PreviewObjectKind};
 
 const SHORT_CODE_MAX_LINES: i32 = 16;
@@ -52,7 +53,7 @@ fn should_disable_syntax_highlight(code: &str) -> bool {
 
 fn format_language_badge(display_label: &str) -> String {
     if display_label.eq_ignore_ascii_case("mermaid") {
-        "mermaid · диаграмма".to_string()
+        i18n::t("chat.code.mermaid_badge").to_string()
     } else {
         display_label.to_string()
     }
@@ -193,20 +194,20 @@ impl CodeBlockWidget {
                 inner.append(&gtk::Image::from_icon_name("agy-eye-symbolic"));
                 inner.append(
                     &gtk::Label::builder()
-                        .label("Диаграмма")
+                        .label(i18n::t("chat.code.diagram_btn"))
                         .css_classes(["caption"])
                         .build(),
                 );
                 gtk::Button::builder()
                     .child(&inner)
-                    .tooltip_text("Открыть визуальную диаграмму Mermaid в панели предпросмотра")
+                    .tooltip_text(i18n::t("chat.code.open_mermaid_tooltip"))
                     .focus_on_click(false)
                     .css_classes(["flat", "code-copy-btn"])
                     .build()
             } else {
                 gtk::Button::builder()
                     .icon_name("agy-eye-symbolic")
-                    .tooltip_text("Открыть в панели предпросмотра")
+                    .tooltip_text(i18n::t("chat.code.open_preview_tooltip"))
                     .focus_on_click(false)
                     .css_classes(["flat", "code-copy-btn"])
                     .build()
@@ -227,8 +228,8 @@ impl CodeBlockWidget {
                 if lower == "mermaid" {
                     preview_cb(PreviewItem {
                         id: format!("mermaid:{}:{}", code_txt.len(), line_cnt),
-                        title: "Диаграмма Mermaid".to_string(),
-                        subtitle: Some(format!("{line_cnt} строк")),
+                        title: i18n::t("chat.code.mermaid_title").to_string(),
+                        subtitle: Some(i18n::tn("chat.code.lines", line_cnt)),
                         icon_name: "agy-eye-symbolic",
                         badge: Some("mermaid".to_string()),
                         kind: PreviewObjectKind::Mermaid {
@@ -239,8 +240,8 @@ impl CodeBlockWidget {
                 } else if matches!(lower.as_str(), "latex" | "tex" | "math") {
                     preview_cb(PreviewItem {
                         id: format!("latex:{}:{}", code_txt.len(), line_cnt),
-                        title: "Формула LaTeX".to_string(),
-                        subtitle: Some(format!("{line_cnt} строк")),
+                        title: i18n::t("chat.code.latex_title").to_string(),
+                        subtitle: Some(i18n::tn("chat.code.lines", line_cnt)),
                         icon_name: "agy-math-symbolic",
                         badge: Some("LaTeX".to_string()),
                         kind: PreviewObjectKind::Latex { source: code_txt },
@@ -248,8 +249,8 @@ impl CodeBlockWidget {
                 } else {
                     preview_cb(PreviewItem {
                         id: format!("code:{}:{}:{}", disp_lang, code_txt.len(), line_cnt),
-                        title: format!("Код ({disp_lang})"),
-                        subtitle: Some(format!("{line_cnt} строк")),
+                        title: i18n::tf("chat.code.title_with_lang", &[("lang", &disp_lang)]),
+                        subtitle: Some(i18n::tn("chat.code.lines", line_cnt)),
                         icon_name: "agy-file-text-symbolic",
                         badge: Some(disp_lang.clone()),
                         kind: PreviewObjectKind::Code {
@@ -268,7 +269,7 @@ impl CodeBlockWidget {
             .build();
         let copy_icon = gtk::Image::from_icon_name("agy-copy-symbolic");
         let copy_text = gtk::Label::builder()
-            .label("Копировать")
+            .label(i18n::t("chat.code.copy"))
             .css_classes(["caption"])
             .build();
         copy_inner.append(&copy_icon);
@@ -276,7 +277,7 @@ impl CodeBlockWidget {
 
         let copy_btn = gtk::Button::builder()
             .child(&copy_inner)
-            .tooltip_text("Скопировать блок кода")
+            .tooltip_text(i18n::t("chat.code.copy_tooltip"))
             .focus_on_click(false)
             .css_classes(["flat", "code-copy-btn"])
             .build();
@@ -296,10 +297,10 @@ impl CodeBlockWidget {
             if let Some(display) = gdk::Display::default() {
                 display.clipboard().set_text(&text);
             }
-            on_toast("Код скопирован");
+            on_toast(i18n::t("chat.code.copied_toast"));
 
             if let Some(lbl) = lbl_weak_click.upgrade() {
-                lbl.set_label("Скопировано");
+                lbl.set_label(i18n::t("chat.code.copied"));
             }
             if let Some(ic) = ic_weak_click.upgrade() {
                 ic.set_icon_name(Some("agy-circle-check-symbolic"));
@@ -308,7 +309,7 @@ impl CodeBlockWidget {
             let ic_weak = ic_weak_click.clone();
             glib::timeout_add_local_once(Duration::from_millis(1400), move || {
                 if let Some(lbl) = lbl_weak.upgrade() {
-                    lbl.set_label("Копировать");
+                    lbl.set_label(i18n::t("chat.code.copy"));
                 }
                 if let Some(ic) = ic_weak.upgrade() {
                     ic.set_icon_name(Some("agy-copy-symbolic"));
@@ -457,7 +458,8 @@ impl CodeBlockWidget {
         self.last_line_count = lines;
 
         if lines > 1 {
-            self.lines_label.set_label(&format!("· {lines} стр."));
+            self.lines_label
+                .set_label(&i18n::tn("chat.code.lines_short", lines as usize));
             if !self.lines_label.is_visible() {
                 self.lines_label.set_visible(true);
             }

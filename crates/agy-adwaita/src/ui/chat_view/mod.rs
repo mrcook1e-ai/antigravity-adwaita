@@ -24,6 +24,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+use crate::i18n;
 use crate::state::{
     ComposerAttachment, PreviewItem, PreviewObjectKind, SubagentItem, TodoItem, compact_path,
     folder_display_name, truncate_chars,
@@ -243,7 +244,7 @@ impl ChatView {
             .visible(false)
             .build();
         let load_older_label = gtk::Label::builder()
-            .label("Показать более ранние сообщения")
+            .label(i18n::t("chat.history.load_earlier"))
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .max_width_chars(44)
             .build();
@@ -298,7 +299,7 @@ impl ChatView {
 
         let scroll_down_btn = gtk::Button::builder()
             .icon_name("agy-arrow-down-symbolic")
-            .tooltip_text("Прокрутить вниз")
+            .tooltip_text(i18n::t("chat.scroll_bottom_tooltip"))
             .halign(gtk::Align::Center)
             .valign(gtk::Align::End)
             .margin_bottom(10)
@@ -1022,8 +1023,12 @@ impl ChatView {
         let remaining = self.state.borrow().archived_older_turns.len();
         if remaining > 0 {
             let next_batch = remaining.min(REPLAY_LOAD_OLDER_BATCH);
-            self.load_older_label.set_label(&format!(
-                "Показать более ранние (+{next_batch} из {remaining})"
+            self.load_older_label.set_label(&i18n::tf(
+                "chat.history.load_earlier_batch",
+                &[
+                    ("batch", &next_batch.to_string()),
+                    ("remaining", &remaining.to_string()),
+                ],
             ));
             self.load_older_btn.set_visible(true);
             self.earlier_container.set_visible(true);
@@ -1427,7 +1432,7 @@ impl ChatView {
                 .build();
             let copy_btn = gtk::Button::builder()
                 .icon_name("agy-copy-symbolic")
-                .tooltip_text("Скопировать сообщение")
+                .tooltip_text(i18n::t("chat.msg.copy_tooltip"))
                 .valign(gtk::Align::Start)
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -1438,7 +1443,7 @@ impl ChatView {
                 if let Some(display) = gdk::Display::default() {
                     display.clipboard().set_text(&txt_owned);
                 }
-                toast_cb("Сообщение скопировано");
+                toast_cb(i18n::t("chat.msg.copied_toast"));
             });
             row.append(&label);
             row.append(&copy_btn);
@@ -1449,7 +1454,7 @@ impl ChatView {
             attachments
                 .first()
                 .map(ComposerAttachment::chip_label)
-                .unwrap_or_else(|| "Вложение".to_string())
+                .unwrap_or_else(|| i18n::t("chat.msg.attachment").to_string())
         } else {
             text.to_string()
         };
@@ -1520,8 +1525,8 @@ impl ChatView {
             .build();
 
         let attach_btn = gtk::Button::builder()
-            .label("В контекст")
-            .tooltip_text("Прикрепить вывод команды к следующему сообщению агенту")
+            .label(i18n::t("chat.shell.add_to_context"))
+            .tooltip_text(i18n::t("chat.shell.add_to_context_tooltip"))
             .focus_on_click(false)
             .css_classes(["flat", "caption"])
             .build();
@@ -1538,7 +1543,7 @@ impl ChatView {
         let preview_item = PreviewItem {
             id: format!("shell:{}:{}", command, output.len()),
             title: format!("$ {}", truncate_chars(command, 42)),
-            subtitle: Some(format!("{lines} строк вывода")),
+            subtitle: Some(i18n::tn("chat.output.lines", lines)),
             icon_name: "agy-terminal-symbolic",
             badge: Some(format!("{lines}L")),
             kind: PreviewObjectKind::CommandOutput {
@@ -1556,7 +1561,7 @@ impl ChatView {
         if let Some(open_cb) = self.shared.md_callbacks.on_preview.clone() {
             let eye = gtk::Button::builder()
                 .icon_name("agy-eye-symbolic")
-                .tooltip_text("Открыть полный вывод в панели предпросмотра")
+                .tooltip_text(i18n::t("chat.output.open_full_tooltip"))
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "capsule-mini-btn"])
                 .build();
@@ -1926,7 +1931,7 @@ fn build_chat_loading_skeleton() -> LoadingSkeleton {
         .build();
     let spinner = adw::Spinner::new();
     let status_label = gtk::Label::builder()
-        .label("Загрузка истории…")
+        .label(i18n::t("chat.history.loading"))
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .css_classes(["dim-label", "caption"])
         .build();

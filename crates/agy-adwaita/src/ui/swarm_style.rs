@@ -5,6 +5,7 @@ use gtk4 as gtk;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+use crate::i18n;
 use crate::state::{SubagentItem, SubagentStatus, truncate_chars};
 
 pub const SWARM_COLOR_COUNT: usize = 8;
@@ -201,16 +202,32 @@ pub fn build_status_indicator(status: SubagentStatus) -> gtk::Widget {
         let ic = gtk::Image::from_icon_name("agy-circle-check-symbolic");
         ic.set_pixel_size(13);
         ic.set_valign(gtk::Align::Center);
-        ic.set_tooltip_text(Some("Готов"));
+        ic.set_tooltip_text(Some(i18n::t("chat.swarm.status.done")));
         ic.add_css_class("swarm-status-done-icon");
         return ic.upcast();
     }
 
     let (icon_name, label, css) = match status {
-        SubagentStatus::Running => ("agy-bolt-symbolic", "в работе", "swarm-status-running"),
-        SubagentStatus::Waiting => ("agy-player-pause-symbolic", "ждёт", "swarm-status-waiting"),
-        SubagentStatus::Failed => ("agy-alert-circle-symbolic", "ошибка", "swarm-status-fail"),
-        SubagentStatus::Killed => ("agy-circle-x-symbolic", "стоп", "swarm-status-killed"),
+        SubagentStatus::Running => (
+            "agy-bolt-symbolic",
+            i18n::t("chat.swarm.status.running"),
+            "swarm-status-running",
+        ),
+        SubagentStatus::Waiting => (
+            "agy-player-pause-symbolic",
+            i18n::t("chat.swarm.status.waiting"),
+            "swarm-status-waiting",
+        ),
+        SubagentStatus::Failed => (
+            "agy-alert-circle-symbolic",
+            i18n::t("chat.swarm.status.failed"),
+            "swarm-status-fail",
+        ),
+        SubagentStatus::Killed => (
+            "agy-circle-x-symbolic",
+            i18n::t("chat.swarm.status.stopped"),
+            "swarm-status-killed",
+        ),
         SubagentStatus::Completed => unreachable!(),
     };
 
@@ -239,7 +256,10 @@ pub fn build_calls_badge(calls: usize) -> gtk::Box {
         .orientation(gtk::Orientation::Horizontal)
         .spacing(3)
         .valign(gtk::Align::Center)
-        .tooltip_text(format!("Вызовов инструментов: {calls}"))
+        .tooltip_text(i18n::tf(
+            "chat.swarm.tool_calls_tooltip",
+            &[("n", &calls.to_string())],
+        ))
         .css_classes(["swarm-calls-badge"])
         .build();
     let ic = gtk::Image::from_icon_name("agy-bolt-symbolic");

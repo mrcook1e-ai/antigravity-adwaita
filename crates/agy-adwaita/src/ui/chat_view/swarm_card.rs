@@ -11,6 +11,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+use crate::i18n;
 use crate::state::{PreviewItem, PreviewObjectKind, SubagentItem, SubagentStatus};
 use crate::transcript::{
     SwarmPlan, TranscriptSummary, discover_child_conversation_id, load_swarm_plan,
@@ -358,7 +359,7 @@ impl InlineSwarmCard {
             .child(&toggle_inner)
             .hexpand(true)
             .focus_on_click(false)
-            .tooltip_text("Свернуть или развернуть карточку роя")
+            .tooltip_text(i18n::t("chat.swarm.toggle_card_tooltip"))
             .css_classes(["flat", "step-capsule-btn"])
             .build();
 
@@ -746,8 +747,8 @@ impl InlineSwarmCard {
             .map(|s| clean_single_line(s, 84))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| match eff_status {
-                SubagentStatus::Running => "Работает в фоне…".to_string(),
-                SubagentStatus::Waiting => "Ожидает ответа…".to_string(),
+                SubagentStatus::Running => i18n::t("chat.swarm.activity.running").to_string(),
+                SubagentStatus::Waiting => i18n::t("chat.swarm.activity.waiting").to_string(),
                 _ => String::new(),
             });
         let activity_text = if eff_status.is_active() {
@@ -832,11 +833,11 @@ impl InlineSwarmCard {
             })
             .unwrap_or_else(|| {
                 if any_swarm {
-                    "Swarm-команда".to_string()
+                    i18n::t("chat.swarm.team_title").to_string()
                 } else if items.len() == 1 {
-                    "Субагент".to_string()
+                    i18n::t("chat.dock.subagent_singular").to_string()
                 } else {
-                    "Субагенты".to_string()
+                    i18n::t("chat.dock.subagents_plural").to_string()
                 }
             });
 
@@ -857,11 +858,31 @@ impl InlineSwarmCard {
         let total = items.len();
         let all_done = active_count == 0 && failed_count == 0 && done_count == total && total > 0;
         let pill_text = if active_count > 0 {
-            format!("{done_count}/{total} · {active_count} активн.")
+            i18n::tf(
+                "chat.swarm.pill_active",
+                &[
+                    ("done", &done_count.to_string()),
+                    ("total", &total.to_string()),
+                    ("active", &active_count.to_string()),
+                ],
+            )
         } else if failed_count > 0 {
-            format!("{done_count}/{total} · ошибок: {failed_count}")
+            i18n::tf(
+                "chat.swarm.pill_failed",
+                &[
+                    ("done", &done_count.to_string()),
+                    ("total", &total.to_string()),
+                    ("failed", &failed_count.to_string()),
+                ],
+            )
         } else {
-            format!("{done_count}/{total} готово")
+            i18n::tf(
+                "chat.swarm.pill_done",
+                &[
+                    ("done", &done_count.to_string()),
+                    ("total", &total.to_string()),
+                ],
+            )
         };
 
         self.apply_header_state(HeaderState {
@@ -962,7 +983,7 @@ impl InlineSwarmCard {
                     title: if rendered_indices.is_empty() {
                         String::new()
                     } else {
-                        "Прочие воркеры".to_string()
+                        i18n::t("chat.swarm.other_workers").to_string()
                     },
                     goal: String::new(),
                 },
@@ -1273,17 +1294,17 @@ impl InlineSwarmCard {
         if let Some(open_prev) = self.on_open_preview.clone() {
             let log_btn = build_icon_action_btn(
                 "agy-eye-symbolic",
-                "Лог",
-                "Открыть живой транскрипт в панели предпросмотра",
+                i18n::t("chat.swarm.log_btn"),
+                i18n::t("chat.swarm.open_transcript_tooltip"),
                 &["capsule-mini-btn"],
             );
             let item = PreviewItem {
                 id: format!("subagent-transcript:{}", sa.tool_call_id),
                 title: sa.role.clone(),
                 subtitle: Some(if sa.is_swarm {
-                    "Swarm-воркер".into()
+                    i18n::t("chat.swarm.worker_label").into()
                 } else {
-                    "Субагент".into()
+                    i18n::t("chat.dock.subagent_singular").into()
                 }),
                 icon_name: role_icon,
                 badge: fp.eff_model.clone().or_else(|| sa.type_name.clone()),
@@ -1305,10 +1326,11 @@ impl InlineSwarmCard {
         }
 
         if let Some(cid) = fp.resolved_cid.clone() {
+            let tip = i18n::tf("chat.swarm.open_child_session_tooltip", &[("id", &cid)]);
             let chat_btn = build_icon_action_btn(
                 "agy-message-circle-symbolic",
-                "Чат",
-                &format!("Открыть дочернюю сессию ACP ({cid})"),
+                i18n::t("chat.swarm.chat_btn"),
+                &tip,
                 &["subagent-open-btn"],
             );
             let cb = Rc::clone(&self.on_open_subagent);

@@ -7,6 +7,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use pulldown_cmark::{Alignment, BlockQuoteKind, Event, Tag, TagEnd};
 
+use crate::i18n;
 use crate::state::{PreviewItem, PreviewObjectKind, folder_display_name};
 
 use super::MarkdownCallbacks;
@@ -323,13 +324,23 @@ fn next_table_expand_end(shown: usize, total_rows: usize) -> usize {
     shown.saturating_add(EXPAND_TABLE_ROWS_BATCH).min(total_rows)
 }
 
-fn format_table_more_label(shown: usize, total_rows: usize) -> String {
+fn format_table_more_label_for(lang: i18n::Lang, shown: usize, total_rows: usize) -> String {
     let remaining = total_rows.saturating_sub(shown);
     if remaining <= EXPAND_TABLE_ROWS_BATCH {
-        format!("Показать ещё {remaining} строк…")
+        i18n::tn_for(lang, "chat.md.table_show_more", remaining)
     } else {
-        format!("Показать ещё {EXPAND_TABLE_ROWS_BATCH} из {remaining} строк…")
+        let batch_str = EXPAND_TABLE_ROWS_BATCH.to_string();
+        let rem_str = remaining.to_string();
+        let key = format!(
+            "chat.md.table_show_more_batch.{}",
+            i18n::plural_suffix(lang, remaining)
+        );
+        i18n::tf_for(lang, &key, &[("batch", &batch_str), ("n", &rem_str)])
     }
+}
+
+fn format_table_more_label(shown: usize, total_rows: usize) -> String {
+    format_table_more_label_for(i18n::current_lang(), shown, total_rows)
 }
 
 fn attach_table_rows(
@@ -380,11 +391,31 @@ fn attach_table_rows(
 
 pub(super) fn build_alert_card(kind: BlockQuoteKind, children: Vec<gtk::Widget>) -> gtk::Box {
     let (icon_name, title, style_class) = match kind {
-        BlockQuoteKind::Note => ("agy-info-circle-symbolic", "Примечание", "md-alert-note"),
-        BlockQuoteKind::Tip => ("agy-bulb-symbolic", "Совет", "md-alert-tip"),
-        BlockQuoteKind::Important => ("agy-alert-circle-symbolic", "Важно", "md-alert-important"),
-        BlockQuoteKind::Warning => ("agy-alert-triangle-symbolic", "Внимание", "md-alert-warning"),
-        BlockQuoteKind::Caution => ("agy-alert-circle-symbolic", "Осторожно", "md-alert-caution"),
+        BlockQuoteKind::Note => (
+            "agy-info-circle-symbolic",
+            i18n::t("chat.md.alert.note"),
+            "md-alert-note",
+        ),
+        BlockQuoteKind::Tip => (
+            "agy-bulb-symbolic",
+            i18n::t("chat.md.alert.tip"),
+            "md-alert-tip",
+        ),
+        BlockQuoteKind::Important => (
+            "agy-alert-circle-symbolic",
+            i18n::t("chat.md.alert.important"),
+            "md-alert-important",
+        ),
+        BlockQuoteKind::Warning => (
+            "agy-alert-triangle-symbolic",
+            i18n::t("chat.md.alert.warning"),
+            "md-alert-warning",
+        ),
+        BlockQuoteKind::Caution => (
+            "agy-alert-circle-symbolic",
+            i18n::t("chat.md.alert.caution"),
+            "md-alert-caution",
+        ),
     };
 
     let card = gtk::Box::builder()
@@ -444,7 +475,7 @@ pub(super) fn build_math_block(tex: &str, callbacks: &MarkdownCallbacks) -> gtk:
     if let Some(preview_cb) = callbacks.on_preview.clone() {
         let btn = gtk::Button::builder()
             .icon_name("agy-eye-symbolic")
-            .tooltip_text("Открыть рендер формулы LaTeX/KaTeX в панели предпросмотра")
+            .tooltip_text(i18n::t("chat.md.open_latex_tooltip"))
             .focus_on_click(false)
             .valign(gtk::Align::Center)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -453,8 +484,8 @@ pub(super) fn build_math_block(tex: &str, callbacks: &MarkdownCallbacks) -> gtk:
             let line_cnt = trimmed.lines().count().max(1);
             preview_cb(PreviewItem {
                 id: format!("latex:{}:{}", trimmed.len(), line_cnt),
-                title: "Формула LaTeX".to_string(),
-                subtitle: Some(format!("{line_cnt} строк")),
+                title: i18n::t("chat.code.latex_title").to_string(),
+                subtitle: Some(i18n::tn("chat.code.lines", line_cnt)),
                 icon_name: "agy-math-symbolic",
                 badge: Some("LaTeX".to_string()),
                 kind: PreviewObjectKind::Latex {
@@ -640,7 +671,7 @@ pub(super) fn build_image_preview_card(
 
     let click_btn = gtk::Button::builder()
         .child(&pic)
-        .tooltip_text("Открыть изображение в панели предпросмотра")
+        .tooltip_text(i18n::t("chat.media.open_image_tooltip"))
         .focus_on_click(false)
         .css_classes(["flat"])
         .build();
@@ -763,10 +794,12 @@ mod tests {
 
     use pulldown_cmark::{Event, Tag};
 
+    use crate::i18n::Lang;
+
     use super::{
-        compute_column_expand_flags, format_table_more_label, initial_visible_row_count,
-        next_table_expand_end, should_use_hscroll_table, table_cell_char_bounds,
-        try_extract_local_image, visible_markup_char_len,
+        compute_column_expand_flags, format_table_more_label, format_table_more_label_for,
+        initial_visible_row_count, next_table_expand_end, should_use_hscroll_table,
+        table_cell_char_bounds, try_extract_local_image, visible_markup_char_len,
     };
 
     #[test]
@@ -820,19 +853,49 @@ mod tests {
         assert_eq!(initial_visible_row_count(40), 40);
         assert_eq!(initial_visible_row_count(200), 40);
 
-        assert_eq!(format_table_more_label(40, 75), "Показать ещё 35 строк…");
+        assert_eq!(format_table_more_label(40, 75), "Show 35 more rows…");
         assert_eq!(
             format_table_more_label(40, 200),
-            "Показать ещё 80 из 160 строк…"
+            "Show 80 of 160 more rows…"
         );
 
         let step1 = next_table_expand_end(40, 200);
         assert_eq!(step1, 120);
         assert_eq!(
             format_table_more_label(step1, 200),
-            "Показать ещё 80 строк…"
+            "Show 80 more rows…"
         );
         assert_eq!(next_table_expand_end(step1, 200), 200);
+
+        // Multi-language plural checks
+        assert_eq!(
+            format_table_more_label_for(Lang::Ru, 40, 41),
+            "Показать ещё 1 строку…"
+        );
+        assert_eq!(
+            format_table_more_label_for(Lang::Ru, 40, 42),
+            "Показать ещё 2 строки…"
+        );
+        assert_eq!(
+            format_table_more_label_for(Lang::Ru, 40, 75),
+            "Показать ещё 35 строк…"
+        );
+        assert_eq!(
+            format_table_more_label_for(Lang::Ru, 40, 200),
+            "Показать ещё 80 из 160 строк…"
+        );
+        assert_eq!(
+            format_table_more_label_for(Lang::Ru, 40, 141),
+            "Показать ещё 80 из 101 строки…"
+        );
+        assert_eq!(
+            format_table_more_label_for(Lang::ZhCn, 40, 75),
+            "再显示 35 行…"
+        );
+        assert_eq!(
+            format_table_more_label_for(Lang::ZhCn, 40, 200),
+            "再显示 80 行（剩余 160 行）…"
+        );
     }
 
     #[test]

@@ -5,6 +5,8 @@ use gtk4 as gtk;
 use gtk::prelude::*;
 use serde_json::Value;
 
+use crate::i18n;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ClarificationQuestion {
     pub question: String,
@@ -27,7 +29,7 @@ pub(super) fn extract_clarification_questions(
         || lower == "question"
         || lower.starts_with("question ")
         || lower.starts_with("question:")
-        || lower.contains("уточнен");
+        || lower.contains("уточнен"); // non-UI ACP title match
 
     let has_questions_shape = raw
         .get("questions")
@@ -127,7 +129,7 @@ pub(super) fn format_clarification_answers(
             .map(|items| join_non_empty(items))
             .unwrap_or_default();
         let ans = if joined.is_empty() {
-            "(пропущено)".to_string()
+            i18n::t("chat.clarification.skipped").to_string()
         } else {
             joined
         };
@@ -243,9 +245,9 @@ pub(super) fn build_clarification_card(
     icon.add_css_class("accent");
     let title = gtk::Label::builder()
         .label(if questions.len() > 1 {
-            "Уточняющие вопросы"
+            i18n::t("chat.clarification.title_many")
         } else {
-            "Уточнение"
+            i18n::t("chat.clarification.title_one")
         })
         .halign(gtk::Align::Start)
         .hexpand(true)
@@ -270,7 +272,7 @@ pub(super) fn build_clarification_card(
         .build();
 
     let status_lbl = gtk::Label::builder()
-        .label("Ответ отправлен")
+        .label(i18n::t("chat.clarification.answered"))
         .halign(gtk::Align::Start)
         .hexpand(true)
         .css_classes(["dim-label", "caption"])
@@ -278,7 +280,7 @@ pub(super) fn build_clarification_card(
         .build();
 
     let submit_btn = gtk::Button::builder()
-        .label("Ответить")
+        .label(i18n::t("chat.clarification.submit"))
         .halign(gtk::Align::End)
         .focus_on_click(false)
         .sensitive(false)
@@ -409,7 +411,7 @@ fn build_question_block(
     let single_select_anchor = (!q.is_multi_select).then(gtk::CheckButton::new);
 
     let custom_entry = gtk::Entry::builder()
-        .placeholder_text("Свой вариант…")
+        .placeholder_text(i18n::t("chat.clarification.custom_placeholder"))
         .hexpand(true)
         .css_classes(["clarification-custom-entry"])
         .build();

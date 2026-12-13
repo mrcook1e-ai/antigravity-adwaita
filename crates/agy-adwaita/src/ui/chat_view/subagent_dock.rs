@@ -8,6 +8,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+use crate::i18n;
 use crate::state::{PreviewItem, PreviewObjectKind, SubagentItem, SubagentStatus, truncate_chars};
 use crate::transcript::discover_child_conversation_id;
 use crate::ui::swarm_style::{
@@ -174,7 +175,7 @@ impl SubagentCornerDock {
         status_icon.add_css_class("capsule-icon");
 
         let title_label = gtk::Label::builder()
-            .label("Субагенты")
+            .label(i18n::t("chat.dock.subagents_plural"))
             .halign(gtk::Align::Start)
             .xalign(0.0)
             .hexpand(true)
@@ -195,7 +196,7 @@ impl SubagentCornerDock {
             .child(&toggle_inner)
             .hexpand(true)
             .focus_on_click(false)
-            .tooltip_text("Показать или скрыть список субагентов")
+            .tooltip_text(i18n::t("chat.dock.toggle_tooltip"))
             .css_classes(["flat", "subagent-dock-toggle"])
             .build();
 
@@ -203,7 +204,7 @@ impl SubagentCornerDock {
             .icon_name("agy-x-symbolic")
             .focus_on_click(false)
             .visible(false)
-            .tooltip_text("Скрыть плашку завершённых субагентов")
+            .tooltip_text(i18n::t("chat.dock.dismiss_tooltip"))
             .css_classes(["flat", "circular", "capsule-mini-btn"])
             .build();
 
@@ -580,22 +581,35 @@ impl SubagentCornerDock {
         let prefix = match swarm_title.filter(|t| !t.trim().is_empty()) {
             Some(t) => truncate_chars(t.trim(), 22),
             None if any_swarm => "Swarm".to_string(),
-            None if items.len() == 1 => "Субагент".to_string(),
-            None => "Субагенты".to_string(),
+            None if items.len() == 1 => i18n::t("chat.dock.subagent_singular").to_string(),
+            None => i18n::t("chat.dock.subagents_plural").to_string(),
         };
 
         let summary = if active_count > 0 {
             if items.len() == 1 {
-                format!("{prefix} · работает")
+                i18n::tf("chat.dock.summary_working_one", &[("prefix", &prefix)])
             } else {
-                format!("{prefix} · {active_count}/{} работают", items.len())
+                i18n::tf(
+                    "chat.dock.summary_working_many",
+                    &[
+                        ("prefix", &prefix),
+                        ("active", &active_count.to_string()),
+                        ("total", &items.len().to_string()),
+                    ],
+                )
             }
         } else if failed_count > 0 {
-            format!("{prefix} · ошибок: {failed_count}")
+            i18n::tf(
+                "chat.dock.summary_failed",
+                &[("prefix", &prefix), ("n", &failed_count.to_string())],
+            )
         } else if items.len() == 1 {
-            format!("{prefix} · готов")
+            i18n::tf("chat.dock.summary_done_one", &[("prefix", &prefix)])
         } else {
-            format!("{prefix} · {} готовы", items.len())
+            i18n::tf(
+                "chat.dock.summary_done_many",
+                &[("prefix", &prefix), ("n", &items.len().to_string())],
+            )
         };
 
         let reveal_child = if !self.user_collapsed.get() {
@@ -635,11 +649,11 @@ impl SubagentCornerDock {
                     (Some(out), _) if !out.trim().is_empty() => clean_single_line(out, 56),
                     (_, Some(pr)) if !pr.trim().is_empty() => clean_single_line(pr, 56),
                     _ => match eff_status {
-                        SubagentStatus::Running => "Работает в фоне…".to_string(),
-                        SubagentStatus::Waiting => "Ожидает ответа…".to_string(),
-                        SubagentStatus::Completed => "Готов".to_string(),
-                        SubagentStatus::Failed => "Ошибка".to_string(),
-                        SubagentStatus::Killed => "Остановлен".to_string(),
+                        SubagentStatus::Running => i18n::t("chat.swarm.activity.running").to_string(),
+                        SubagentStatus::Waiting => i18n::t("chat.swarm.activity.waiting").to_string(),
+                        SubagentStatus::Completed => i18n::t("chat.swarm.status.done").to_string(),
+                        SubagentStatus::Failed => i18n::t("chat.swarm.activity.failed").to_string(),
+                        SubagentStatus::Killed => i18n::t("chat.swarm.activity.stopped").to_string(),
                     },
                 };
                 let model = sa
@@ -773,7 +787,7 @@ impl SubagentCornerDock {
         if let Some(open_prev) = self.on_preview.clone() {
             let eye_btn = gtk::Button::builder()
                 .icon_name("agy-eye-symbolic")
-                .tooltip_text("Открыть живой транскрипт субагента")
+                .tooltip_text(i18n::t("chat.dock.open_transcript_tooltip"))
                 .valign(gtk::Align::Center)
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "capsule-mini-btn"])
@@ -787,9 +801,9 @@ impl SubagentCornerDock {
                     id: format!("subagent-transcript:{}", sa_clone.tool_call_id),
                     title: sa_clone.role.clone(),
                     subtitle: Some(if sa_clone.is_swarm {
-                        "Swarm-воркер".into()
+                        i18n::t("chat.swarm.worker_label").into()
                     } else {
-                        "Субагент".into()
+                        i18n::t("chat.dock.subagent_singular").into()
                     }),
                     icon_name: "agy-subagent-symbolic",
                     badge: model_for_log.clone().or_else(|| sa_clone.type_name.clone()),
@@ -813,7 +827,10 @@ impl SubagentCornerDock {
         if let Some(child_sid) = fp.resolved_cid.clone() {
             let open_btn = gtk::Button::builder()
                 .icon_name("agy-arrow-right-symbolic")
-                .tooltip_text(format!("Открыть сессию ACP ({child_sid})"))
+                .tooltip_text(i18n::tf(
+                    "chat.swarm.open_acp_session_tooltip",
+                    &[("id", &child_sid)],
+                ))
                 .valign(gtk::Align::Center)
                 .focus_on_click(false)
                 .css_classes(["flat", "circular", "subagent-open-btn"])

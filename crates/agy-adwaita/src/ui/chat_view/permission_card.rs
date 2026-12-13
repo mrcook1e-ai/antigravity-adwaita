@@ -9,6 +9,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use serde_json::Value;
 
+use crate::i18n;
 use crate::state::{AgyCliSettings, compact_path};
 
 use super::tool_cards::{
@@ -214,8 +215,9 @@ pub(super) fn append_to_cli_allowlist(pattern: &str) -> Result<bool, String> {
     let mut cli = AgyCliSettings::load();
     let added = insert_allowlist_pattern(&mut cli, pattern)?;
     if added {
-        cli.save()
-            .map_err(|e| format!("Не удалось сохранить settings.json: {e}"))?;
+        cli.save().map_err(|e| {
+            i18n::tf("chat.permission.save_settings_err", &[("err", &e.to_string())])
+        })?;
     }
     Ok(added)
 }
@@ -223,7 +225,7 @@ pub(super) fn append_to_cli_allowlist(pattern: &str) -> Result<bool, String> {
 fn insert_allowlist_pattern(cli: &mut AgyCliSettings, pattern: &str) -> Result<bool, String> {
     let trimmed = pattern.trim();
     if trimmed.is_empty() {
-        return Err("Пустое правило разрешения".to_string());
+        return Err(i18n::t("chat.permission.empty_rule_err").to_string());
     }
     if cli
         .permissions_allow
@@ -280,7 +282,7 @@ where
         .tool_call
         .title
         .clone()
-        .unwrap_or_else(|| "Требуется подтверждение действия".to_string());
+        .unwrap_or_else(|| i18n::t("chat.permission.confirmation_required").to_string());
     let title_lbl = gtk::Label::builder()
         .label(&title_text)
         .halign(gtk::Align::Fill)
@@ -451,8 +453,11 @@ where
     if let (Some(pattern), Some(allow_idx)) = (allowlist_pattern, allow_always_idx) {
         let allow_opt_id = options[allow_idx].option_id.clone();
         let always_btn = gtk::Button::builder()
-            .label("Всегда разрешать")
-            .tooltip_text(format!("Добавить правило в allowlist: {pattern}"))
+            .label(i18n::t("chat.permission.always_allow"))
+            .tooltip_text(i18n::tf(
+                "chat.permission.add_allowlist_tooltip",
+                &[("pattern", &pattern)],
+            ))
             .focus_on_click(false)
             .css_classes(["permission-allowlist-btn"])
             .build();
@@ -461,16 +466,31 @@ where
         always_btn.connect_clicked(move |_| {
             let summary = match append_to_cli_allowlist(&pattern) {
                 Ok(true) => {
-                    toast_cb(&format!("Добавлено в allowlist: {pattern}"));
-                    format!("Разрешено и добавлено в allowlist: {pattern}")
+                    toast_cb(&i18n::tf(
+                        "chat.permission.added_allowlist_toast",
+                        &[("pattern", &pattern)],
+                    ));
+                    i18n::tf(
+                        "chat.permission.allowed_and_added",
+                        &[("pattern", &pattern)],
+                    )
                 }
                 Ok(false) => {
-                    toast_cb(&format!("Уже в allowlist: {pattern}"));
-                    format!("Разрешено (уже в allowlist: {pattern})")
+                    toast_cb(&i18n::tf(
+                        "chat.permission.already_allowlist_toast",
+                        &[("pattern", &pattern)],
+                    ));
+                    i18n::tf(
+                        "chat.permission.allowed_already_listed",
+                        &[("pattern", &pattern)],
+                    )
                 }
                 Err(err) => {
                     toast_cb(&err);
-                    format!("Разрешено (не удалось добавить в allowlist: {pattern})")
+                    i18n::tf(
+                        "chat.permission.allowed_add_failed",
+                        &[("pattern", &pattern)],
+                    )
                 }
             };
             resolve_cb(allow_opt_id.clone(), summary);
@@ -534,7 +554,10 @@ where
         let opt_id = opt.option_id.clone();
         let opt_name = opt.name.clone();
         btn.connect_clicked(move |_| {
-            resolve_cb(opt_id.clone(), format!("Выбрано: {opt_name}"));
+            resolve_cb(
+                opt_id.clone(),
+                i18n::tf("chat.permission.selected", &[("option", &opt_name)]),
+            );
         });
         action_row.insert(&btn, -1);
     }
@@ -581,14 +604,20 @@ where
             if let Some(idx) = primary_allow_idx
                 && let Some(opt) = options_for_keys.get(idx)
             {
-                resolve_for_keys(opt.option_id.clone(), format!("Выбрано: {}", opt.name));
+                resolve_for_keys(
+                    opt.option_id.clone(),
+                    i18n::tf("chat.permission.selected", &[("option", &opt.name)]),
+                );
                 return glib::Propagation::Stop;
             }
         } else if keyval == gdk::Key::Escape {
             if let Some(idx) = primary_reject_idx
                 && let Some(opt) = options_for_keys.get(idx)
             {
-                resolve_for_keys(opt.option_id.clone(), format!("Выбрано: {}", opt.name));
+                resolve_for_keys(
+                    opt.option_id.clone(),
+                    i18n::tf("chat.permission.selected", &[("option", &opt.name)]),
+                );
                 return glib::Propagation::Stop;
             }
             let pending = req_for_keys.borrow_mut().take();
@@ -598,7 +627,7 @@ where
                     row.set_visible(false);
                 }
                 if let Some(lbl) = status_for_keys.upgrade() {
-                    lbl.set_label("Отменено (Esc)");
+                    lbl.set_label(i18n::t("chat.permission.cancelled_esc"));
                     lbl.set_visible(true);
                 }
                 on_res_for_keys();
@@ -607,7 +636,10 @@ where
         } else if let Some(digit_idx) = keyval_to_option_index(keyval)
             && let Some(opt) = options_for_keys.get(digit_idx)
         {
-            resolve_for_keys(opt.option_id.clone(), format!("Выбрано: {}", opt.name));
+            resolve_for_keys(
+                opt.option_id.clone(),
+                i18n::tf("chat.permission.selected", &[("option", &opt.name)]),
+            );
             return glib::Propagation::Stop;
         }
 

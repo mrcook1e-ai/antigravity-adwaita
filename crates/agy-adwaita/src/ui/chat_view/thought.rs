@@ -7,8 +7,11 @@ use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+use crate::i18n;
 use crate::state::truncate_chars;
 use crate::ui::markdown::{MarkdownCallbacks, MarkdownView};
+
+use super::recap::format_elapsed_secs;
 
 const THOUGHT_TICK_INTERVAL_MS: u64 = 200;
 const SUMMARY_MAX_CHARS: usize = 96;
@@ -68,9 +71,9 @@ impl ThoughtBlockWidget {
 
         let header_label = gtk::Label::builder()
             .label(if replayed {
-                "Размышления"
+                i18n::t("chat.thought.title")
             } else {
-                "Размышляет…"
+                i18n::t("chat.thought.active")
             })
             .halign(gtk::Align::Start)
             .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -183,7 +186,10 @@ impl ThoughtBlockWidget {
                     if lbl.is_mapped() {
                         let secs = started_at.elapsed().as_secs_f32();
                         if secs >= 0.1 {
-                            lbl.set_label(&format!("Размышляет… {secs:.1}с"));
+                            lbl.set_label(&i18n::tf(
+                                "chat.thought.active_elapsed",
+                                &[("time", &format_elapsed_secs(secs))],
+                            ));
                         }
                     }
                     glib::ControlFlow::Continue
@@ -247,9 +253,12 @@ impl ThoughtBlockWidget {
         self.revealer.set_reveal_child(false);
         let secs = self.started_at.elapsed().as_secs_f32();
         if secs >= 0.1 {
-            self.header_label.set_label(&format!("Думал {secs:.1}с"));
+            self.header_label.set_label(&i18n::tf(
+                "chat.thought.done_elapsed",
+                &[("time", &format_elapsed_secs(secs))],
+            ));
         } else {
-            self.header_label.set_label("Размышления");
+            self.header_label.set_label(i18n::t("chat.thought.title"));
         }
     }
 

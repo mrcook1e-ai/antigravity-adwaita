@@ -7,35 +7,27 @@ use std::rc::Rc;
 use gtk4 as gtk;
 use gtk::prelude::*;
 
+use crate::i18n;
 use crate::state::{PreviewItem, PreviewObjectKind, compact_path};
 
-/// Russian pluralization helper: picks `one` (1), `few` (2..=4), or `many` (0, 5..=20, ...).
-pub(super) fn plural_ru(n: usize, one: &str, few: &str, many: &str) -> String {
-    let mod100 = n % 100;
-    let mod10 = n % 10;
-    let word = if (11..=14).contains(&mod100) {
-        many
-    } else {
-        match mod10 {
-            1 => one,
-            2..=4 => few,
-            _ => many,
-        }
-    };
-    format!("{n} {word}")
-}
-
-/// Formats a duration in seconds compactly (`4.2с`, `1м 05с`).
-pub(super) fn format_elapsed_secs(secs: f32) -> String {
+/// Formats a duration in seconds compactly (`4.2s` / `4.2с` / `4.2 秒`, `1m 05s` / `1м 05с` / `1 分 05 秒`).
+pub(super) fn format_elapsed_secs_for(lang: i18n::Lang, secs: f32) -> String {
     let clamped = secs.max(0.0);
     if clamped >= 60.0 {
         let total = clamped.round() as u64;
         let mins = total / 60;
         let rem = total % 60;
-        format!("{mins}м {rem:02}с")
+        let m_str = mins.to_string();
+        let s_str = format!("{rem:02}");
+        i18n::tf_for(lang, "chat.time.elapsed_mins", &[("m", &m_str), ("s", &s_str)])
     } else {
-        format!("{clamped:.1}с")
+        let s_str = format!("{clamped:.1}");
+        i18n::tf_for(lang, "chat.time.elapsed_secs", &[("s", &s_str)])
     }
+}
+
+pub(super) fn format_elapsed_secs(secs: f32) -> String {
+    format_elapsed_secs_for(i18n::current_lang(), secs)
 }
 
 /// Aggregated diff & preview entry for a single modified file in [`RecapData`].
@@ -74,42 +66,55 @@ impl RecapData {
         self.files.iter().map(|f| f.removed).sum()
     }
 
-    /// Formats a compact Russian meta line describing files, commands, steps, and actions.
+    /// Formats a localized compact meta line describing files, commands, steps, and actions.
     pub(super) fn summary_line(&self) -> String {
+        self.summary_line_for(i18n::current_lang())
+    }
+
+    pub(super) fn summary_line_for(&self, lang: i18n::Lang) -> String {
         let mut parts = Vec::new();
         if !self.files.is_empty() {
-            parts.push(plural_ru(self.files.len(), "файл", "файла", "файлов"));
+            parts.push(i18n::tn_for(lang, "chat.recap.files", self.files.len()));
         }
         let total_cmds = self.commands_ok + self.commands_failed;
         if total_cmds > 0 {
-            let mut cmd_text = plural_ru(total_cmds, "команда", "команды", "команд");
-            if self.commands_failed > 0 {
-                cmd_text.push_str(&format!(" ({} с ошибкой)", self.commands_failed));
-            }
+            let cmd_text = if self.commands_failed > 0 {
+                let total_str = total_cmds.to_string();
+                let failed_str = self.commands_failed.to_string();
+                let key = format!(
+                    "chat.recap.commands_with_failed.{}",
+                    i18n::plural_suffix(lang, total_cmds)
+                );
+                i18n::tf_for(lang, &key, &[("n", &total_str), ("failed", &failed_str)])
+            } else {
+                i18n::tn_for(lang, "chat.recap.commands", total_cmds)
+            };
             parts.push(cmd_text);
         }
         if self.total_steps > 0 {
-            parts.push(format!("шагов: {}/{}", self.completed_steps, self.total_steps));
+            parts.push(i18n::tf_for(
+                lang,
+                "chat.recap.steps",
+                &[
+                    ("done", &self.completed_steps.to_string()),
+                    ("total", &self.total_steps.to_string()),
+                ],
+            ));
         }
         if self.total_actions > 0 {
-            parts.push(plural_ru(
-                self.total_actions,
-                "действие",
-                "действия",
-                "действий",
-            ));
+            parts.push(i18n::tn_for(lang, "chat.recap.actions", self.total_actions));
         }
         parts.join(" · ")
     }
 
     pub(super) fn format_markdown(&self) -> String {
-        let mut md = String::from("## Итоги правок\n\n");
+        let mut md = format!("## {}\n\n", i18n::t("chat.recap.title"));
         let summary = self.summary_line();
         if !summary.is_empty() {
             md.push_str(&format!("{summary}\n\n"));
         }
         if !self.files.is_empty() {
-            md.push_str("### Изменённые файлы\n\n");
+            md.push_str(&format!("### {}\n\n", i18n::t("chat.recap.changed_files")));
             for f in &self.files {
                 md.push_str(&format!(
                     "- `{}` (`+{}` `-{}`)\n",
@@ -151,7 +156,7 @@ pub(super) fn build_recap_card(
     });
 
     let title_lbl = gtk::Label::builder()
-        .label("Итоги правок")
+        .label(i18n::t("chat.recap.title"))
         .halign(gtk::Align::Start)
         .hexpand(true)
         .css_classes(["heading", "recap-card-title"])
@@ -192,7 +197,7 @@ pub(super) fn build_recap_card(
         let md_summary = data.format_markdown();
         let recap_item = PreviewItem {
             id: format!("recap:{}:{}:{}", data.files.len(), total_added, total_removed),
-            title: "Итоги правок".to_string(),
+            title: i18n::t("chat.recap.title").to_string(),
             subtitle: Some(data.summary_line()),
             icon_name: "agy-circle-check-symbolic",
             badge: Some(format!("+{total_added} -{total_removed}")),
@@ -202,7 +207,7 @@ pub(super) fn build_recap_card(
         };
         let open_summary_btn = gtk::Button::builder()
             .icon_name("agy-eye-symbolic")
-            .tooltip_text("Открыть сводку в панели предпросмотра")
+            .tooltip_text(i18n::t("chat.recap.open_summary_tooltip"))
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
             .build();
@@ -334,7 +339,7 @@ fn build_recap_file_row(
         let btn = gtk::Button::builder()
             .child(&row)
             .focus_on_click(false)
-            .tooltip_text(format!("Открыть в панели предпросмотра: {}", file.path))
+            .tooltip_text(i18n::tf("chat.recap.open_file_tooltip", &[("path", &file.path)]))
             .css_classes(["flat", "recap-file-btn", "recap-file-row"])
             .build();
         let cb_clone = Rc::clone(cb);
@@ -361,17 +366,40 @@ mod tests {
     }
 
     #[test]
-    fn russian_pluralization_covers_all_grammatical_forms() {
-        assert_eq!(plural_ru(0, "файл", "файла", "файлов"), "0 файлов");
-        assert_eq!(plural_ru(1, "файл", "файла", "файлов"), "1 файл");
-        assert_eq!(plural_ru(2, "файл", "файла", "файлов"), "2 файла");
-        assert_eq!(plural_ru(4, "файл", "файла", "файлов"), "4 файла");
-        assert_eq!(plural_ru(5, "файл", "файла", "файлов"), "5 файлов");
-        assert_eq!(plural_ru(11, "действие", "действия", "действий"), "11 действий");
-        assert_eq!(plural_ru(12, "команда", "команды", "команд"), "12 команд");
-        assert_eq!(plural_ru(21, "действие", "действия", "действий"), "21 действие");
-        assert_eq!(plural_ru(22, "действие", "действия", "действий"), "22 действия");
-        assert_eq!(plural_ru(25, "действие", "действия", "действий"), "25 действий");
+    fn localized_pluralization_covers_en_ru_and_zh_cn() {
+        assert_eq!(i18n::tn_for(i18n::Lang::En, "chat.recap.files", 0), "0 files");
+        assert_eq!(i18n::tn_for(i18n::Lang::En, "chat.recap.files", 1), "1 file");
+        assert_eq!(i18n::tn_for(i18n::Lang::En, "chat.recap.files", 2), "2 files");
+
+        assert_eq!(i18n::tn_for(i18n::Lang::Ru, "chat.recap.files", 0), "0 файлов");
+        assert_eq!(i18n::tn_for(i18n::Lang::Ru, "chat.recap.files", 1), "1 файл");
+        assert_eq!(i18n::tn_for(i18n::Lang::Ru, "chat.recap.files", 2), "2 файла");
+        assert_eq!(i18n::tn_for(i18n::Lang::Ru, "chat.recap.files", 4), "4 файла");
+        assert_eq!(i18n::tn_for(i18n::Lang::Ru, "chat.recap.files", 5), "5 файлов");
+        assert_eq!(
+            i18n::tn_for(i18n::Lang::Ru, "chat.recap.actions", 11),
+            "11 действий"
+        );
+        assert_eq!(
+            i18n::tn_for(i18n::Lang::Ru, "chat.recap.commands", 12),
+            "12 команд"
+        );
+        assert_eq!(
+            i18n::tn_for(i18n::Lang::Ru, "chat.recap.actions", 21),
+            "21 действие"
+        );
+        assert_eq!(
+            i18n::tn_for(i18n::Lang::Ru, "chat.recap.actions", 22),
+            "22 действия"
+        );
+        assert_eq!(
+            i18n::tn_for(i18n::Lang::Ru, "chat.recap.actions", 25),
+            "25 действий"
+        );
+        assert_eq!(
+            i18n::tn_for(i18n::Lang::ZhCn, "chat.recap.files", 3),
+            "3 个文件"
+        );
     }
 
     #[test]
@@ -425,9 +453,21 @@ mod tests {
         assert_eq!(data.total_removed(), 5);
         assert_eq!(
             data.summary_line(),
+            "2 files · 3 commands (1 failed) · steps: 2/3 · 5 actions"
+        );
+        assert_eq!(
+            data.summary_line_for(i18n::Lang::Ru),
             "2 файла · 3 команды (1 с ошибкой) · шагов: 2/3 · 5 действий"
         );
-        assert_eq!(format_elapsed_secs(12.1), "12.1с");
-        assert_eq!(format_elapsed_secs(75.0), "1м 15с");
+        assert_eq!(
+            data.summary_line_for(i18n::Lang::ZhCn),
+            "2 个文件 · 3 条命令（1 条失败） · 步骤：2/3 · 5 次操作"
+        );
+        assert_eq!(format_elapsed_secs(12.1), "12.1s");
+        assert_eq!(format_elapsed_secs(75.0), "1m 15s");
+        assert_eq!(format_elapsed_secs_for(i18n::Lang::Ru, 12.1), "12.1с");
+        assert_eq!(format_elapsed_secs_for(i18n::Lang::Ru, 75.0), "1м 15с");
+        assert_eq!(format_elapsed_secs_for(i18n::Lang::ZhCn, 12.1), "12.1 秒");
+        assert_eq!(format_elapsed_secs_for(i18n::Lang::ZhCn, 75.0), "1 分 15 秒");
     }
 }

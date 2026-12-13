@@ -9,6 +9,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use serde_json::{Map, Value};
 
+use crate::i18n;
 use crate::state::{PreviewItem, PreviewObjectKind, folder_display_name};
 
 use super::tool_cards::collapse_single_line;
@@ -246,7 +247,7 @@ pub(super) fn build_model_image_card(
         placeholder.append(&libadwaita::Spinner::new());
         placeholder.append(
             &gtk::Label::builder()
-                .label("Загрузка изображения…")
+                .label(i18n::t("chat.media.loading_image"))
                 .css_classes(["dim-label", "caption"])
                 .build(),
         );
@@ -375,7 +376,7 @@ fn populate_image_card_from_bytes(
 
     let pic_btn = gtk::Button::builder()
         .child(&pic)
-        .tooltip_text("Открыть изображение в панели предпросмотра")
+        .tooltip_text(i18n::t("chat.media.open_image_tooltip"))
         .focus_on_click(false)
         .css_classes(["flat", "media-image-btn"])
         .build();
@@ -408,7 +409,7 @@ fn populate_image_card_from_bytes(
         pic_btn.connect_clicked(move |_| cb_for_pic((*item_for_pic).clone()));
 
         let open_btn = gtk::Button::builder()
-            .label("Открыть")
+            .label(i18n::t("chat.media.open"))
             .focus_on_click(false)
             .css_classes(["flat", "caption", "capsule-more-link"])
             .build();
@@ -453,11 +454,13 @@ pub(super) fn build_model_audio_card(
     let (tx, rx) = async_channel::bounded(1);
     std::thread::spawn(move || {
         let res = (|| -> Result<PathBuf, String> {
-            std::fs::create_dir_all(&media_dir)
-                .map_err(|err| format!("Не удалось подготовить аудиофайл: {err}"))?;
+            std::fs::create_dir_all(&media_dir).map_err(|err| {
+                i18n::tf("chat.media.audio_prepare_err", &[("err", &err.to_string())])
+            })?;
             if !file_path.exists() {
-                std::fs::write(&file_path, &bytes)
-                    .map_err(|err| format!("Не удалось записать аудиофайл: {err}"))?;
+                std::fs::write(&file_path, &bytes).map_err(|err| {
+                    i18n::tf("chat.media.audio_write_err", &[("err", &err.to_string())])
+                })?;
             }
             prune_media_cache(
                 &media_dir,
@@ -503,7 +506,7 @@ pub(super) fn build_model_audio_card(
     icon.add_css_class("dim-label");
 
     let title_lbl = gtk::Label::builder()
-        .label("Аудио")
+        .label(i18n::t("chat.media.audio_title"))
         .halign(gtk::Align::Start)
         .hexpand(true)
         .css_classes(["caption", "heading"])
@@ -668,7 +671,7 @@ pub(super) fn build_scrollable_terminal_output(
 
     let copy_btn = gtk::Button::builder()
         .icon_name("agy-copy-symbolic")
-        .tooltip_text("Скопировать вывод")
+        .tooltip_text(i18n::t("chat.media.copy_output_tooltip"))
         .focus_on_click(false)
         .css_classes(["flat", "circular", "capsule-mini-btn"])
         .build();
@@ -686,7 +689,7 @@ pub(super) fn build_scrollable_terminal_output(
             display.clipboard().set_text(&output_for_copy);
         }
         if let Some(toast_cb) = &on_toast {
-            toast_cb("Вывод скопирован");
+            toast_cb(i18n::t("chat.media.output_copied_toast"));
         }
     });
     header.append(&copy_btn);
@@ -694,7 +697,7 @@ pub(super) fn build_scrollable_terminal_output(
     if let Some(open_cb) = on_open_full {
         let full_btn = gtk::Button::builder()
             .icon_name("agy-eye-symbolic")
-            .tooltip_text("Открыть полный вывод в панели")
+            .tooltip_text(i18n::t("chat.output.open_full_tooltip"))
             .focus_on_click(false)
             .css_classes(["flat", "circular", "capsule-mini-btn"])
             .build();
@@ -821,20 +824,28 @@ fn tail_capped_terminal_text(output: &str, max_bytes: usize) -> String {
     if let Some(nl) = output[start..].find('\n') {
         start += nl + 1;
     }
-    format!(
-        "… (вывод усечён до последних ~{} КБ; нажмите 👁 для полного просмотра)\n{}",
-        max_bytes / 1024,
-        &output[start..]
+    i18n::tf(
+        "chat.media.output_truncated",
+        &[
+            ("kb", &(max_bytes / 1024).to_string()),
+            ("tail", &output[start..]),
+        ],
     )
 }
 
 fn format_byte_size(bytes: u64) -> String {
     if bytes < 1024 {
-        format!("{bytes} Б")
+        i18n::tf("chat.media.bytes", &[("n", &bytes.to_string())])
     } else if bytes < 1024 * 1024 {
-        format!("{:.1} КБ", bytes as f64 / 1024.0)
+        i18n::tf(
+            "chat.media.kilobytes",
+            &[("n", &format!("{:.1}", bytes as f64 / 1024.0))],
+        )
     } else {
-        format!("{:.1} МБ", bytes as f64 / (1024.0 * 1024.0))
+        i18n::tf(
+            "chat.media.megabytes",
+            &[("n", &format!("{:.1}", bytes as f64 / (1024.0 * 1024.0)))],
+        )
     }
 }
 

@@ -13,12 +13,13 @@ use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
+use crate::i18n;
 use crate::state::{
     PreviewItem, PreviewObjectKind, TodoItem, TodoStatus, compact_path, folder_display_name,
     truncate_chars,
 };
 
-use super::recap::{RecapData, RecapFileStat, format_elapsed_secs, plural_ru};
+use super::recap::{RecapData, RecapFileStat, format_elapsed_secs, format_elapsed_secs_for};
 use super::tool_cards::{
     MAX_STORED_DIFF_BYTES, StandaloneToolCard, cap_utf8_bytes, clean_file_title,
     collapse_single_line, compact_tool_call_info, count_diff_lines_fast, extract_command_text,
@@ -199,7 +200,7 @@ impl TaskActivityModel {
         let step_index = self.active_step_index();
         let clean = first_nonempty_line(&summary);
         let title = if clean.is_empty() {
-            "Размышления".to_string()
+            i18n::t("chat.thought.title").to_string()
         } else {
             truncate_chars(&clean, 64)
         };
@@ -359,19 +360,25 @@ impl TaskActivityModel {
                 || self.todos.iter().any(|t| t.status == TodoStatus::InProgress))
     }
 
-    /// Returns a concise Russian live label for the currently active operation, if any.
+    /// Returns a concise localized live label for the currently active operation, if any.
     pub(super) fn current_running_label(&self) -> Option<String> {
+        self.current_running_label_for(i18n::current_lang())
+    }
+
+    pub(super) fn current_running_label_for(&self, lang: i18n::Lang) -> Option<String> {
         if self.running_count > 0
             && let Some(running) = self.actions.iter().rev().find(|a| a.running)
         {
-            return Some(format_running_action_label(running));
+            return Some(format_running_action_label_for(lang, running));
         }
         if self.thinking_active {
             return Some(match &self.thinking_preview {
-                Some(preview) if !preview.is_empty() => {
-                    format!("Размышляет: {}", truncate_chars(preview, 44))
-                }
-                _ => "Размышляет…".to_string(),
+                Some(preview) if !preview.is_empty() => i18n::tf_for(
+                    lang,
+                    "chat.task.thinking_preview",
+                    &[("preview", &truncate_chars(preview, 44))],
+                ),
+                _ => i18n::t_for(lang, "chat.thought.active").to_string(),
             });
         }
         if let Some(step) = self
@@ -384,42 +391,57 @@ impl TaskActivityModel {
         None
     }
 
-    /// Returns a concise, never-truncated headline for the card header (live action when running,
-    /// or crisp action total when idle/done; breakdown metrics render separately underneath).
-    pub(super) fn headline_title(&self) -> String {
-        if self.is_running() {
-            return self
-                .current_running_label()
-                .unwrap_or_else(|| "Выполняет задачу…".to_string());
-        }
+    fn completed_headline_for(&self, lang: i18n::Lang) -> String {
         let actions_count = self.stats.total_actions();
         if actions_count > 0 {
-            let count_str = plural_ru(actions_count, "действие", "действия", "действий");
-            format!("Выполнено {count_str}")
+            i18n::tn_for(lang, "chat.task.actions_done", actions_count)
         } else if self.stats.thoughts > 0 {
-            format!(
-                "Размышления ({})",
-                plural_ru(self.stats.thoughts, "фрагмент", "фрагмента", "фрагментов")
-            )
+            i18n::tn_for(lang, "chat.task.reasoning_fragments", self.stats.thoughts)
         } else if !self.todos.is_empty() {
             let done = self
                 .todos
                 .iter()
                 .filter(|t| t.status == TodoStatus::Done)
                 .count();
-            format!("План · {done}/{}", self.todos.len())
+            i18n::tf_for(
+                lang,
+                "chat.task.plan_progress",
+                &[
+                    ("done", &done.to_string()),
+                    ("total", &self.todos.len().to_string()),
+                ],
+            )
         } else {
-            "Готово".to_string()
+            i18n::t_for(lang, "chat.task.done").to_string()
         }
+    }
+
+    /// Returns a concise, never-truncated headline for the card header (live action when running,
+    /// or crisp action total when idle/done; breakdown metrics render separately underneath).
+    pub(super) fn headline_title(&self) -> String {
+        self.headline_title_for(i18n::current_lang())
+    }
+
+    pub(super) fn headline_title_for(&self, lang: i18n::Lang) -> String {
+        if self.is_running() {
+            return self
+                .current_running_label_for(lang)
+                .unwrap_or_else(|| i18n::t_for(lang, "chat.task.running").to_string());
+        }
+        self.completed_headline_for(lang)
     }
 
     /// Returns icon + label metric pairs for the quiet sub-header strip.
     pub(super) fn breakdown_metrics(&self) -> Vec<(&'static str, String)> {
+        self.breakdown_metrics_for(i18n::current_lang())
+    }
+
+    pub(super) fn breakdown_metrics_for(&self, lang: i18n::Lang) -> Vec<(&'static str, String)> {
         let mut out = Vec::new();
         if self.stats.commands > 0 {
             out.push((
                 "agy-terminal-symbolic",
-                plural_ru(self.stats.commands, "команда", "команды", "команд"),
+                i18n::tn_for(lang, "chat.recap.commands", self.stats.commands),
             ));
         }
         let file_count = if !self.changed_files.is_empty() {
@@ -430,25 +452,25 @@ impl TaskActivityModel {
         if file_count > 0 {
             out.push((
                 "agy-edit-symbolic",
-                plural_ru(file_count, "файл", "файла", "файлов"),
+                i18n::tn_for(lang, "chat.recap.files", file_count),
             ));
         }
         if self.stats.reads > 0 {
             out.push((
                 "agy-eye-symbolic",
-                plural_ru(self.stats.reads, "чтение", "чтения", "чтений"),
+                i18n::tn_for(lang, "chat.task.reads", self.stats.reads),
             ));
         }
         if self.stats.searches > 0 {
             out.push((
                 "agy-search-symbolic",
-                plural_ru(self.stats.searches, "поиск", "поиска", "поисков"),
+                i18n::tn_for(lang, "chat.task.searches", self.stats.searches),
             ));
         }
         if self.stats.other > 0 {
             out.push((
                 "agy-tool-symbolic",
-                plural_ru(self.stats.other, "операция", "операции", "операций"),
+                i18n::tn_for(lang, "chat.task.other_ops", self.stats.other),
             ));
         }
         out
@@ -457,74 +479,44 @@ impl TaskActivityModel {
     /// Returns the primary header title (live action when running, or summary when idle/done).
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn header_title(&self) -> String {
+        self.header_title_for(i18n::current_lang())
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn header_title_for(&self, lang: i18n::Lang) -> String {
         if self.is_running() {
-            self.current_running_label()
-                .unwrap_or_else(|| "Выполняет задачу…".to_string())
+            self.current_running_label_for(lang)
+                .unwrap_or_else(|| i18n::t_for(lang, "chat.task.running").to_string())
         } else {
-            self.completed_summary(None)
+            self.completed_summary_for(lang, None)
         }
     }
 
-    /// Formats a Russian summary such as `"Выполнено 7 действий · 6 команд, 1 файл · 12.1с"`.
+    /// Formats a localized summary such as `"Completed 7 actions · 6 commands, 1 file · 12.1s"`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn completed_summary(&self, elapsed_secs: Option<f32>) -> String {
-        let actions_count = self.stats.total_actions();
-        let mut breakdown_parts = Vec::new();
-        if self.stats.commands > 0 {
-            breakdown_parts.push(plural_ru(
-                self.stats.commands,
-                "команда",
-                "команды",
-                "команд",
-            ));
-        }
-        let file_count = if !self.changed_files.is_empty() {
-            self.changed_files.len()
-        } else {
-            self.stats.edits
-        };
-        if file_count > 0 {
-            breakdown_parts.push(plural_ru(file_count, "файл", "файла", "файлов"));
-        }
-        if self.stats.reads > 0 {
-            breakdown_parts.push(plural_ru(self.stats.reads, "чтение", "чтения", "чтений"));
-        }
-        if self.stats.searches > 0 {
-            breakdown_parts.push(plural_ru(self.stats.searches, "поиск", "поиска", "поисков"));
-        }
-        if self.stats.other > 0 {
-            breakdown_parts.push(plural_ru(
-                self.stats.other,
-                "операция",
-                "операции",
-                "операций",
-            ));
-        }
+        self.completed_summary_for(i18n::current_lang(), elapsed_secs)
+    }
 
-        let headline = if actions_count > 0 {
-            let count_str = plural_ru(actions_count, "действие", "действия", "действий");
-            format!("Выполнено {count_str}")
-        } else if self.stats.thoughts > 0 {
-            format!(
-                "Размышления ({})",
-                plural_ru(self.stats.thoughts, "фрагмент", "фрагмента", "фрагментов")
-            )
-        } else if !self.todos.is_empty() {
-            let done = self
-                .todos
-                .iter()
-                .filter(|t| t.status == TodoStatus::Done)
-                .count();
-            format!("План · {done}/{}", self.todos.len())
-        } else {
-            "Готово".to_string()
-        };
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn completed_summary_for(
+        &self,
+        lang: i18n::Lang,
+        elapsed_secs: Option<f32>,
+    ) -> String {
+        let breakdown_parts: Vec<String> = self
+            .breakdown_metrics_for(lang)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
+        let headline = self.completed_headline_for(lang);
 
         let mut sections = vec![headline];
         if !breakdown_parts.is_empty() {
-            sections.push(breakdown_parts.join(", "));
+            sections.push(breakdown_parts.join(i18n::t_for(lang, "chat.list_separator")));
         }
         if let Some(secs) = elapsed_secs {
-            sections.push(format_elapsed_secs(secs));
+            sections.push(format_elapsed_secs_for(lang, secs));
         }
         sections.join(" · ")
     }
@@ -913,7 +905,11 @@ impl TaskActivityCard {
             .build();
 
         let title_label = gtk::Label::builder()
-            .label(if replaying { "Готово" } else { "Выполняет задачу…" })
+            .label(if replaying {
+                i18n::t("chat.task.done")
+            } else {
+                i18n::t("chat.task.running")
+            })
             .halign(gtk::Align::Start)
             .xalign(0.0)
             .hexpand(true)
@@ -953,7 +949,7 @@ impl TaskActivityCard {
             .valign(gtk::Align::Center)
             .build();
         let details_label = gtk::Label::builder()
-            .label("Подробности")
+            .label(i18n::t("chat.task.details"))
             .css_classes(["caption"])
             .build();
         let details_chevron = gtk::Image::from_icon_name("agy-chevron-right-symbolic");
@@ -994,7 +990,7 @@ impl TaskActivityCard {
         steps_ic.set_pixel_size(13);
         steps_ic.add_css_class("dim-label");
         let steps_title = gtk::Label::builder()
-            .label("План выполнения")
+            .label(i18n::t("chat.task.execution_plan"))
             .halign(gtk::Align::Start)
             .xalign(0.0)
             .hexpand(true)
@@ -1316,7 +1312,8 @@ impl TaskActivityCard {
         }
         self.thought_seq += 1;
         let id = format!("thought:{}", self.thought_seq);
-        self.model.record_thought(id, "Размышления".to_string());
+        self.model
+            .record_thought(id, i18n::t("chat.thought.title").to_string());
         self.maybe_append_step_group_header();
         widget.set_visible(true);
         if self.details_materialized {
@@ -1479,11 +1476,13 @@ impl TaskActivityCard {
         };
         self.last_rendered_step_header = Some(step_idx);
 
-        let text = format!(
-            "Шаг {}/{} · {}",
-            step_idx + 1,
-            self.model.todos.len(),
-            truncate_chars(&todo.title, 72)
+        let text = i18n::tf(
+            "chat.task.step_header",
+            &[
+                ("idx", &(step_idx + 1).to_string()),
+                ("total", &self.model.todos.len().to_string()),
+                ("title", &truncate_chars(&todo.title, 72)),
+            ],
         );
         if self.details_materialized {
             self.append_step_header_widget(&text);
@@ -1575,12 +1574,8 @@ impl TaskActivityCard {
         }
 
         if self.model.stats.failed > 0 {
-            self.error_badge.set_label(&plural_ru(
-                self.model.stats.failed,
-                "ошибка",
-                "ошибки",
-                "ошибок",
-            ));
+            self.error_badge
+                .set_label(&i18n::tn("chat.task.errors", self.model.stats.failed));
             self.error_badge.set_visible(true);
         } else {
             self.error_badge.set_visible(false);
@@ -1591,7 +1586,7 @@ impl TaskActivityCard {
             btn.set_visible(logged > 0);
         }
         if logged > 0 {
-            let next_details = format!("Подробности ({logged})");
+            let next_details = i18n::tf("chat.task.details_count", &[("n", &logged.to_string())]);
             if self.details_label.label().as_str() != next_details.as_str() {
                 self.details_label.set_label(&next_details);
             }
@@ -1645,9 +1640,9 @@ impl TaskActivityCard {
                     row_w.last_count = step.action_count;
                     if step.action_count > 0 {
                         row_w.count_lbl.set_label(&step.action_count.to_string());
-                        row_w.count_box.set_tooltip_text(Some(&format!(
-                            "{} на этом шаге",
-                            plural_ru(step.action_count, "действие", "действия", "действий")
+                        row_w.count_box.set_tooltip_text(Some(&i18n::tn(
+                            "chat.task.step_actions_tooltip",
+                            step.action_count,
                         )));
                         row_w.count_box.set_visible(true);
                     } else {
@@ -1753,9 +1748,9 @@ impl TaskActivityCard {
                 .css_classes(["task-step-count"])
                 .build();
             if step.action_count > 0 {
-                count_box.set_tooltip_text(Some(&format!(
-                    "{} на этом шаге",
-                    plural_ru(step.action_count, "действие", "действия", "действий")
+                count_box.set_tooltip_text(Some(&i18n::tn(
+                    "chat.task.step_actions_tooltip",
+                    step.action_count,
                 )));
             }
             let bolt = gtk::Image::from_icon_name("agy-bolt-symbolic");
@@ -1870,7 +1865,7 @@ impl TaskActivityCard {
                 let btn = gtk::Button::builder()
                     .child(&chip_inner)
                     .focus_on_click(false)
-                    .tooltip_text(format!("Открыть diff: {}", file.path))
+                    .tooltip_text(i18n::tf("chat.task.open_diff_tooltip", &[("path", &file.path)]))
                     .css_classes(["flat", "task-file-chip"])
                     .build();
                 btn.connect_clicked(move |_| open_cb(item.clone()));
@@ -1939,15 +1934,19 @@ fn format_action_label(info: &ToolCallInfo, kind: ActivityKind) -> String {
 }
 
 fn format_running_action_label(action: &ActivityAction) -> String {
+    format_running_action_label_for(i18n::current_lang(), action)
+}
+
+fn format_running_action_label_for(lang: i18n::Lang, action: &ActivityAction) -> String {
     let short = truncate_chars(&action.title, 48);
-    match action.kind {
-        ActivityKind::Thought => format!("Размышляет: {short}"),
-        ActivityKind::Read => format!("Читает: {short}"),
-        ActivityKind::Search => format!("Ищет: {short}"),
-        ActivityKind::Command => format!("Выполняет: {short}"),
-        ActivityKind::Edit => format!("Редактирует: {short}"),
-        ActivityKind::Other => format!("Выполняет: {short}"),
-    }
+    let key = match action.kind {
+        ActivityKind::Thought => "chat.task.action.thinking",
+        ActivityKind::Read => "chat.task.action.reading",
+        ActivityKind::Search => "chat.task.action.searching",
+        ActivityKind::Command | ActivityKind::Other => "chat.task.action.running",
+        ActivityKind::Edit => "chat.task.action.editing",
+    };
+    i18n::tf_for(lang, key, &[("target", &short)])
 }
 
 fn extract_action_diffs(tool_call_id: &str, items: &[ToolCallContent]) -> Vec<ActionFileDiff> {
@@ -2062,14 +2061,22 @@ mod tests {
     }
 
     #[test]
-    fn formats_russian_action_and_breakdown_summaries() {
+    fn formats_localized_action_and_breakdown_summaries() {
         let mut m1 = TaskActivityModel::new(false, None);
         m1.push_tool_call(
             &make_command_call("c1", "cargo check", ToolCallStatus::Completed),
             false,
         );
         m1.finish();
-        assert_eq!(m1.completed_summary(None), "Выполнено 1 действие · 1 команда");
+        assert_eq!(m1.completed_summary(None), "Completed 1 action · 1 command");
+        assert_eq!(
+            m1.completed_summary_for(i18n::Lang::Ru, None),
+            "Выполнено 1 действие · 1 команда"
+        );
+        assert_eq!(
+            m1.completed_summary_for(i18n::Lang::ZhCn, None),
+            "已完成 1 次操作 · 1 条命令"
+        );
 
         let mut m2 = TaskActivityModel::new(false, None);
         m2.push_tool_call(
@@ -2081,7 +2088,11 @@ mod tests {
             false,
         );
         m2.finish();
-        assert_eq!(m2.completed_summary(None), "Выполнено 2 действия · 2 команды");
+        assert_eq!(m2.completed_summary(None), "Completed 2 actions · 2 commands");
+        assert_eq!(
+            m2.completed_summary_for(i18n::Lang::Ru, None),
+            "Выполнено 2 действия · 2 команды"
+        );
 
         let mut m7 = TaskActivityModel::new(false, None);
         for i in 1..=6 {
@@ -2097,7 +2108,15 @@ mod tests {
         m7.finish();
         assert_eq!(
             m7.completed_summary(Some(12.1)),
+            "Completed 7 actions · 6 commands, 1 file · 12.1s"
+        );
+        assert_eq!(
+            m7.completed_summary_for(i18n::Lang::Ru, Some(12.1)),
             "Выполнено 7 действий · 6 команд, 1 файл · 12.1с"
+        );
+        assert_eq!(
+            m7.completed_summary_for(i18n::Lang::ZhCn, Some(12.1)),
+            "已完成 7 次操作 · 6 条命令、1 个文件 · 12.1 秒"
         );
     }
 
@@ -2233,7 +2252,15 @@ mod tests {
         );
 
         assert!(model.is_running());
-        assert_eq!(model.header_title(), "Выполняет: cargo test");
+        assert_eq!(model.header_title(), "Running: cargo test");
+        assert_eq!(
+            model.header_title_for(i18n::Lang::Ru),
+            "Выполняет: cargo test"
+        );
+        assert_eq!(
+            model.header_title_for(i18n::Lang::ZhCn),
+            "正在执行：cargo test"
+        );
 
         let steps = model.step_summaries();
         assert_eq!(steps.len(), 2);
@@ -2242,7 +2269,7 @@ mod tests {
         assert_eq!(steps[1].action_count, 2);
         assert_eq!(
             steps[1].active_action_label.as_deref(),
-            Some("Выполняет: cargo test")
+            Some("Running: cargo test")
         );
 
         // Fail the command and finish
@@ -2294,7 +2321,15 @@ mod tests {
         assert!(live.is_running());
         assert_eq!(
             live.header_title(),
-            "Размышляет: Анализирую структуру проекта"
+            "Thinking: Анализирую структуру проекта"
+        );
+        assert_eq!(
+            live.header_title_for(i18n::Lang::Ru),
+            "Думает: Анализирую структуру проекта"
+        );
+        assert_eq!(
+            live.header_title_for(i18n::Lang::ZhCn),
+            "思考中：Анализирую структуру проекта"
         );
 
         live.set_thinking_status(false, None);
@@ -2317,7 +2352,15 @@ mod tests {
         assert_eq!(live.stats.searches, 1);
         assert_eq!(
             live.completed_summary(None),
+            "Completed 2 actions · 1 read, 1 search"
+        );
+        assert_eq!(
+            live.completed_summary_for(i18n::Lang::Ru, None),
             "Выполнено 2 действия · 1 чтение, 1 поиск"
+        );
+        assert_eq!(
+            live.completed_summary_for(i18n::Lang::ZhCn, None),
+            "已完成 2 次操作 · 1 次读取、1 次搜索"
         );
 
         // Replaying mode must never report live running spinners even for pending statuses
