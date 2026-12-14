@@ -65,7 +65,7 @@ main() {
 
     local topdir
     topdir="$(mktemp -d "${TMPDIR:-/tmp}/agy-adwaita-arch.XXXXXX")"
-    trap 'rm -rf -- "${topdir}"' EXIT
+    trap "rm -rf -- $(printf '%q' "${topdir}")" EXIT
     trap 'exit 1' HUP INT TERM
 
     mkdir -p "${topdir}"/{pkgbuild,build,pkgdest,srcdest,srcpkgdest,logdest}
