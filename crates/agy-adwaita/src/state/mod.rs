@@ -38,9 +38,9 @@ pub use settings::{
 };
 #[allow(unused_imports)]
 pub use util::{
-    compact_path, folder_display_name, format_number_spaced, format_relative_delta,
-    format_relative_iso, format_tokens, normalize_dir_path, parse_iso_to_unix, truncate_chars,
-    write_bytes_atomic,
+    compact_path, decode_acp_cwd, folder_display_name, format_number_spaced,
+    format_relative_delta, format_relative_iso, format_tokens, normalize_dir_path,
+    parse_iso_to_unix, truncate_chars, write_bytes_atomic,
 };
 #[allow(unused_imports)]
 pub use workspace::{WorkspaceEntry, WorkspaceStore, match_workspace_for_cwd};

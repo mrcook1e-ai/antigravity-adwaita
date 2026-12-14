@@ -1,7 +1,7 @@
 # Maintainer: Agy Desktop Contributors <https://github.com/mrcook1e-ai/antigravity-adwaita>
 pkgname=agy-adwaita
 _reponame=antigravity-adwaita
-pkgver=0.3.1
+pkgver=0.3.2
 pkgrel=1
 pkgdesc="Native GTK4 / Libadwaita desktop client for Google Antigravity (agy acp) and ACP agents"
 arch=('x86_64')

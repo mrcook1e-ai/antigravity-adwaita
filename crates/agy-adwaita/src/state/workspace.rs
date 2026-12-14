@@ -376,6 +376,18 @@ mod tests {
             match_workspace_for_cwd(&PathBuf::from("/other/repo"), &ws),
             None
         );
+
+        let cyr_ws = vec![
+            PathBuf::from("/work/Проекты/agy-adwaita"),
+            PathBuf::from("/work/Проекты/telegram-adwaita"),
+        ];
+        assert_eq!(
+            match_workspace_for_cwd(
+                &PathBuf::from("/work/%D0%9F%D1%80%D0%BE%D0%B5%D0%BA%D1%82%D1%8B/telegram-adwaita"),
+                &cyr_ws,
+            ),
+            Some(PathBuf::from("/work/Проекты/telegram-adwaita"))
+        );
     }
 
     #[test]

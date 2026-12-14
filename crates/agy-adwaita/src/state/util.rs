@@ -99,10 +99,89 @@ pub(super) fn expand_tilde_str(raw: &str) -> Option<PathBuf> {
     None
 }
 
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Strips an optional `file://[localhost]` prefix and percent-decodes UTF-8 escapes
+/// (such as `agy acp`'s `/home/user/%D0%9F%D1%80%D0%BE%D0%B5%D0%BA%D1%82%D1%8B/app`)
+/// when the raw path does not already exist verbatim on disk.
+fn decode_uri_encoded_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let (is_file_uri, body) = if let Some(rest) = trimmed.strip_prefix("file://") {
+        let path_part = if rest.starts_with("localhost/") {
+            &rest["localhost".len()..]
+        } else if rest.starts_with('/') {
+            rest
+        } else {
+            let idx = rest.find('/')?;
+            &rest[idx..]
+        };
+        (true, path_part)
+    } else {
+        (false, trimmed)
+    };
+
+    if !is_file_uri && Path::new(body).exists() {
+        return None;
+    }
+
+    if !body.contains('%') {
+        return is_file_uri.then(|| PathBuf::from(body));
+    }
+
+    let raw_bytes = body.as_bytes();
+    let mut out = Vec::with_capacity(raw_bytes.len());
+    let mut changed = is_file_uri;
+    let mut i = 0;
+    while i < raw_bytes.len() {
+        if raw_bytes[i] == b'%'
+            && i + 2 < raw_bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(raw_bytes[i + 1]), hex_val(raw_bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            changed = true;
+            continue;
+        }
+        out.push(raw_bytes[i]);
+        i += 1;
+    }
+
+    if !changed {
+        return None;
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    if decoded.is_empty() || decoded.contains('\0') {
+        return None;
+    }
+    Some(PathBuf::from(decoded))
+}
+
+/// Normalizes a session `cwd` reported by an ACP server (decoding `file://` URIs and
+/// percent-encoded UTF-8 paths returned by `agy acp` for non-ASCII / space-containing dirs).
+pub fn decode_acp_cwd(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return PathBuf::new();
+    }
+    let decoded = decode_uri_encoded_path(trimmed).unwrap_or_else(|| PathBuf::from(trimmed));
+    normalize_dir_path(&decoded)
+}
+
 pub fn normalize_dir_path(path: &Path) -> PathBuf {
     let expanded = path
         .to_str()
-        .and_then(expand_tilde_str)
+        .and_then(|s| expand_tilde_str(s).or_else(|| decode_uri_encoded_path(s)))
         .unwrap_or_else(|| path.to_path_buf());
     std::fs::canonicalize(&expanded).unwrap_or(expanded)
 }
@@ -268,7 +347,30 @@ pub fn format_relative_delta(delta_secs: i64) -> String {
 mod tests {
     use crate::i18n::Lang;
 
-    use super::{format_relative_delta, format_relative_delta_for, parse_iso_to_unix};
+    use super::{
+        decode_acp_cwd, format_relative_delta, format_relative_delta_for, parse_iso_to_unix,
+    };
+
+    #[test]
+    fn decodes_percent_encoded_cyrillic_and_file_uri_acp_cwds() {
+        assert_eq!(
+            decode_acp_cwd("/home/user/%D0%9F%D1%80%D0%BE%D0%B5%D0%BA%D1%82%D1%8B/telegram-adwaita"),
+            std::path::PathBuf::from("/home/user/Проекты/telegram-adwaita")
+        );
+        assert_eq!(
+            decode_acp_cwd("file:///home/user/%D0%9F%D1%80%D0%BE%D0%B5%D0%BA%D1%82%D1%8B/My%20App"),
+            std::path::PathBuf::from("/home/user/Проекты/My App")
+        );
+        assert_eq!(
+            decode_acp_cwd("file://localhost/tmp/demo%20dir"),
+            std::path::PathBuf::from("/tmp/demo dir")
+        );
+        // Invalid UTF-8 escape falls back gracefully without panicking.
+        assert_eq!(
+            decode_acp_cwd("/tmp/nonexistent-%FF%FE-dir"),
+            std::path::PathBuf::from("/tmp/nonexistent-%FF%FE-dir")
+        );
+    }
 
     #[test]
     fn parses_rfc3339_and_formats_relative_time() {

@@ -2,6 +2,11 @@
 
 All notable changes to **Agy Desktop (`agy-adwaita`)** are documented in this file.
 
+## [0.3.2] — 2026-12-14
+
+### Fixed
+- **Missing chats in non-ASCII / Cyrillic / space-containing project folders**: decoded percent-encoded UTF-8 and `file://` `cwd` paths returned by `agy acp` `session/list` (`decode_acp_cwd` / `normalize_dir_path`), restoring sidebar project grouping, `session/load`, Git, Files, and Terminal context for affected workspaces.
+
 ## [0.3.1] — 2026-12-14
 
 ### Fixed

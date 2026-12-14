@@ -1,5 +1,4 @@
 use std::collections::VecDeque;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use agy_acp::{SessionUpdate, SessionUpdateNotification};
@@ -11,7 +10,7 @@ use crate::i18n;
 use crate::runtime::BackendEvent;
 use crate::state::{
     AcpProfileKind, PreviewItem, PreviewObjectKind, SessionStatus, SessionSummaryItem,
-    compact_path, folder_display_name, inbox_kind_for, normalize_dir_path,
+    compact_path, decode_acp_cwd, folder_display_name, inbox_kind_for, normalize_dir_path,
 };
 use crate::ui::chat_view::ChatView;
 use crate::ui::sidebar::ConnectionState;
@@ -646,7 +645,8 @@ impl MainWindow {
                         let cwd = summary
                             .cwd
                             .as_deref()
-                            .map(PathBuf::from)
+                            .map(decode_acp_cwd)
+                            .filter(|p| !p.as_os_str().is_empty())
                             .unwrap_or_else(|| st.cwd.clone());
                         let mut item = SessionSummaryItem::from_history(
                             summary.session_id.clone(),
