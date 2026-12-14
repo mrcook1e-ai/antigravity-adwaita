@@ -1,5 +1,7 @@
 # Rust / Cargo
 /target/
+/dist/
+.cargo/config.toml
 **/*.rs.bk
 
 # Logs & local runtime state

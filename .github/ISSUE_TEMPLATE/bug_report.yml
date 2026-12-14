@@ -1,0 +1,39 @@
+name: Bug Report
+description: Report a crash, UI glitch, ACP protocol issue, or packaging bug
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do **not** attach private transcripts, API tokens, proxy passwords, or personal file paths.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Launch `agy-adwaita` (or `agy-adwaita --mock`)
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Distro, desktop/compositor (GNOME Wayland, Hyprland, etc.), package format, and `agy --version`.
+      placeholder: "Fedora 45 / GNOME Wayland / RPM 0.3.0 / agy 1.5.26"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs (redacted)
+      description: Output from `RUST_LOG=agy_adwaita=debug agy-adwaita` or redacted `--wire-log`.
+      render: text

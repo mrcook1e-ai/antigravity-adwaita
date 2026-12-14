@@ -1,0 +1,331 @@
+name: Release Packages
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-fedora:
+    name: Build RPM (Fedora ${{ matrix.fedora }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fedora: [ '43', '44', '45' ]
+    container:
+      image: fedora:${{ matrix.fedora }}
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Install build and RPM dependencies
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            git \
+            curl \
+            ca-certificates \
+            gcc \
+            pkgconf-pkg-config \
+            rpm-build \
+            desktop-file-utils \
+            appstream \
+            gtk4-devel \
+            libadwaita-devel \
+            gtksourceview5-devel \
+            vte291-gtk4-devel \
+            webkitgtk6.0-devel
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Mark git directory safe
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install Rust stable toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: rpm-fc${{ matrix.fedora }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            rpm-fc${{ matrix.fedora }}-
+
+      - name: Build RPM package
+        run: ./packaging/fedora/build-rpm.sh --release=1 --output-dir=dist
+
+      - name: Verify RPM contents and metadata
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          rpms=(dist/*.rpm)
+          [ "${#rpms[@]}" -eq 1 ] || { echo "FAIL: expected 1 RPM, got ${#rpms[@]}" >&2; exit 1; }
+          rpm_file="${rpms[0]}"
+          files="$(rpm -qlp "$rpm_file")"
+          for req in \
+            '/usr/bin/agy-adwaita' \
+            '/usr/share/applications/io.github.agy.Desktop.desktop' \
+            '/usr/share/metainfo/io.github.agy.Desktop.metainfo.xml' \
+            '/usr/share/icons/hicolor/scalable/apps/io.github.agy.Desktop.svg' \
+            '/usr/share/icons/hicolor/scalable/apps/io.github.agy.Desktop-dark.svg' \
+            '/usr/share/icons/hicolor/scalable/apps/io.github.agy.Desktop-light.svg' \
+            '/usr/share/icons/hicolor/scalable/apps/io.github.agy.Desktop-mono.svg' \
+            '/usr/share/icons/hicolor/scalable/apps/io.github.agy.Desktop-bare.svg' \
+            '/usr/share/icons/hicolor/symbolic/apps/io.github.agy.Desktop-symbolic.svg' \
+            '/usr/share/licenses/agy-adwaita/LICENSE-MIT' \
+            '/usr/share/licenses/agy-adwaita/LICENSE-APACHE'
+          do
+            grep -Fxq "$req" <<< "$files" || { echo "FAIL: missing $req in RPM" >&2; exit 1; }
+          done
+          echo "RPM metadata checks OK: $(basename "$rpm_file")"
+
+      - name: Upload Fedora RPM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agy-adwaita-fedora-${{ matrix.fedora }}
+          path: dist/*.rpm
+          if-no-files-found: error
+
+  build-deb:
+    name: Build DEB (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Ubuntu 26.04
+            image: ubuntu:26.04
+            distro_tag: ubuntu26.04
+          - label: Debian 13 Trixie
+            image: debian:trixie
+            distro_tag: debian13
+    container:
+      image: ${{ matrix.image }}
+    env:
+      CARGO_TERM_COLOR: always
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install build and DEB dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            git \
+            curl \
+            ca-certificates \
+            build-essential \
+            pkg-config \
+            dpkg-dev \
+            desktop-file-utils \
+            appstream \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libgtksourceview-5-dev \
+            libvte-2.91-gtk4-dev \
+            libwebkitgtk-6.0-dev
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Mark git directory safe
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install Rust stable toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: deb-${{ matrix.distro_tag }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            deb-${{ matrix.distro_tag }}-
+
+      - name: Build DEB package
+        env:
+          DISTRO_TAG: ${{ matrix.distro_tag }}
+        run: ./packaging/debian/build-deb.sh dist --release=1
+
+      - name: Verify DEB contents and metadata
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          debs=(dist/*.deb)
+          [ "${#debs[@]}" -eq 1 ] || { echo "FAIL: expected 1 DEB, got ${#debs[@]}" >&2; exit 1; }
+          deb_file="${debs[0]}"
+          info="$(dpkg-deb --info "$deb_file")"
+          contents="$(dpkg-deb --contents "$deb_file")"
+          grep -Fq 'Package: agy-adwaita' <<< "$info"
+          grep -Fq 'hicolor-icon-theme' <<< "$info"
+          for req in \
+            './usr/bin/agy-adwaita' \
+            './usr/share/applications/io.github.agy.Desktop.desktop' \
+            './usr/share/metainfo/io.github.agy.Desktop.metainfo.xml' \
+            './usr/share/icons/hicolor/scalable/apps/io.github.agy.Desktop.svg' \
+            './usr/share/icons/hicolor/symbolic/apps/io.github.agy.Desktop-symbolic.svg' \
+            './usr/share/licenses/agy-adwaita/LICENSE-MIT' \
+            './usr/share/licenses/agy-adwaita/LICENSE-APACHE'
+          do
+            grep -Fq "$req" <<< "$contents" || { echo "FAIL: missing $req in DEB" >&2; exit 1; }
+          done
+          echo "DEB metadata checks OK: $(basename "$deb_file")"
+
+      - name: Upload DEB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agy-adwaita-deb-${{ matrix.distro_tag }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+  build-arch:
+    name: Build Arch package
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Install build and Arch packaging dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel \
+            git \
+            rust \
+            pkgconf \
+            gtk4 \
+            libadwaita \
+            gtksourceview5 \
+            vte4 \
+            webkitgtk-6.0 \
+            hicolor-icon-theme \
+            desktop-file-utils \
+            appstream
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build Arch package as non-root builder
+        run: |
+          set -euo pipefail
+          useradd -m -s /bin/bash builder
+          mkdir -p dist
+          chown -R builder:builder dist
+          git config --system --add safe.directory "$GITHUB_WORKSPACE"
+          su - builder -c "cd '$GITHUB_WORKSPACE' && ./packaging/arch/build-arch.sh '$GITHUB_WORKSPACE/dist'"
+
+      - name: Verify Arch package metadata
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          pkgs=(dist/*.pkg.tar.zst)
+          [ "${#pkgs[@]}" -eq 1 ] || { echo "FAIL: expected 1 Arch pkg, got ${#pkgs[@]}" >&2; exit 1; }
+          pkg="${pkgs[0]}"
+          [ -f dist/PKGBUILD ] || { echo "FAIL: missing dist/PKGBUILD" >&2; exit 1; }
+          [ -f dist/agy-adwaita.install ] || { echo "FAIL: missing dist/agy-adwaita.install" >&2; exit 1; }
+
+          pkginfo="$(bsdtar -xOf "$pkg" .PKGINFO)"
+          pkgfiles="$(bsdtar -tf "$pkg")"
+          grep -Fxq 'pkgname = agy-adwaita' <<< "$pkginfo"
+          for dep in 'depend = gtk4' 'depend = libadwaita' 'depend = gtksourceview5' 'depend = vte4' 'depend = webkitgtk-6.0'; do
+            grep -Fxq "$dep" <<< "$pkginfo" || { echo "FAIL: missing $dep in .PKGINFO" >&2; exit 1; }
+          done
+          for req in \
+            'usr/bin/agy-adwaita' \
+            'usr/share/applications/io.github.agy.Desktop.desktop' \
+            'usr/share/metainfo/io.github.agy.Desktop.metainfo.xml' \
+            'usr/share/icons/hicolor/scalable/apps/io.github.agy.Desktop.svg' \
+            'usr/share/icons/hicolor/symbolic/apps/io.github.agy.Desktop-symbolic.svg' \
+            'usr/share/licenses/agy-adwaita/LICENSE-MIT' \
+            'usr/share/licenses/agy-adwaita/LICENSE-APACHE'
+          do
+            grep -Fxq "$req" <<< "$pkgfiles" || { echo "FAIL: missing $req in Arch package" >&2; exit 1; }
+          done
+          echo "Arch metadata checks OK: $(basename "$pkg")"
+
+      - name: Upload Arch artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agy-adwaita-arch
+          path: |
+            dist/*.pkg.tar.zst
+            dist/PKGBUILD
+            dist/agy-adwaita.install
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [ build-fedora, build-deb, build-arch ]
+    # Only tag pushes publish a release; workflow_dispatch is build-only.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download all package artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS and publish release
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          rm -f dist/SHA256SUMS
+          (
+            cd dist
+            shopt -s nullglob
+            files=(*.rpm *.deb *.pkg.tar.zst PKGBUILD agy-adwaita.install)
+            if ((${#files[@]} == 0)); then
+              echo "FAIL: no release assets found in dist/" >&2
+              exit 1
+            fi
+            sha256sum "${files[@]}" > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+
+          shopt -s nullglob
+          assets=(
+            dist/*.rpm
+            dist/*.deb
+            dist/*.pkg.tar.zst
+            dist/PKGBUILD
+            dist/agy-adwaita.install
+            dist/SHA256SUMS
+          )
+
+          prerelease_flag=()
+          if [[ "$tag" == *-* ]]; then
+            prerelease_flag+=(--prerelease)
+          fi
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" --clobber
+          else
+            gh release create "$tag" "${assets[@]}" \
+              --title "$tag" \
+              "${prerelease_flag[@]}" \
+              --generate-notes \
+              --verify-tag
+          fi

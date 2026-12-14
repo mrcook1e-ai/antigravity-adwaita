@@ -1,0 +1,150 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene:
+    name: Hygiene & Metadata
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install validation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            desktop-file-utils \
+            appstream
+
+      - name: Check whitespace and packaging scripts
+        run: |
+          set -euo pipefail
+          git diff --check
+          bash -n \
+            packaging/fedora/build-rpm.sh \
+            packaging/debian/build-deb.sh \
+            packaging/arch/build-arch.sh \
+            packaging/arch/PKGBUILD \
+            packaging/arch/agy-adwaita.install
+          sh -n packaging/debian/postinst packaging/debian/postrm
+
+      - name: Verify package versions match Cargo.toml
+        run: |
+          set -euo pipefail
+          ver="$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)"
+          echo "Workspace version: ${ver}"
+          grep -Fq "_pkg_version ${ver}" packaging/fedora/agy-adwaita.spec
+          grep -Fxq "pkgver=${ver}" packaging/arch/PKGBUILD
+          grep -Fq "version=\"${ver}\"" crates/agy-adwaita/data/io.github.agy.Desktop.metainfo.xml
+
+      - name: Validate desktop entry and AppStream metadata
+        run: |
+          desktop-file-validate crates/agy-adwaita/data/io.github.agy.Desktop.desktop
+          appstreamcli validate --no-net crates/agy-adwaita/data/io.github.agy.Desktop.metainfo.xml
+
+  test-fedora:
+    name: Build & Test (Fedora 45)
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Install system dependencies
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            git \
+            curl \
+            ca-certificates \
+            gcc \
+            pkgconf-pkg-config \
+            gtk4-devel \
+            libadwaita-devel \
+            gtksourceview5-devel \
+            vte291-gtk4-devel \
+            webkitgtk6.0-devel
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: fedora45-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            fedora45-
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Check build without WebKitGTK6 feature
+        run: cargo check -p agy-adwaita --locked --no-default-features
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --locked
+
+  test-debian:
+    name: Build & Test (Debian 13 Trixie)
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+    env:
+      CARGO_TERM_COLOR: always
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install system dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            git \
+            curl \
+            ca-certificates \
+            build-essential \
+            pkg-config \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libgtksourceview-5-dev \
+            libvte-2.91-gtk4-dev \
+            libwebkitgtk-6.0-dev
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: debian13-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            debian13-
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked

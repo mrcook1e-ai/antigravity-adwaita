@@ -90,7 +90,7 @@ fn pump_and_capture<W: IsA<gtk::Widget>>(
                     return glib::ControlFlow::Break;
                 }
             }
-            if n >= 20 {
+            if n >= 60 {
                 eprintln!(
                     "WARN: empty render node for {} after {n} tries ({w}x{h})",
                     path_owned.display()
@@ -129,7 +129,7 @@ fn sample_quota() -> QuotaSnapshot {
                         description: "5h rolling window".to_string(),
                         window: "5h".to_string(),
                         remaining_fraction: 0.78,
-                        reset_time: Some("через 2ч 14м".to_string()),
+                        reset_time: Some("in 2h 14m".to_string()),
                     },
                     QuotaBucket {
                         id: "gemini-weekly".to_string(),
@@ -137,7 +137,7 @@ fn sample_quota() -> QuotaSnapshot {
                         description: "7d quota".to_string(),
                         window: "weekly".to_string(),
                         remaining_fraction: 0.62,
-                        reset_time: Some("вс, 03:00".to_string()),
+                        reset_time: Some("Sun, 03:00".to_string()),
                     },
                 ],
             },
@@ -151,7 +151,7 @@ fn sample_quota() -> QuotaSnapshot {
                         description: "5h rolling window".to_string(),
                         window: "5h".to_string(),
                         remaining_fraction: 0.24,
-                        reset_time: Some("через 48м".to_string()),
+                        reset_time: Some("in 48m".to_string()),
                     },
                 ],
             },
@@ -164,8 +164,8 @@ fn sample_quota() -> QuotaSnapshot {
 
 fn sample_account() -> AccountInfo {
     AccountInfo {
-        email: Some("alex@example.dev".to_string()),
-        display_name: Some("Alexey".to_string()),
+        email: Some("dev@example.com".to_string()),
+        display_name: Some("Developer".to_string()),
         tier_name: Some("Google AI Ultra".to_string()),
         tier_id: Some("ultra".to_string()),
         auth_method: Some("google-oauth".to_string()),
@@ -522,21 +522,21 @@ fn build_populated_sidebar() -> Sidebar {
             title: "Phase 3b composer & rewind".into(),
             project_label: "agy-adwaita".into(),
             kind: InboxKind::AwaitingPermission,
-            time_label: Some("12м".into()),
+            time_label: Some("12m".into()),
         },
         InboxEntry {
             session_id: "sess-4".into(),
             title: "Add Ubuntu/Debian (.deb) and Arch packaging".into(),
             project_label: "goodix-gm168".into(),
             kind: InboxKind::Error,
-            time_label: Some("1ч".into()),
+            time_label: Some("1h".into()),
         },
         InboxEntry {
             session_id: "sess-3".into(),
             title: "Fix GTK4 symbolic icon pipeline".into(),
             project_label: "agy-adwaita".into(),
             kind: InboxKind::Done,
-            time_label: Some("3ч".into()),
+            time_label: Some("3h".into()),
         },
     ]);
     sb.set_connection_state(ConnectionState::Connected, Some("agy acp connected"));
@@ -806,7 +806,7 @@ fn build_populated_chat_view(mixed_swarm: bool) -> ChatView {
     // Assistant markdown response
     chat.handle_session_update(SessionUpdate::AgentMessageChunk {
         content: ContentBlock::text(
-            "Мультидистрибутивный packaging и документация (`0.2.2-1`: Ubuntu 24.04, Debian 12/13, Arch Linux, Fedora 45) проверены, прошли ревью **Gemini 4 Neon** и закоммичены в `main` (`81cd448`).\n\n### Сводка по сборкам\n\n| Дистрибутив | Формат | Статус |\n| --- | --- | --- |\n| Ubuntu 24.04 | `.deb` | Готово |\n| Arch Linux | `PKGBUILD` | Готово |\n| Fedora 45 | `.rpm` | Готово |\n\n```bash\ncargo test --workspace --quiet\n```\n",
+            "Multi-distro packaging and release CI (`v0.3.0`: Fedora, Ubuntu 26.04, Debian 13, and Arch Linux) passed all metadata checks and test suites.\n\n### Package Matrix\n\n| Distribution | Format | Status |\n| --- | --- | --- |\n| Fedora 43–45 | `.rpm` | Ready |\n| Ubuntu 26.04 / Debian 13 | `.deb` | Ready |\n| Arch Linux | `.pkg.tar.zst` | Ready |\n\n```bash\ncargo test --workspace --locked\n```\n",
         ),
     });
 
@@ -880,7 +880,7 @@ fn capture_theme_suite(app: &adw::Application, theme_tag: &str, scheme: adw::Col
         split.set_sidebar(Some(sidebar.widget()));
 
         let content_tv = adw::ToolbarView::new();
-        content_tv.add_top_bar(&build_header_chrome("Новый чат", false));
+        content_tv.add_top_bar(&build_header_chrome("New Chat", false));
         let start_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .vexpand(true)
@@ -1162,7 +1162,7 @@ fn capture_theme_suite(app: &adw::Application, theme_tag: &str, scheme: adw::Col
             .build();
         let row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .homogeneous(true)
+            .homogeneous(false)
             .vexpand(true)
             .hexpand(true)
             .build();
@@ -1599,5 +1599,459 @@ fn capture_preferences_screenshots() {
             pump_and_capture(&parent, &parent, &out_dir.join(fname), 160);
         }
         parent.close();
+    }
+}
+
+#[test]
+#[ignore = "Generate README showcase screenshots into assets/screenshots (run under gtk4-broadwayd)"]
+fn capture_readme_screenshots() {
+    adw::init().expect("adw::init");
+    crate::load_css();
+    crate::icons::setup_icons();
+
+    let app = adw::Application::builder()
+        .application_id("io.github.agy.Desktop.ReadmeShots")
+        .build();
+    app.register(None::<&gtk::gio::Cancellable>)
+        .expect("register readme shots app");
+
+    let out_dir = std::env::var_os("AGY_README_SHOTS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo_root_dir().join("assets/screenshots"));
+    std::fs::create_dir_all(&out_dir).expect("create screenshots dir");
+
+    // 1 & 2. Full 3-pane Workspace (Dark + Light)
+    for (theme_tag, scheme) in [
+        ("dark", adw::ColorScheme::ForceDark),
+        ("light", adw::ColorScheme::ForceLight),
+    ] {
+        adw::StyleManager::default().set_color_scheme(scheme);
+        let win = adw::Window::builder()
+            .application(&app)
+            .default_width(1480)
+            .default_height(900)
+            .build();
+
+        let hbox = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+        hbox.set_size_request(1480, 900);
+
+        let sidebar = build_populated_sidebar();
+        sidebar.widget().set_width_request(264);
+
+        let chat_tv = adw::ToolbarView::new();
+        chat_tv.add_css_class("main-canvas");
+        chat_tv.set_hexpand(true);
+        chat_tv.add_top_bar(&build_header_chrome("Release Packaging & CI", true));
+        let chat_col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .vexpand(true)
+            .build();
+        let chat = build_populated_chat_view(true);
+        let composer = build_populated_composer(false);
+        chat_col.append(chat.widget());
+        chat_col.append(composer.widget());
+        chat_tv.set_content(Some(&chat_col));
+
+        let preview = PreviewPane::new(Rc::new(Cell::new(true)));
+        preview.widget().set_width_request(460);
+        preview.set_agent_state(
+            Some("sess-main"),
+            Some("Multi-distro packaging (RPM / DEB / Arch) & release workflow"),
+            &sample_todos(),
+            &sample_subagents(true),
+        );
+        preview.show_agent_tab();
+
+        hbox.append(sidebar.widget());
+        hbox.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        hbox.append(&chat_tv);
+        hbox.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        hbox.append(preview.widget());
+
+        win.set_content(Some(&hbox));
+        pump_and_capture(
+            &win,
+            &win,
+            &out_dir.join(format!("workspace-{theme_tag}.png")),
+            320,
+        );
+        win.close();
+    }
+
+    // 3. Right Inspector Panels Trio (Dark): Git + Files + Diff Viewer
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+    {
+        let win = adw::Window::builder()
+            .application(&app)
+            .default_width(1440)
+            .default_height(740)
+            .build();
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .homogeneous(false)
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+
+        let cwd = repo_root_dir();
+
+        let pv_git = PreviewPane::new(Rc::new(Cell::new(true)));
+        pv_git.widget().set_hexpand(true);
+        pv_git.widget().set_width_request(440);
+        pv_git.set_workspace(&cwd, &[]);
+        pv_git.set_git_info(Some(&sample_git_info()));
+        pv_git.set_git_log(&sample_commits());
+        pv_git.show_git_tab();
+
+        let pv_files = PreviewPane::new(Rc::new(Cell::new(true)));
+        pv_files.widget().set_hexpand(true);
+        pv_files.widget().set_width_request(440);
+        pv_files.set_workspace(&cwd, &[]);
+        pv_files.set_git_info(Some(&sample_git_info()));
+        pv_files.show_files_tab();
+
+        let pv_view = PreviewPane::new(Rc::new(Cell::new(true)));
+        pv_view.widget().set_hexpand(true);
+        pv_view.widget().set_width_request(560);
+        pv_view.set_workspace(&cwd, &[]);
+        let sample_item = PreviewItem {
+            id: "diff-1".into(),
+            title: "swarm_style.rs".into(),
+            subtitle: Some("crates/agy-adwaita/src/ui/swarm_style.rs".into()),
+            icon_name: "agy-git-diff-symbolic",
+            badge: Some("+7 -3".into()),
+            kind: PreviewObjectKind::Diff {
+                path: "crates/agy-adwaita/src/ui/swarm_style.rs".into(),
+                old_text: "pub fn build_worker_avatar(icon_name: &str) -> gtk::Box {\n    let b = gtk::Box::new(gtk::Orientation::Horizontal, 0);\n    b\n}\n".into(),
+                new_text: "pub fn build_worker_avatar(icon_name: &str, color: &str, running: bool) -> gtk::Box {\n    let b = gtk::Box::builder()\n        .halign(gtk::Align::Center)\n        .valign(gtk::Align::Center)\n        .css_classes([\"swarm-worker-avatar\", color])\n        .build();\n    b\n}\n".into(),
+                added: 7,
+                removed: 3,
+            },
+        };
+        pv_view.set_session_items(&[sample_item.clone()]);
+        pv_view.show_item(sample_item);
+
+        row.append(pv_git.widget());
+        row.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        row.append(pv_files.widget());
+        row.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        row.append(pv_view.widget());
+
+        win.set_content(Some(&row));
+        pump_and_capture(&win, &win, &out_dir.join("inspector-dark.png"), 280);
+        win.close();
+    }
+
+    // 4. Stats & Quotas Window (Dark)
+    {
+        let stats = StatsWindow::new(&app, || {}, || {}, || {});
+        let mut s1 = SessionSummaryItem::new(
+            "sess-1".into(),
+            repo_root_dir(),
+            None,
+            Vec::new(),
+        );
+        s1.title = "Release Packaging & CI".into();
+        s1.usage.cumulative_input = 185_400;
+        s1.usage.cumulative_cached_read = 142_200;
+        s1.usage.context_used = 505_600;
+        s1.usage.context_size = 1_000_000;
+
+        stats.update(StatsDashboardData {
+            account: sample_account(),
+            quota: Some(sample_quota()),
+            quota_loading: false,
+            quota_error: None,
+            run_stats: LifetimeStats {
+                turns: 14,
+                input_tokens: 210_000,
+                cached_read_tokens: 162_000,
+                cached_write_tokens: 18_400,
+                output_tokens: 24_500,
+                thought_tokens: 9_800,
+                total_tokens: 244_300,
+            },
+            lifetime_stats: LifetimeStats {
+                turns: 318,
+                input_tokens: 5_420_000,
+                cached_read_tokens: 4_310_000,
+                cached_write_tokens: 420_000,
+                output_tokens: 612_000,
+                thought_tokens: 210_000,
+                total_tokens: 6_242_000,
+            },
+            active_context: Some((505_600, 1_000_000)),
+            sessions: vec![s1],
+        });
+        stats.present();
+
+        if let Some(w) = app.windows().into_iter().last() {
+            pump_and_capture(&w, &w, &out_dir.join("stats-dark.png"), 220);
+            w.set_hide_on_close(false);
+            w.close();
+        }
+    }
+
+    // 5. Preferences (Interface page, Dark)
+    {
+        let parent = adw::ApplicationWindow::builder()
+            .application(&app)
+            .default_width(820)
+            .default_height(660)
+            .build();
+        let pages = crate::ui::preferences::build_pages_for_audit(
+            &parent,
+            AppSettings::default(),
+            AgyCliSettings::default(),
+            Some(repo_root_dir()),
+            3,
+            "Connected · agy acp (v1.5.26)",
+        );
+        let stack = adw::ViewStack::new();
+        for p in pages {
+            let name = p.name().map(|s| s.to_string()).unwrap_or_default();
+            let title = p.title().to_string();
+            let icon = p.icon_name().map(|s| s.to_string());
+            let sp = stack.add_titled(&p, Some(&name), &title);
+            if let Some(ic) = icon {
+                sp.set_icon_name(Some(&ic));
+            }
+        }
+        let switcher = adw::ViewSwitcher::builder()
+            .stack(&stack)
+            .policy(adw::ViewSwitcherPolicy::Wide)
+            .build();
+        let header = adw::HeaderBar::builder().title_widget(&switcher).build();
+        let tv = adw::ToolbarView::new();
+        tv.add_top_bar(&header);
+        tv.set_content(Some(&stack));
+        parent.set_content(Some(&tv));
+        pump_and_capture(&parent, &parent, &out_dir.join("preferences-dark.png"), 220);
+
+        // 6. Preferences (Interface page, Dark — Theme, i18n EN/RU/ZH-CN, Colloid App Icon switcher)
+        stack.set_visible_child_name("interface");
+        pump_ms(140);
+        pump_and_capture(
+            &parent,
+            &parent,
+            &out_dir.join("preferences-interface-dark.png"),
+            220,
+        );
+        parent.close();
+    }
+
+    // 7. Start Screen / New Chat (Dark)
+    {
+        let win = adw::Window::builder()
+            .application(&app)
+            .default_width(1280)
+            .default_height(800)
+            .build();
+        let split = adw::OverlaySplitView::builder()
+            .min_sidebar_width(250.0)
+            .max_sidebar_width(290.0)
+            .show_sidebar(true)
+            .build();
+        let sidebar = build_populated_sidebar();
+        split.set_sidebar(Some(sidebar.widget()));
+
+        let content_tv = adw::ToolbarView::new();
+        content_tv.add_css_class("main-canvas");
+        content_tv.add_top_bar(&build_header_chrome("New Chat", false));
+        let start_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .vexpand(true)
+            .valign(gtk::Align::Center)
+            .spacing(14)
+            .margin_start(24)
+            .margin_end(24)
+            .build();
+
+        let proj_inner = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .valign(gtk::Align::Center)
+            .build();
+        let proj_icon = gtk::Image::from_icon_name("agy-folder-symbolic");
+        proj_icon.add_css_class("dim-label");
+        proj_inner.append(&proj_icon);
+        proj_inner.append(&gtk::Label::new(Some("antigravity-adwaita")));
+        let proj_chev = gtk::Image::from_icon_name("agy-chevron-down-symbolic");
+        proj_chev.add_css_class("dim-label");
+        proj_inner.append(&proj_chev);
+        let proj_btn = gtk::Button::builder()
+            .child(&proj_inner)
+            .halign(gtk::Align::Start)
+            .css_classes(["flat", "start-project-btn"])
+            .build();
+        let proj_clamp = adw::Clamp::builder()
+            .maximum_size(800)
+            .child(&proj_btn)
+            .build();
+        start_box.append(&proj_clamp);
+
+        let composer = build_populated_composer(true);
+        start_box.append(composer.widget());
+        content_tv.set_content(Some(&start_box));
+        split.set_content(Some(&content_tv));
+        win.set_content(Some(&split));
+
+        pump_and_capture(&win, &win, &out_dir.join("start-dark.png"), 220);
+        win.close();
+    }
+
+    // 8. Rich Native Chat Cards Gallery (Dark — Plan, Clarification, Shell Output, Status)
+    {
+        let win = adw::Window::builder()
+            .application(&app)
+            .default_width(880)
+            .default_height(820)
+            .build();
+        win.add_css_class("main-canvas");
+        let chat = ChatView::new(
+            "sess-cards-readme".into(),
+            noop_md_callbacks(),
+            800,
+            false,
+            true,
+            Rc::new(|| {}),
+            Rc::new(|_| {}),
+            Rc::new(|_| {}),
+            Rc::new(|_, _| {}),
+            Rc::new(|_| {}),
+        );
+
+        chat.handle_session_update(SessionUpdate::ToolCall(make_tool_call(
+            "rm-ask-1",
+            "ask_question",
+            ToolKind::Other("clarification".into()),
+            ToolCallStatus::InProgress,
+            Some(json!({
+                "questions": [{
+                    "question": "Which package targets should the release workflow build?",
+                    "is_multi_select": false,
+                    "options": [
+                        "(Recommended) Fedora RPM, Ubuntu/Debian DEB, and Arch PKGBUILD",
+                        "Fedora RPM and Arch Linux only",
+                        "Source tarball and cargo check only"
+                    ]
+                }]
+            })),
+            Vec::new(),
+            Vec::new(),
+        )));
+
+        chat.handle_session_update(SessionUpdate::Plan {
+            entries: vec![
+                PlanEntry {
+                    content: "Lower libadwaita feature gate to v1_6 for Debian 13 compatibility".into(),
+                    priority: None,
+                    status: PlanEntryStatus::Completed,
+                    extra: Map::new(),
+                },
+                PlanEntry {
+                    content: "Run cargo test --workspace --locked & metadata checks".into(),
+                    priority: None,
+                    status: PlanEntryStatus::InProgress,
+                    extra: Map::new(),
+                },
+            ],
+        });
+        chat.handle_session_update(SessionUpdate::ToolCall(make_tool_call(
+            "rm-cmd-1",
+            "cargo test --workspace --locked",
+            ToolKind::Execute,
+            ToolCallStatus::InProgress,
+            Some(json!({"command": "cargo test --workspace --locked"})),
+            Vec::new(),
+            Vec::new(),
+        )));
+
+        chat.append_local_shell_output(
+            "git status --short",
+            " M Cargo.toml\n M crates/agy-adwaita/src/style.css\n A packaging/debian/build-deb.sh\n A packaging/arch/PKGBUILD",
+            false,
+            |_| {},
+        );
+        chat.append_error("ACP transport disconnected: EOF while reading frame");
+
+        win.set_content(Some(chat.widget()));
+        if let Some(scrolled) = chat
+            .widget()
+            .first_child()
+            .and_then(|w| w.downcast::<gtk::ScrolledWindow>().ok())
+        {
+            scrolled.vadjustment().set_value(0.0);
+        }
+        pump_and_capture(&win, &win, &out_dir.join("cards-dark.png"), 220);
+        win.close();
+    }
+
+    // 9. Command Palette (Ctrl+K)
+    {
+        let win = adw::Window::builder()
+            .application(&app)
+            .default_width(580)
+            .default_height(460)
+            .build();
+        let header = adw::HeaderBar::builder()
+            .title_widget(&adw::WindowTitle::new("Command Palette", "Ctrl+K"))
+            .build();
+        let content = crate::ui::palette::build_palette_widget_for_audit(vec![
+            PaletteItem {
+                title: "New Chat".into(),
+                subtitle: "Start a new session in antigravity-adwaita".into(),
+                icon_name: "agy-message-plus-symbolic",
+                shortcut: Some("Ctrl+N"),
+                action: PaletteAction::NewChat,
+            },
+            PaletteItem {
+                title: "Open Git Review".into(),
+                subtitle: "Staged changes, diff hunks, and commit composer".into(),
+                icon_name: "agy-git-branch-symbolic",
+                shortcut: Some("Ctrl+Shift+G"),
+                action: PaletteAction::OpenGit,
+            },
+            PaletteItem {
+                title: "Open Agent & Swarm Board".into(),
+                subtitle: "Execution plan and active multi-agent workers".into(),
+                icon_name: "agy-subagent-symbolic",
+                shortcut: None,
+                action: PaletteAction::OpenAgentTab,
+            },
+            PaletteItem {
+                title: "Quotas & Token Analytics".into(),
+                subtitle: "Rolling 5h/weekly quotas and cache hit rate".into(),
+                icon_name: "agy-gauge-symbolic",
+                shortcut: Some("Ctrl+Shift+U"),
+                action: PaletteAction::OpenStats,
+            },
+            PaletteItem {
+                title: "Preferences".into(),
+                subtitle: "Agent profiles, MCP servers, proxy, theme, and language".into(),
+                icon_name: "agy-settings-symbolic",
+                shortcut: Some("Ctrl+,"),
+                action: PaletteAction::OpenPreferences,
+            },
+            PaletteItem {
+                title: "crates/agy-adwaita/src/ui/swarm_style.rs".into(),
+                subtitle: "Workspace file".into(),
+                icon_name: "agy-file-code-symbolic",
+                shortcut: None,
+                action: PaletteAction::OpenFile(PathBuf::from(
+                    "crates/agy-adwaita/src/ui/swarm_style.rs",
+                )),
+            },
+        ]);
+        let tv = adw::ToolbarView::new();
+        tv.add_top_bar(&header);
+        tv.set_content(Some(&content));
+        win.set_content(Some(&tv));
+        pump_and_capture(&win, &win, &out_dir.join("palette-dark.png"), 220);
+        win.close();
     }
 }

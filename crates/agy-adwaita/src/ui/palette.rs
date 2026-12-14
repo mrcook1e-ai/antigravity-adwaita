@@ -76,6 +76,99 @@ pub fn present_file_palette<F>(
     );
 }
 
+#[cfg(test)]
+pub(crate) fn build_palette_widget_for_audit(items: Vec<PaletteItem>) -> gtk::Box {
+    let outer = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text(i18n::t("shell.palette.search_placeholder"))
+        .hexpand(true)
+        .build();
+
+    let list_box = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::Single)
+        .css_classes(["navigation-sidebar", "composer-ac-list"])
+        .build();
+
+    for it in &items {
+        let row_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(10)
+            .valign(gtk::Align::Center)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(8)
+            .margin_end(8)
+            .build();
+
+        let ic = gtk::Image::from_icon_name(it.icon_name);
+        ic.add_css_class("sidebar-nav-icon");
+
+        let col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(1)
+            .hexpand(true)
+            .build();
+        col.append(
+            &gtk::Label::builder()
+                .label(&it.title)
+                .halign(gtk::Align::Start)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["heading", "caption"])
+                .build(),
+        );
+        if !it.subtitle.is_empty() {
+            col.append(
+                &gtk::Label::builder()
+                    .label(&it.subtitle)
+                    .halign(gtk::Align::Start)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(["dim-label", "caption"])
+                    .build(),
+            );
+        }
+
+        row_box.append(&ic);
+        row_box.append(&col);
+
+        if let Some(accel) = it.shortcut {
+            let badge = gtk::Label::builder()
+                .label(accel)
+                .css_classes(["dim-label", "caption", "monospace"])
+                .build();
+            row_box.append(&badge);
+        }
+
+        let row = gtk::ListBoxRow::builder()
+            .child(&row_box)
+            .activatable(true)
+            .build();
+        list_box.append(&row);
+    }
+
+    if let Some(first) = list_box.row_at_index(0) {
+        list_box.select_row(Some(&first));
+    }
+
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .vexpand(true)
+        .child(&list_box)
+        .build();
+
+    outer.append(&search);
+    outer.append(&scroller);
+    outer
+}
+
 fn present_palette_dialog<F>(
     parent: &adw::ApplicationWindow,
     title: &str,

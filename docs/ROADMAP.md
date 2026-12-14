@@ -1,6 +1,6 @@
 # Дорожная карта развития `agy-adwaita` (`v0.1` → `v1.0` Desktop App)
 
-> **Контекст:** Первоначальный MVP-план ([PLAN.md](../PLAN.md)) полностью закрыт, а приложение выросло в **~72.5k LOC** рабочего Rust + GTK4 / Libadwaita кода (**94 встроенные Tabler symbolic-иконки**, **187 тестов**). Этот документ задаёт **актуальную дорожную карту развития `agy-adwaita` в полноценное AI Desktop-приложение** на основе полного каталога модулей ([DESKTOP_MODULES.md](DESKTOP_MODULES.md)).
+> **Контекст:** Первоначальный MVP-этап полностью закрыт, а приложение выросло в **~87k LOC** модульного Rust + GTK4 / Libadwaita кода (**106 встроенных Tabler symbolic-иконок**, **240+ тестов**, полная локализация **EN / RU / ZH-CN**, мультидистрибутивные пакеты **RPM / DEB / Arch**). Этот документ задаёт **актуальную дорожную карту развития `agy-adwaita`** на основе каталога модулей ([DESKTOP_MODULES.md](DESKTOP_MODULES.md)) и архитектуры ([ARCHITECTURE.md](ARCHITECTURE.md)).
 
 ---
 
@@ -11,7 +11,7 @@
 | **Правая рабочая область** | Текущий `adw::OverlaySplitView` + **Tab Bar (вкладки)** + сохранение позиций `gtk::Paned` | Не ломает уже работающий модульный стек в `preview_pane.rs`, даёт нужную многовкладочность без тяжелой миграции на `libpanel` |
 | **Встроенный терминал** | Нативный **`vte4`** (`vte-2.91-gtk4`) | Системная библиотека **`vte-2.91-gtk4 0.84.1` уже установлена** на машине — подключается сразу в Phase 1 |
 | **Универсальный Preview** | Изолированный **`webkit6`** (`webkitgtk-6.0`) под Cargo feature `preview-webkit` | Используется **только** во вкладке `Просмотр` (HTML, localhost dev-server, Mermaid/LaTeX); **лента чата остаётся 100% нативной на GTK4 без WebView**. На Fedora подключён `webkitgtk-6.0 2.54.3` (`webkit6 0.6.1`, feature включён по умолчанию) |
-| **Система иконок** | Гибрид **GNOME Adwaita symbolic + курируемый Tabler Icons** (`agy-*-symbolic.svg`, MIT) + официальная иконка Google Antigravity | Базовый UI остаётся нативным для GNOME, **94 SVG-иконки** из Tabler (`stroke-width="2.25"`) и официальные full-color/symbolic иконки Antigravity встроены в бинарник через `gio::Resource` (`add_resource_path`) |
+| **Система иконок** | Курируемый **Tabler Icons** (`agy-*-symbolic.svg`, MIT) + Colloid squircle иконки приложения (dark/light/mono/bare) | **106 SVG-иконок** из Tabler (`stroke-width="2.25"`) и варианты иконки приложения встроены в бинарник через `gio::Resource` (`add_resource_path`) |
 | **Проверка текущего окружения (Fedora 45)** | Установлены: `gtk4 4.24.2`, `libadwaita-1 1.10.0`, `gtksourceview-5 5.22.0`, `vte-2.91-gtk4 0.84.1`, `webkitgtk-6.0 2.54.3`, `pdftoppm`/`pdfinfo` | Опциональные пакеты для Phase 5: `libsecret-devel` |
 
 ---

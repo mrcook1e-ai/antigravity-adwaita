@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://github.com/mrcook1e-ai/antigravity-adwaita/blob/main/docs/README.md
+    about: Architecture, ACP protocol map, development guide, and roadmap.

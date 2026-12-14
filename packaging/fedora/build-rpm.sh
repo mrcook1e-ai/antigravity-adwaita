@@ -5,7 +5,9 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
 
 INSTALL_RPM=0
+SKIP_BUILD=0
 RELEASE_NUM=""
+OUTPUT_DIR=""
 EXTRA_CARGO_ARGS=()
 
 for arg in "$@"; do
@@ -13,17 +15,24 @@ for arg in "$@"; do
         --install)
             INSTALL_RPM=1
             ;;
+        --skip-build)
+            SKIP_BUILD=1
+            ;;
         --release=*)
             RELEASE_NUM="${arg#*=}"
+            ;;
+        --output-dir=*)
+            OUTPUT_DIR="${arg#*=}"
             ;;
         --no-default-features)
             EXTRA_CARGO_ARGS+=("--no-default-features")
             ;;
         -h|--help)
             cat <<'EOF'
-Usage: packaging/rpm/build-rpm.sh [--install] [--release=N] [--no-default-features]
+Usage: packaging/fedora/build-rpm.sh [--install] [--release=N] [--output-dir=DIR] [--no-default-features] [--skip-build]
 
 Builds target/release/agy-adwaita and packages a Fedora RPM into target/rpm/RPMS/.
+Pass --output-dir=DIR to copy the resulting .rpm and SHA256SUMS into DIR.
 Pass --install to install/upgrade the resulting RPM via sudo dnf.
 EOF
             exit 0
@@ -50,17 +59,23 @@ if [ -z "${RELEASE_NUM}" ]; then
     fi
 fi
 
-echo "==> Building release binary (agy-adwaita ${PKG_VERSION}-${RELEASE_NUM})..."
-cargo build --manifest-path "${REPO_ROOT}/Cargo.toml" --release --locked -p agy-adwaita "${EXTRA_CARGO_ARGS[@]}"
-
 BIN_PATH="${REPO_ROOT}/target/release/agy-adwaita"
+if [ "${SKIP_BUILD}" -eq 0 ]; then
+    echo "==> Building release binary (agy-adwaita ${PKG_VERSION}-${RELEASE_NUM})..."
+    cargo build --manifest-path "${REPO_ROOT}/Cargo.toml" --release --locked -p agy-adwaita "${EXTRA_CARGO_ARGS[@]}"
+elif [ ! -x "${BIN_PATH}" ]; then
+    echo "ERROR: --skip-build was set, but ${BIN_PATH} does not exist or is not executable." >&2
+    exit 1
+fi
+
 TOPDIR="${REPO_ROOT}/target/rpm"
-rm -rf "${TOPDIR}/BUILD" "${TOPDIR}/BUILDROOT" "${TOPDIR}/RPMS"
-mkdir -p "${TOPDIR}"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
+rm -rf "${TOPDIR}/BUILD" "${TOPDIR}/BUILDROOT" "${TOPDIR}/RPMS" "${TOPDIR}/TMP"
+mkdir -p "${TOPDIR}"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS,TMP}
 
 echo "==> Packaging RPM with rpmbuild..."
 rpmbuild -bb "${SCRIPT_DIR}/agy-adwaita.spec" \
     --define "_topdir ${TOPDIR}" \
+    --define "_tmppath ${TOPDIR}/TMP" \
     --define "_src_root ${REPO_ROOT}" \
     --define "_bin_path ${BIN_PATH}" \
     --define "_pkg_version ${PKG_VERSION}" \
@@ -74,6 +89,16 @@ fi
 
 echo "==> Built RPM: ${RPM_FILE}"
 rpm -qlp "${RPM_FILE}"
+
+if [ -n "${OUTPUT_DIR}" ]; then
+    mkdir -p "${OUTPUT_DIR}"
+    cp -f "${RPM_FILE}" "${OUTPUT_DIR}/"
+    (
+        cd "${OUTPUT_DIR}"
+        sha256sum "$(basename "${RPM_FILE}")" > SHA256SUMS
+    )
+    echo "==> Copied RPM and SHA256SUMS to ${OUTPUT_DIR}"
+fi
 
 if [ "${INSTALL_RPM}" -eq 1 ]; then
     echo "==> Installing RPM into system via dnf..."

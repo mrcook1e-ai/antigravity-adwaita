@@ -9,7 +9,8 @@ members = [
 version = "0.3.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-repository = ""
+repository = "https://github.com/mrcook1e-ai/antigravity-adwaita"
+homepage = "https://github.com/mrcook1e-ai/antigravity-adwaita"
 
 [workspace.dependencies]
 agy-acp = { path = "crates/agy-acp" }
@@ -17,7 +18,7 @@ anyhow = "1"
 async-channel = "2"
 bytes = "1"
 gtk4 = { version = "0.11", features = ["v4_16"] }
-libadwaita = { version = "0.9", features = ["v1_8"] }
+libadwaita = { version = "0.9", features = ["v1_6"] }
 libc = "0.2"
 pulldown-cmark = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }

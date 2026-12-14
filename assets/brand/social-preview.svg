@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
+  <title id="title">Agy Desktop (agy-adwaita)</title>
+  <desc id="desc">GitHub social preview card for Agy Desktop, a native Rust GTK4/Libadwaita desktop client for Google Antigravity and ACP agents.</desc>
+  <defs>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#FFFFFF" stroke-opacity="0.022"/>
+    </pattern>
+    <linearGradient id="accentBar" x1="84" y1="0" x2="320" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFE432"/>
+      <stop offset="33%" stop-color="#00B95C"/>
+      <stop offset="66%" stop-color="#3186FF"/>
+      <stop offset="100%" stop-color="#FC413D"/>
+    </linearGradient>
+    <linearGradient id="tileBg" x1="0" y1="0" x2="0" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1B1F27"/>
+      <stop offset="100%" stop-color="#0D0F14"/>
+    </linearGradient>
+    <mask id="agyMask" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="20" y="24" width="140" height="132">
+      <path d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z" fill="#FFFFFF"/>
+    </mask>
+    <radialGradient id="blobYellow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFE432" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#FFE432" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="blobGreen" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#00C864" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#00C864" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="blobRed" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FC413D" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#FC413D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="blobBlue" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#4A94FF" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#3186FF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1280" height="640" fill="#050608"/>
+  <rect width="1280" height="640" fill="url(#grid)"/>
+  <rect x="24" y="24" width="1232" height="592" rx="16" fill="none" stroke="#232730" stroke-width="2"/>
+  <path d="M24 98H1256" stroke="#1A1E26"/>
+
+  <text x="84" y="68" fill="#30D158" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="18" font-weight="600">$</text>
+  <text x="108" y="68" fill="#A3A8B3" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="18">agy-adwaita --acp</text>
+  <text x="1196" y="68" text-anchor="end" fill="#5A606D" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="14">github.com/mrcook1e-ai/antigravity-adwaita</text>
+
+  <!-- Icon -->
+  <g transform="translate(84 184)">
+    <rect x="0" y="0" width="210" height="210" rx="46" fill="url(#tileBg)" stroke="#2C3240" stroke-width="2"/>
+    <g transform="translate(21 20) scale(0.94)">
+      <path d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z" fill="#3186FF"/>
+      <g mask="url(#agyMask)">
+        <circle cx="88" cy="24" r="68" fill="url(#blobYellow)"/>
+        <circle cx="152" cy="52" r="76" fill="url(#blobRed)"/>
+        <circle cx="24" cy="76" r="78" fill="url(#blobGreen)"/>
+        <circle cx="118" cy="148" r="82" fill="url(#blobBlue)"/>
+      </g>
+    </g>
+  </g>
+
+  <text x="348" y="218" fill="#737A88" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="18" letter-spacing="2.4">NATIVE LINUX AI WORKSPACE</text>
+  <text x="342" y="302" fill="#F5F7FA" font-family="Inter, Cantarell, DejaVu Sans, sans-serif" font-size="84" font-weight="700" letter-spacing="-2">Agy Desktop</text>
+  <text x="348" y="352" fill="#A3A8B3" font-family="Inter, Cantarell, DejaVu Sans, sans-serif" font-size="24">Rust · GTK4 · Libadwaita client for Google Antigravity &amp; ACP agents</text>
+  <text x="348" y="392" fill="#737A88" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="18">Streaming Markdown · Swarm · Git Diffs · VTE4 Terminal · WebKitGTK6</text>
+
+  <g transform="translate(84 468)">
+    <rect width="184" height="44" rx="6" fill="#0B0D12" stroke="#282D37"/>
+    <circle cx="22" cy="22" r="4.5" fill="#30D158"/>
+    <text x="38" y="28" fill="#E0E4EC" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="16">ZERO ELECTRON</text>
+  </g>
+  <g transform="translate(284 468)">
+    <rect width="236" height="44" rx="6" fill="#0B0D12" stroke="#282D37"/>
+    <text x="118" y="28" text-anchor="middle" fill="#A3A8B3" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="16">FEDORA · DEB · ARCH</text>
+  </g>
+  <g transform="translate(536 468)">
+    <rect width="192" height="44" rx="6" fill="#0B0D12" stroke="#282D37"/>
+    <text x="96" y="28" text-anchor="middle" fill="#A3A8B3" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="16">EN · RU · ZH-CN</text>
+  </g>
+  <g transform="translate(744 468)">
+    <rect width="200" height="44" rx="6" fill="#0B0D12" stroke="#282D37"/>
+    <text x="100" y="28" text-anchor="middle" fill="#A3A8B3" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="16">MIT / APACHE-2.0</text>
+  </g>
+
+  <path d="M84 556H1196" stroke="#1E222B"/>
+  <rect x="84" y="554.5" width="236" height="3" rx="1.5" fill="url(#accentBar)"/>
+</svg>

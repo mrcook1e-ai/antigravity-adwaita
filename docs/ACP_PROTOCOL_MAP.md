@@ -6,7 +6,7 @@
 
 ## 1. Реальный `initialize` handshake с `agy acp` v1.5.26
 
-Проверено живым запросом к `/home/mrcook1e/.local/bin/agy` (`agy acp --stdio`):
+Проверено живым запросом к `~/.local/bin/agy` (`agy acp --stdio`):
 
 ### Запрос клиента (`Client → Agent`)
 ```json

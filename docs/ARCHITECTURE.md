@@ -1,33 +1,40 @@
-# Архитектура `agy-adwaita` (Rust + GTK4 / Libadwaita)
+# Architecture of `agy-adwaita` (Rust + GTK4 / Libadwaita)
 
-## 1. Высокоуровневая схема
+## 1. High-Level Overview
 
-Приложение строится как Cargo workspace с жёстким разделением на независимый протокольный крейт (`agy-acp`) и UI-крейт (`agy-adwaita`). UI никогда не парсит JSON-RPC напрямую и не знает деталей запуска конкретного CLI-агента.
+`agy-adwaita` is organized as a two-crate Cargo workspace (~87k LOC) with strict separation between the headless async protocol crate (`agy-acp`) and the native desktop GUI crate (`agy-adwaita`). The UI layer never parses raw JSON-RPC frames and never spawns or manages ACP subprocesses directly.
 
 ```mermaid
 flowchart LR
-    subgraph UI["crates/agy-adwaita — GTK4 / Libadwaita (Main Thread)"]
-        Win["MainWindow<br/>(adw::NavigationSplitView)"]
-        Chat["ChatView + pulldown-cmark<br/>+ sourceview5 + ToolCards"]
-        Comp["Composer<br/>(@files, images, modes)"]
-        Insp["Inspector<br/>(Diff, Plan, vte4)"]
-        Perm["Inline Permission Card"]
+    subgraph UI["crates/agy-adwaita — GTK4 / Libadwaita (glib::MainContext)"]
+        Win["ui/window/<br/>MainWindow & Actions"]
+        Side["ui/sidebar/<br/>Projects · Inbox · Sessions · Footer"]
+        Chat["ui/chat_view/ + ui/markdown/<br/>Native Stream · Tools · Swarm · Plan"]
+        Comp["ui/composer/<br/>@files · /cmds · Images · Modes"]
+        Prev["ui/preview_pane/<br/>Files · Git · VTE4 · Diff · WebKit6 · Agent"]
+        Prefs["ui/preferences/ & ui/stats_window/"]
     end
 
-    subgraph Bridge["Event Bridge"]
-        Chan["async-channel<br/>UiCommand ↔ AcpEvent"]
+    subgraph Bridge["Async Event Bridge"]
+        Chan["async-channel<br/>UiCommand ↔ AppEvent"]
     end
 
-    subgraph State["Application State & Persistence"]
-        WS["WorkspaceManager"]
-        SM["SessionStore"]
-        CFG["Settings & Agent Profiles"]
+    subgraph Runtime["crates/agy-adwaita/src/runtime/ (Tokio Runtime)"]
+        AcpBr["acp_bridge.rs"]
+        GitRt["git.rs · workspace_fs.rs · shell.rs"]
     end
 
-    subgraph ACP["crates/agy-acp — Pure Async Rust (Tokio Runtime)"]
-        Client["AcpClient<br/>(lifecycle & handlers)"]
-        RPC["JsonRpcTransport<br/>(NDJSON stdin/stdout)"]
-        Proc["ProcessSupervisor<br/>(PR_SET_PDEATHSIG)"]
+    subgraph State["State & Local Persistence"]
+        St["state/ (settings, workspaces, sessions, inbox)"]
+        Tr["transcript.rs (bounded JSONL replay)"]
+        I18n["i18n.rs (EN/RU/ZH-CN) & icons.rs (106 SVGs)"]
+    end
+
+    subgraph ACP["crates/agy-acp — Pure Async Rust (Zero GTK)"]
+        Client["AcpClient (lifecycle & handlers)"]
+        RPC["JsonRpcTransport (NDJSON + wire-log)"]
+        Proc["ProcessSupervisor (PR_SET_PDEATHSIG)"]
+        Mock["mock.rs (offline deterministic server)"]
     end
 
     subgraph Backend["External ACP Agent Process"]
@@ -36,87 +43,58 @@ flowchart LR
     end
 
     UI <--> State
-    State <--> Chan
-    Chan <--> Client
+    UI <--> Chan
+    Chan <--> Runtime
+    AcpBr <--> Client
     Client <--> RPC
     RPC <--> Proc
-    Proc <--> Agy
-    Proc -. optional profile .-> Other
+    Proc <--> Backend
+    Client -. "--mock" .-> Mock
 ```
 
 ---
 
-## 2. Интеграция `tokio` и GTK4 (`glib::MainContext`)
+## 2. Layer Responsibilities
 
-GTK-виджеты в `gtk4-rs` являются `!Send` и должны изменяться исключительно в главном потоке `glib::MainContext`:
+### 2.1 Protocol Layer (`crates/agy-acp`)
 
-- **Фоновый `tokio::runtime::Runtime`** (multi-thread): обслуживает `AcpClient`, чтение/запись `stdin`/`stdout` дочернего процесса, перехват `stderr`, `git diff`, индексацию файлов (`ignore`/`nucleo-matcher`) и кодирование изображений в base64.
-- **Главный поток `glib::MainContext`**: исполняет виджеты GTK4/Libadwaita и потребляет поток событий через `glib::spawn_future_local` + `async-channel::Receiver<AppEvent>`.
-- **Батчинг стриминга**: поступающие `agent_message_chunk` / `agent_thought_chunk` аккумулируются в буфере и сбрасываются в виджеты не чаще раза в ~35–45 мс (`glib::timeout_add_local`), гарантируя стабильные 60–120 FPS даже на очень быстром стриминге.
-- **Никаких блокировок в UI-потоке**: отправка команд в `AcpClient` идёт через неблокирующий `tokio::sync::mpsc` / `runtime.spawn(...)`.
+- **`process.rs` (`ProcessSupervisor`)**: Spawns the configured ACP command (`agy acp --stdio` by default) with piped `stdin`/`stdout`/`stderr`, applies Linux `prctl(PR_SET_PDEATHSIG, SIGTERM)` so agent child processes never orphan if the GUI crashes, drains `stderr` into a bounded ring buffer, and performs clean shutdown (`stdin` close → `SIGTERM` → `SIGKILL`).
+- **`rpc.rs` (`JsonRpcTransport`)**: Full-duplex NDJSON JSON-RPC 2.0 multiplexer over `tokio::io::{AsyncBufRead, AsyncWrite}`. Correlates outbound requests via `oneshot` channels, dispatches inbound agent requests (`session/request_permission`, `fs/*`) and notifications (`session/update`), supports timeouts/cancellation, and writes redacted wire logs when `--wire-log` is enabled.
+- **`protocol.rs`**: Strongly typed ACP v1 models with `camelCase` + `snake_case` `#[serde(alias)]` support and `#[serde(flatten)] extra` maps so upstream `agy acp` additions never break deserialization.
+- **`client.rs` (`AcpClient`)**: High-level session API (`initialize`, `session/new`, `session/list`, `session/load`, `session/resume`, `session/fork`, `session/close`, `session/prompt`, `session/cancel`, `session/set_mode`, `session/set_config_option`).
+- **`proxy.rs` & `quota.rs`**: Proxy resolution (`System`, `Direct`, `Manual`, `AgyPool`) with password redaction, plus quota snapshot parsing.
+- **`mock.rs`**: In-process mock ACP server powering `cargo test -p agy-acp` and `agy-adwaita --mock`.
 
----
+### 2.2 Threading & Event Bridge (`tokio` ↔ `glib::MainContext`)
 
-## 3. Модель процессов `agy acp`
+GTK4 widgets are `!Send` and live exclusively on the main thread. All async I/O, ACP stdio frames, Git operations, and filesystem scans run on a background multi-threaded `tokio::Runtime` (`runtime/`).
 
-### Вариант запуска по умолчанию
-Один долгоживущий менеджер-процесс на профиль бэкенда:
-```bash
-agy acp --stdio --process-per-session --sandbox --log-file ~/.cache/agy-adwaita/agy-acp.log
-```
+- **UI → Runtime**: `async_channel::Sender<UiCommand>` sends prompt submissions, cancellations, permission responses, git staging/commits, file operations, and workspace reloads without blocking GTK.
+- **Runtime → UI**: `async_channel::Receiver<AppEvent>` is polled inside `glib::spawn_future_local` in `ui/window/events.rs`. High-frequency `SessionUpdate` bursts are drained in bounded batches (`ui/window/acp_events.rs`) to keep scrolling and animations smooth at 60–120 Hz.
+- **Reentrancy Discipline**: Mutable UI state uses `Rc<RefCell<...>>`. Callbacks always drop `RefCell` borrows before mutating GTK widgets or triggering nested GTK signals.
 
-Почему именно так:
-- `--process-per-session` (поддерживается в `agy acp` v1.5.26) изолирует воркеры разных сессий на стороне Antigravity, при этом GUI держит одно чистое JSON-RPC соединение.
-- `--sandbox` включает встроенную терминальную песочницу по умолчанию (переключаемо в настройках проекта/профиля).
-- `--log-file` направляет внутренние логи `agy acp` в предсказуемое место, не засоряя `stdout` (где идёт JSON-RPC) и не падая в read-only окружениях.
+### 2.3 Modular GUI Architecture (`crates/agy-adwaita/src/ui/`)
 
-### Защита от зомби-процессов
-- На Linux дочерний процесс запускается через `tokio::process::Command` с `pre_exec`, вызывающим `libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM)`: даже при аварийном падении GUI (`SIGKILL`) ядро автоматически пошлёт `SIGTERM` процессу `agy acp`.
-- При штатном выходе: закрытие `stdin` → ожидание завершения до 3 сек → `SIGTERM` → ожидание до 1 сек → `SIGKILL`.
-- `stderr` дочернего процесса постоянно дренируется отдельной tokio-задачей в кольцевой буфер фиксированного размера (для диагностической панели «ACP Diagnostics»), чтобы дочерний процесс никогда не завис на полном pipe-буфере.
-
----
-
-## 4. Ответственность слоёв
-
-### 4.1. `crates/agy-acp` — Протокольный слой (без GTK)
-- **`error.rs`**: `AcpError` (`Io`, `Json`, `Rpc`, `TransportClosed`, `Timeout`, `ProcessExited`, `Protocol`, `Proxy`).
-- **`proxy.rs`**:
-  - Нативное проксирование на уровне ядра, совместимое с `agy-proxied` (без зависимости от bash/`jq`):
-    - Режимы `ProxyMode`: `System` (наследовать окружение), `Direct` (явно очистить `*_PROXY`), `AgyPool` (`AGY_PROXY_URL` → `PROXY_URL` → `~/.antigravity_tools/gui_config.json` `.proxy.proxy_pool.proxies` с fail-fast, чтобы трафик случайно не ушёл в обход прокси), `Manual { url }`.
-    - Инъекция `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` (upper+lower), `NO_PROXY`/`no_proxy` (`127.0.0.1,localhost,::1`), `AGY_CLI_DISABLE_AUTO_UPDATE=true` непосредственно в дочерний процесс.
-    - Обязательное маскирование кредов (`scheme://***@host:port`) в `Debug`, логах и UI-индикаторах.
-- **`process.rs`**:
-  - `AgentCommand` / `AgyLaunchOptions` (бинарник, аргументы, `cwd`, `env`, `env_remove`, `proxy`, `--sandbox`, `--process-per-session`, `--add-dir`, `--log-file`).
-  - `ProcessSupervisor`: запуск, `PR_SET_PDEATHSIG`, кольцевой буфер `stderr`, корректный shutdown и отслеживание статуса завершения.
-- **`rpc.rs`**:
-  - Кодирование/декодирование JSON-RPC 2.0 по строкам (NDJSON) поверх любых `AsyncBufRead + Unpin` и `AsyncWrite + Unpin` (работает и с дочерним процессом, и с `tokio::io::duplex` в тестах).
-  - Полноценная **двусторонность**:
-    - `Client → Agent` (`request` с корреляцией `oneshot` и таймаутом + `notify`);
-    - `Agent → Client` (входящие `request` с возвратом результата/ошибки, например `session/request_permission`, плюс входящие `notification`, например `session/update`).
-  - Опциональный wire-логгер (`wire.jsonl`) для отладки протокола с маскированием чувствительных полей (`apiKey`, `token`, `authorization`, и т.п.).
-- **`protocol.rs`**:
-  - Типизированные `serde`-структуры ACP v1 с поддержкой `camelCase` и `snake_case` алиасов (`loadSession`/`load_session`, `sessionCapabilities`/`session_capabilities`) и сохранением неизвестных расширений (`_meta`, `extra`).
-- **`client.rs`**:
-  - Высокоуровневый `AcpClient`: `initialize`, `authenticate`, `session_new`, `session_list`, `session_load`, `session_resume`, `session_fork`, `session_close`, `session_prompt`, `session_cancel`, `session_set_mode`, `session_set_config_option`.
-  - Адаптация под `agentCapabilities` (удобные геттеры `supports_image()`, `supports_fork()`, `supports_list()`, и т.д.).
-  - Поток событий `AcpEvent` (updates, permission requests, lifecycle/exit).
-
-### 4.2. `crates/agy-adwaita/src/state/` — Состояние приложения
-- **`workspaces.rs`**: список проектов (`path`, `name`, `additional_dirs`, `preferred_profile`, `sandbox_enabled`) в `~/.config/agy-adwaita/workspaces.json`.
-- **`sessions.rs`**:
-  - Единая модель `SessionState`: `session_id`, `workspace_path`, `title`, `status`, `parent_session_id`, `timeline: Vec<TimelineItem>`, `plan: Vec<PlanStep>`, `config_options`, `modified_files`.
-- **`settings.rs`**: конфиг приложения (`~/.config/agy-adwaita/config.json`): тема, шрифт кода, отправка `Enter` vs `Ctrl+Enter`, профили ACP-агентов.
-
-### 4.3. `crates/agy-adwaita/src/ui/` — GTK4 + Libadwaita слой
-- Изоляция Markdown-рендеринга: при стриминге обновляется **только последний блок** `AssistantMessage`, а уже завершённые блоки и `sourceview5::View` не пересоздаются.
-- При переключении между сессиями в сайдбаре используется `gtk::Stack` (кэш открытых `ChatView`) — переключение мгновенное, с сохранением позиции скролла даже во время фонового стриминга.
+- **Main Window (`ui/window/`)**: Orchestrates the 3-pane layout (`Sidebar` + `ChatView`/`Composer` + `PreviewPane`), header bar chrome, keyboard shortcuts, session switching, and bridge wiring across `actions.rs`, `chrome.rs`, `events.rs`, `acp_events.rs`, `sessions.rs`, `composer_bridge.rs`, `preview_bridge.rs`, and `palette_bridge.rs`.
+- **Left Sidebar (`ui/sidebar/`)**: Project workspace groups with live Git branch/dirty badges, pinned & active sessions with streaming/permission indicators, asynchronous **Inbox** (`inbox.rs`), and account/quota footer (`footer.rs`).
+- **Chat Stream & Native Markdown (`ui/chat_view/`, `ui/markdown/`)**:
+  - 100% native GTK4 widgets — zero WebView overhead.
+  - Incremental `pulldown-cmark` rendering (`blocks.rs`, `inline.rs`, `pacer.rs`) with `sourceview5` syntax-highlighted code blocks (`code_block.rs`).
+  - Collapsible thinking blocks (`thought.rs`), grouped tool call cards (`tool_cards.rs`), task/plan summaries (`task_card.rs`), inline Swarm & subagent cards (`swarm_card.rs`, `subagent_dock.rs`, `subagent_parser.rs`), interactive permission & clarification cards (`permission_card.rs`, `clarification_card.rs`), media cards (`media_card.rs`), turn recaps (`recap.rs`), and timeline navigation rail (`timeline_rail.rs`).
+- **Composer (`ui/composer/`)**: Auto-growing input card with `@file` fuzzy autocomplete, `/` slash-command completion, image drag-and-drop/paste attachments, dynamic model/effort/mode selectors, and a Git branch/worktree footer.
+- **Right Multi-Tab Workspace (`ui/preview_pane/`)**:
+  - **Files (`files_panel/`)**: Virtualized directory tree with git badges, filter, and CRUD actions.
+  - **Git (`git_panel/`)**: Staged/working-tree diff review, hunk staging/reverting, commit box (with agent-assisted message hook), and commit history.
+  - **Agent (`agent_panel.rs`)**: Live execution plan checklist and Swarm worker board with per-worker controls.
+  - **Terminal (`terminal/`)**: Native multi-tab `vte4` PTY terminals in workspace/worktree `cwd` with clickable file/URL link detection and dev-server discovery.
+  - **Viewer (`viewer/`)**: Multi-tab `sourceview5` code editor, unified/split diff viewer, image/PDF preview (`pdftoppm`), transcript/JSON viewers, diagram viewer, artifact version history, and isolated `webkit6` HTML/localhost preview (gated behind Cargo feature `preview-webkit`, enabled by default).
+- **Preferences & Analytics (`ui/preferences/`, `ui/stats_window/`)**: 5-page `adw::PreferencesDialog` (Agent, Extensions, Network, Interface, System) with live language & Colloid app-icon switching, plus a Quotas & Token Analytics window.
 
 ---
 
-## 5. Безопасность и пермишены
+## 3. State, Localization, and Asset Bundling
 
-1. **По умолчанию включён `--sandbox`** — пользователь явно видит бейдж `Sandbox` в интерфейсе и может переключить режим для конкретного проекта.
-2. **Никакого автоматического `--dangerously-skip-permissions` по умолчанию**: все `session/request_permission` запросы отображаются inline с предпросмотром действия и кнопками из `params.options`.
-3. **Уважение системных политик `agy`**: приложение работает поверх настроек `~/.gemini/antigravity-cli/settings.json`.
-4. **Безопасность рендеринга**: отсутствие WebView в ленте чата полностью исключает XSS/инъекции через HTML/JS, сгенерированный моделью.
+- **Configuration & State (`~/.config/agy-adwaita/`)**: Atomic writes (`write_bytes_atomic`) for `settings.json`, `workspaces.json`, session metadata, and bounded local transcripts (`transcript.rs`).
+- **Localization (`i18n.rs` + `data/i18n/`)**: Embedded JSON catalogs for English (`en`), Russian (`ru`), and Simplified Chinese (`zh_cn`) across 5 domains (`common`, `chat`, `shell`, `prefs`, `preview`), verified for 100% key parity by unit tests.
+- **Icons (`icons.rs` + `build.rs` + `data/icons/`)**: `build.rs` compiles `resources.gresource.xml` into `agy-adwaita.gresource` embedded into the binary via `include_bytes!`. All 106 symbolic UI icons come from Tabler Icons (MIT) converted to `<path fill="#222222">` for native GTK4 Light/Dark/Accent recoloring.
+- **Headless Visual Audits (`ux_audit.rs`)**: `#[cfg(test)]` suite that renders real widgets into PNGs under `gtk4-broadwayd` using `gsk::CairoRenderer` for automated visual verification.

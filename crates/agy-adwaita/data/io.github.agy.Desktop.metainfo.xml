@@ -10,7 +10,9 @@
   <developer id="io.github.agy">
     <name>Agy Desktop Contributors</name>
   </developer>
-  <url type="homepage">https://github.com/mrcook1e/agy-adwaita</url>
+  <url type="homepage">https://github.com/mrcook1e-ai/antigravity-adwaita</url>
+  <url type="bugtracker">https://github.com/mrcook1e-ai/antigravity-adwaita/issues</url>
+  <url type="vcs-browser">https://github.com/mrcook1e-ai/antigravity-adwaita</url>
   <description>
     <p>
       Fast native Linux desktop application built with Rust, GTK4, and Libadwaita for

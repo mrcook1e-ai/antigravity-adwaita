@@ -1,0 +1,65 @@
+# Maintainer: Agy Desktop Contributors <https://github.com/mrcook1e-ai/antigravity-adwaita>
+pkgname=agy-adwaita
+_reponame=antigravity-adwaita
+pkgver=0.3.0
+pkgrel=1
+pkgdesc="Native GTK4 / Libadwaita desktop client for Google Antigravity (agy acp) and ACP agents"
+arch=('x86_64')
+url="https://github.com/mrcook1e-ai/antigravity-adwaita"
+license=('MIT' 'Apache-2.0')
+depends=(
+    'gtk4'
+    'libadwaita'
+    'gtksourceview5'
+    'vte4'
+    'webkitgtk-6.0'
+    'hicolor-icon-theme'
+)
+makedepends=('cargo' 'pkgconf')
+optdepends=(
+    'git: integrated Git review, worktrees, and pull request creation'
+    'poppler: PDF document preview rendering'
+)
+install=agy-adwaita.install
+source=("$_reponame-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+    cd "$srcdir/$_reponame-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "$srcdir/$_reponame-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    cargo build --frozen --release -p agy-adwaita
+}
+
+package() {
+    cd "$srcdir/$_reponame-$pkgver"
+    local app_id="io.github.agy.Desktop"
+
+    install -Dm755 "target/release/agy-adwaita" "$pkgdir/usr/bin/agy-adwaita"
+
+    install -Dm644 "crates/agy-adwaita/data/${app_id}.desktop" \
+        "$pkgdir/usr/share/applications/${app_id}.desktop"
+    install -Dm644 "crates/agy-adwaita/data/${app_id}.metainfo.xml" \
+        "$pkgdir/usr/share/metainfo/${app_id}.metainfo.xml"
+
+    local variant
+    for variant in "${app_id}.svg" "${app_id}-dark.svg" "${app_id}-light.svg" "${app_id}-mono.svg" "${app_id}-bare.svg"; do
+        install -Dm644 "crates/agy-adwaita/data/icons/hicolor/scalable/apps/${variant}" \
+            "$pkgdir/usr/share/icons/hicolor/scalable/apps/${variant}"
+    done
+
+    install -Dm644 "crates/agy-adwaita/data/icons/hicolor/symbolic/apps/${app_id}-symbolic.svg" \
+        "$pkgdir/usr/share/icons/hicolor/symbolic/apps/${app_id}-symbolic.svg"
+
+    install -Dm644 "README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+    install -Dm644 "LICENSE-MIT" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
+    install -Dm644 "LICENSE-APACHE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
+    install -Dm644 "crates/agy-adwaita/data/icons/TABLER_LICENSE.txt" \
+        "$pkgdir/usr/share/licenses/$pkgname/TABLER_LICENSE.txt"
+}

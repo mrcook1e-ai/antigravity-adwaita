@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-labelledby="title desc">
+  <title id="title">Agy Desktop — Native GTK4 / Libadwaita ACP Client</title>
+  <desc id="desc">Dark OLED project header for Agy Desktop (agy-adwaita) featuring the Antigravity mark and native Linux stack metadata.</desc>
+  <defs>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#FFFFFF" stroke-opacity="0.02"/>
+    </pattern>
+    <linearGradient id="accentBar" x1="72" y1="0" x2="180" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFE432"/>
+      <stop offset="33%" stop-color="#00B95C"/>
+      <stop offset="66%" stop-color="#3186FF"/>
+      <stop offset="100%" stop-color="#FC413D"/>
+    </linearGradient>
+    <linearGradient id="tileBg" x1="0" y1="0" x2="0" y2="156" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#191D24"/>
+      <stop offset="100%" stop-color="#0D0F14"/>
+    </linearGradient>
+    <mask id="agyMask" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="20" y="24" width="140" height="132">
+      <path d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z" fill="#FFFFFF"/>
+    </mask>
+    <radialGradient id="blobYellow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFE432" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#FFE432" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="blobGreen" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#00C864" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#00C864" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="blobRed" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FC413D" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#FC413D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="blobBlue" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#4A94FF" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#3186FF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Outer OLED Card -->
+  <rect x="1" y="1" width="1278" height="318" rx="10" fill="#050608" stroke="#24272E" stroke-width="2"/>
+  <rect x="3" y="3" width="1274" height="314" rx="8" fill="url(#grid)"/>
+
+  <!-- Header Bar -->
+  <path d="M1 64H1279" stroke="#1B1E24"/>
+  <text x="72" y="40" fill="#30D158" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="16" font-weight="600">$</text>
+  <text x="92" y="40" fill="#A3A8B3" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="16">agy-adwaita --acp</text>
+  <text x="1208" y="40" text-anchor="end" fill="#5A606D" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="12" letter-spacing="0.8">EN · RU · ZH-CN  ·  WAYLAND / GTK4</text>
+
+  <!-- Subtle Right Watermark -->
+  <g opacity="0.22" transform="translate(970 52) scale(1.65)">
+    <path d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z" fill="none" stroke="#2D3340" stroke-width="2.2"/>
+  </g>
+
+  <!-- Squircle App Icon Tile -->
+  <g transform="translate(72 92)">
+    <rect x="0" y="0" width="156" height="156" rx="34" fill="url(#tileBg)" stroke="#2A2F3A" stroke-width="1.8"/>
+    <path d="M0 34C0 15.222 15.222 0 34 0H122C140.778 0 156 15.222 156 34V36C156 17.222 140.778 2 122 2H34C15.222 2 0 17.222 0 36V34Z" fill="#FFFFFF" opacity="0.08"/>
+    <g transform="translate(15 15) scale(0.7)">
+      <path d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z" fill="#3186FF"/>
+      <g mask="url(#agyMask)">
+        <circle cx="88" cy="24" r="68" fill="url(#blobYellow)"/>
+        <circle cx="152" cy="52" r="76" fill="url(#blobRed)"/>
+        <circle cx="24" cy="76" r="78" fill="url(#blobGreen)"/>
+        <circle cx="118" cy="148" r="82" fill="url(#blobBlue)"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- Typography & Status Pills -->
+  <text x="278" y="108" fill="#737A88" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="14" letter-spacing="2.2">GOOGLE ANTIGRAVITY / ACP CLIENT</text>
+  <text x="274" y="176" fill="#F5F7FA" font-family="Inter, Cantarell, DejaVu Sans, sans-serif" font-size="68" font-weight="700" letter-spacing="-1.8">AGY DESKTOP</text>
+  <text x="278" y="213" fill="#9CA3AF" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="17">RUST :: GTK4 / LIBADWAITA :: VTE4 :: WEBKITGTK6</text>
+
+  <g transform="translate(278 238)">
+    <rect width="142" height="34" rx="5" fill="#0B0D12" stroke="#282D37"/>
+    <circle cx="18" cy="17" r="3.5" fill="#30D158"/>
+    <text x="31" y="22" fill="#D8DCE4" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="13">GTK4 + ADW</text>
+  </g>
+  <g transform="translate(432 238)">
+    <rect width="172" height="34" rx="5" fill="#0B0D12" stroke="#282D37"/>
+    <text x="86" y="22" text-anchor="middle" fill="#A3A8B3" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="13">RPM · DEB · ARCH</text>
+  </g>
+  <g transform="translate(616 238)">
+    <rect width="166" height="34" rx="5" fill="#0B0D12" stroke="#282D37"/>
+    <text x="83" y="22" text-anchor="middle" fill="#A3A8B3" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="13">MIT / APACHE-2.0</text>
+  </g>
+  <rect x="802" y="252" width="6" height="6" rx="1" fill="#3186FF"/>
+  <text x="818" y="259" fill="#7AB2FF" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="12" letter-spacing="1.2">ZERO ELECTRON</text>
+
+  <!-- Footer Accent Rule -->
+  <path d="M72 296H1208" stroke="#1E222B"/>
+  <rect x="72" y="294.75" width="108" height="2.5" rx="1.25" fill="url(#accentBar)"/>
+</svg>

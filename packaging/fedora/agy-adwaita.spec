@@ -10,7 +10,7 @@ Release:        %{_pkg_release}%{?dist}
 Summary:        Native GTK4 / Libadwaita desktop client for Google Antigravity (agy acp)
 
 License:        MIT OR Apache-2.0
-URL:            https://github.com/mrcook1e/agy-adwaita
+URL:            https://github.com/mrcook1e-ai/antigravity-adwaita
 
 Requires:       hicolor-icon-theme
 Recommends:     poppler-utils
@@ -24,11 +24,11 @@ Swarm & subagent monitoring, integrated VTE4 terminal, file explorer, and
 WebKitGTK6 preview.
 
 %prep
-# Built directly from the local Cargo workspace via packaging/rpm/build-rpm.sh.
+# Built directly from the local Cargo workspace via packaging/fedora/build-rpm.sh.
 
 %build
 if [ -z "%{?_src_root}" ] || [ ! -x "%{?_bin_path}" ]; then
-    echo "ERROR: Build via packaging/rpm/build-rpm.sh (requires _src_root and _bin_path)." >&2
+    echo "ERROR: Build via packaging/fedora/build-rpm.sh (requires _src_root and _bin_path)." >&2
     exit 1
 fi
 
@@ -54,6 +54,10 @@ install -Dm644 "%{_src_root}/crates/agy-adwaita/data/icons/hicolor/symbolic/apps
 install -Dm644 "%{_src_root}/README.md" \
     "%{buildroot}%{_docdir}/%{name}/README.md"
 
+install -Dm644 "%{_src_root}/LICENSE-MIT" \
+    "%{buildroot}%{_licensedir}/%{name}/LICENSE-MIT"
+install -Dm644 "%{_src_root}/LICENSE-APACHE" \
+    "%{buildroot}%{_licensedir}/%{name}/LICENSE-APACHE"
 install -Dm644 "%{_src_root}/crates/agy-adwaita/data/icons/TABLER_LICENSE.txt" \
     "%{buildroot}%{_licensedir}/%{name}/TABLER_LICENSE.txt"
 
@@ -62,6 +66,8 @@ desktop-file-validate "%{buildroot}%{_datadir}/applications/%{app_id}.desktop"
 appstreamcli validate --no-net "%{buildroot}%{_datadir}/metainfo/%{app_id}.metainfo.xml"
 
 %files
+%license %{_licensedir}/%{name}/LICENSE-MIT
+%license %{_licensedir}/%{name}/LICENSE-APACHE
 %license %{_licensedir}/%{name}/TABLER_LICENSE.txt
 %doc %{_docdir}/%{name}/README.md
 %{_bindir}/agy-adwaita
@@ -75,5 +81,11 @@ appstreamcli validate --no-net "%{buildroot}%{_datadir}/metainfo/%{app_id}.metai
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Mon Dec 14 2026 Agy Desktop Contributors - 0.3.0-5
+- Unify multi-distro packaging layout and ship MIT/Apache-2.0 licenses
+
+* Sun Dec 13 2026 Agy Desktop Contributors - 0.3.0-4
+- Rebuild squircle app icon variants in authentic ColloidApps 64x64 style
+
 * Sun Dec 13 2026 Agy Desktop Contributors - 0.3.0-1
 - Initial Fedora RPM package for Agy Desktop (agy-adwaita)
