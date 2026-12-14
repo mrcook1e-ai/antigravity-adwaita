@@ -7,6 +7,7 @@ use libadwaita::prelude::*;
 
 use crate::customizations::{global_mcp_config_path, global_skills_json_path};
 use crate::i18n;
+use crate::runtime::CURRENT_APP_VERSION;
 use crate::state::{
     AgyCliSettings, AppSettings, QuotaPollPref, compact_path, default_wire_log_path,
 };
@@ -28,13 +29,15 @@ impl SystemPageState {
     }
 }
 
-/// Builds Page 5 ("Система") cleanly split into 3 focused groups:
-/// 1. Интеграция с GNOME (Tray, Notifications, Quota polling)
-/// 2. Данные и диагностика (Hidden chats + ACP wire-log)
-/// 3. Файлы конфигурации (Lightweight icon-only actions for built-in preview & external editor)
+/// Builds Page 5 ("Система") cleanly split into 4 focused groups:
+/// 1. Обновления приложения (Auto-check toggle + Check / Install button)
+/// 2. Интеграция с GNOME (Tray, Notifications, Quota polling)
+/// 3. Данные и диагностика (Hidden chats + ACP wire-log)
+/// 4. Файлы конфигурации (Lightweight icon-only actions for built-in preview & external editor)
 pub(super) fn build_system_page(
     current: &AppSettings,
     hidden_sessions_count: usize,
+    available_update_version: Option<&str>,
     dialog: &adw::PreferencesDialog,
     ctx: &Rc<PreferencesContext>,
 ) -> SystemPageState {
@@ -57,7 +60,71 @@ pub(super) fn build_system_page(
     wire_banner.group.set_visible(false);
     sys_page.add(&wire_banner.group);
 
-    // 1. GNOME Integration
+    // 1. App Updates
+    let updates_group = adw::PreferencesGroup::builder()
+        .title(i18n::t("prefs.system.updates.group_title"))
+        .build();
+
+    let auto_update_row = adw::SwitchRow::builder()
+        .title(i18n::t("prefs.system.updates.auto_title"))
+        .subtitle(i18n::t("prefs.system.updates.auto_subtitle"))
+        .active(current.auto_check_updates)
+        .build();
+    add_row_icon(&auto_update_row, "agy-cloud-download-symbolic");
+
+    let version_subtitle = match available_update_version {
+        Some(ver) => i18n::tf(
+            "prefs.system.updates.available_subtitle",
+            &[("current", CURRENT_APP_VERSION), ("latest", ver)],
+        ),
+        None => i18n::tf(
+            "prefs.system.updates.current_subtitle",
+            &[("ver", CURRENT_APP_VERSION)],
+        ),
+    };
+    let version_row = adw::ActionRow::builder()
+        .title(i18n::t("prefs.system.updates.version_title"))
+        .subtitle(&version_subtitle)
+        .build();
+    add_row_icon(&version_row, "agy-package-symbolic");
+
+    let update_actions = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .valign(gtk::Align::Center)
+        .build();
+
+    let check_updates_btn = gtk::Button::builder()
+        .label(i18n::t("prefs.system.updates.check_btn"))
+        .valign(gtk::Align::Center)
+        .focus_on_click(false)
+        .build();
+    update_actions.append(&check_updates_btn);
+
+    if let Some(ver) = available_update_version {
+        let install_btn = gtk::Button::builder()
+            .label(i18n::tf("prefs.system.updates.install_btn", &[("ver", ver)]))
+            .valign(gtk::Align::Center)
+            .focus_on_click(false)
+            .css_classes(["suggested-action"])
+            .build();
+        let on_open_upd = Rc::clone(&ctx.on_open_update_dialog);
+        let dlg_weak = dialog.downgrade();
+        install_btn.connect_clicked(move |_| {
+            if let Some(d) = dlg_weak.upgrade() {
+                d.close();
+            }
+            on_open_upd();
+        });
+        update_actions.append(&install_btn);
+    }
+
+    version_row.add_suffix(&update_actions);
+    updates_group.add(&auto_update_row);
+    updates_group.add(&version_row);
+    sys_page.add(&updates_group);
+
+    // 2. GNOME Integration
     let gnome_group = adw::PreferencesGroup::builder()
         .title(i18n::t("prefs.system.group_gnome"))
         .build();
@@ -180,6 +247,23 @@ pub(super) fn build_system_page(
     files_group.add(&app_file_row);
     sys_page.add(&files_group);
 
+    {
+        let ctx_c = Rc::clone(ctx);
+        auto_update_row.connect_active_notify(move |row| {
+            let val = row.is_active();
+            ctx_c.emit_live(|s| s.auto_check_updates = val);
+        });
+    }
+    {
+        let on_check = Rc::clone(&ctx.on_check_updates);
+        let dlg_weak = dialog.downgrade();
+        check_updates_btn.connect_clicked(move |_| {
+            if let Some(d) = dlg_weak.upgrade() {
+                d.close();
+            }
+            on_check();
+        });
+    }
     {
         let ctx_c = Rc::clone(ctx);
         tray_row.connect_active_notify(move |row| {

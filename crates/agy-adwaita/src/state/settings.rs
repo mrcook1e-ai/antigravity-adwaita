@@ -307,7 +307,7 @@ pub struct AppSettings {
     pub custom_acp_command: Option<String>,
     #[serde(default)]
     pub sandbox_mode: SandboxMode,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub process_per_session: bool,
     #[serde(default)]
     pub disable_telemetry: bool,
@@ -339,6 +339,10 @@ pub struct AppSettings {
     pub show_tray_indicator: bool,
     #[serde(default = "default_true")]
     pub desktop_notifications: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub skipped_update_version: Option<String>,
     #[serde(default)]
     pub quota_poll: QuotaPollPref,
     #[serde(default)]
@@ -411,7 +415,7 @@ impl Default for AppSettings {
             acp_profile: AcpProfileKind::Antigravity,
             custom_acp_command: None,
             sandbox_mode: SandboxMode::Enabled,
-            process_per_session: true,
+            process_per_session: false,
             disable_telemetry: false,
             include_default_customizations: true,
             additional_dirs: Vec::new(),
@@ -427,6 +431,8 @@ impl Default for AppSettings {
             send_key: SendKeyPref::Enter,
             show_tray_indicator: true,
             desktop_notifications: true,
+            auto_check_updates: true,
+            skipped_update_version: None,
             quota_poll: QuotaPollPref::Min5,
             wire_log_enabled: false,
             right_pane: RightPaneLayout::default(),

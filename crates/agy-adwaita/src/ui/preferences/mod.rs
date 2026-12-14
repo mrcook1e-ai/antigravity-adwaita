@@ -49,6 +49,8 @@ pub struct PreferencesCallbacks {
     pub on_toggle_mcp_cli: Box<dyn Fn(String, bool)>,
     pub on_toggle_plugin_cli: Box<dyn Fn(String, bool)>,
     pub on_customizations_changed: Box<dyn Fn()>,
+    pub on_check_updates: Box<dyn Fn()>,
+    pub on_open_update_dialog: Box<dyn Fn()>,
     pub on_toast: Box<dyn Fn(String)>,
 }
 
@@ -65,6 +67,7 @@ pub fn present_preferences_dialog(
     current_cli: AgyCliSettings,
     workspace_cwd: Option<PathBuf>,
     hidden_sessions_count: usize,
+    available_update_version: Option<String>,
     status_subtitle: &str,
     initial_page: PreferencesPageTarget,
     callbacks: PreferencesCallbacks,
@@ -88,7 +91,13 @@ pub fn present_preferences_dialog(
         build_extensions_page(workspace_cwd.as_ref(), &dialog, &ctx);
     let network_state = build_network_page(&current, status_escaped.as_str());
     let ui_page = build_interface_page(&current, &ctx);
-    let system_state = build_system_page(&current, hidden_sessions_count, &dialog, &ctx);
+    let system_state = build_system_page(
+        &current,
+        hidden_sessions_count,
+        available_update_version.as_deref(),
+        &dialog,
+        &ctx,
+    );
 
     dialog.add(&agent_state.page);
     dialog.add(&ext_page);
@@ -186,6 +195,8 @@ pub(crate) fn build_pages_for_audit(
             on_toggle_mcp_cli: Box::new(|_, _| {}),
             on_toggle_plugin_cli: Box::new(|_, _| {}),
             on_customizations_changed: Box::new(|| {}),
+            on_check_updates: Box::new(|| {}),
+            on_open_update_dialog: Box::new(|| {}),
             on_toast: Box::new(|_| {}),
         },
     ));
@@ -194,7 +205,8 @@ pub(crate) fn build_pages_for_audit(
     let (ext_page, _) = build_extensions_page(workspace_cwd.as_ref(), &dummy_dialog, &ctx);
     let network_state = build_network_page(&current, status_escaped.as_str());
     let ui_page = build_interface_page(&current, &ctx);
-    let system_state = build_system_page(&current, hidden_sessions_count, &dummy_dialog, &ctx);
+    let system_state =
+        build_system_page(&current, hidden_sessions_count, None, &dummy_dialog, &ctx);
     vec![
         agent_state.page,
         ext_page,

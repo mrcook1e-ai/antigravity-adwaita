@@ -24,6 +24,8 @@ pub(super) struct PreferencesContext {
     pub on_toggle_mcp_cli: Rc<dyn Fn(String, bool)>,
     pub on_toggle_plugin_cli: Rc<dyn Fn(String, bool)>,
     pub on_customizations_changed: Rc<dyn Fn()>,
+    pub on_check_updates: Rc<dyn Fn()>,
+    pub on_open_update_dialog: Rc<dyn Fn()>,
     pub on_toast: Rc<dyn Fn(String)>,
     pub on_restore: Rc<dyn Fn() -> usize>,
 }
@@ -44,6 +46,8 @@ impl PreferencesContext {
             on_toggle_mcp_cli: Rc::new(callbacks.on_toggle_mcp_cli),
             on_toggle_plugin_cli: Rc::new(callbacks.on_toggle_plugin_cli),
             on_customizations_changed: Rc::new(callbacks.on_customizations_changed),
+            on_check_updates: Rc::new(callbacks.on_check_updates),
+            on_open_update_dialog: Rc::new(callbacks.on_open_update_dialog),
             on_toast: Rc::new(callbacks.on_toast),
             on_restore: Rc::new(callbacks.on_restore_hidden_sessions),
         }

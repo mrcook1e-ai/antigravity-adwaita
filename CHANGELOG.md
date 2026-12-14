@@ -2,6 +2,17 @@
 
 All notable changes to **Agy Desktop (`agy-adwaita`)** are documented in this file.
 
+## [0.3.1] — 2026-12-14
+
+### Fixed
+- **VTE4 terminal tab close/restart crash (`SIGSEGV`)**: stopped calling `vte_terminal_set_pty(term, NULL)` in `PtyTab::shutdown()` and `PtyTab::restart_shell()`, working around an upstream NULL-pointer dereference in `vte291-gtk4` 0.84.x. Spawned shell PIDs are now tracked and cleanly signaled with `SIGHUP`, while VTE's destructor handles PTY teardown safely.
+
+### Added
+- **In-app Auto-Updates**: background GitHub Releases update checker (respecting `ProxyConfig`, disabled in `--mock`), top `adw::Banner` notification, release notes dialog, strict `SHA256SUMS` verification, one-click native package upgrade via `pkexec` (Fedora RPM, Debian/Ubuntu DEB, Arch `.pkg.tar.zst`), post-update restart prompt, and a new **Application Updates** section in **Preferences → System** (localized in EN/RU/ZH-CN).
+
+### Changed
+- Defaulted `process_per_session` to `false` so `agy acp` runs in single-process mode out of the box (saving ~1+ GB RAM across multiple chats and Swarm workers). The per-session isolation toggle remains available in **Preferences → Agent**.
+
 ## [0.3.0] — 2026-12-14
 
 ### Added

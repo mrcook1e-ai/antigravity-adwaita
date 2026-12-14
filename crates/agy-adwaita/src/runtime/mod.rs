@@ -2,6 +2,7 @@ mod acp_bridge;
 mod agent_client;
 mod git;
 mod shell;
+pub mod updater;
 mod workspace_fs;
 
 use std::collections::HashMap;
@@ -28,6 +29,7 @@ const BACKEND_EVENT_CHANNEL_CAPACITY: usize = 4096;
 
 #[allow(unused_imports)]
 pub use git::{parse_git_porcelain_status, parse_git_worktrees, resolve_git_info};
+pub use updater::{CURRENT_APP_VERSION, ReleaseUpdateInfo, format_package_size};
 
 /// Commands dispatched from the GTK4 main thread to the background Tokio runtime.
 #[derive(Debug)]
@@ -180,6 +182,14 @@ pub enum BackendCommand {
         name: String,
         enabled: bool,
     },
+    CheckForUpdates {
+        proxy: ProxyConfig,
+        manual: bool,
+    },
+    InstallUpdate {
+        info: Box<ReleaseUpdateInfo>,
+        proxy: ProxyConfig,
+    },
     Shutdown,
 }
 
@@ -322,6 +332,14 @@ pub enum BackendEvent {
     Disconnected {
         reason: String,
         stderr_tail: String,
+    },
+    UpdateCheckFinished {
+        manual: bool,
+        result: Result<Option<ReleaseUpdateInfo>, String>,
+    },
+    UpdateInstallFinished {
+        version: String,
+        result: Result<(), String>,
     },
 }
 
@@ -706,6 +724,17 @@ impl BackendController {
 
     pub fn toggle_mcp_cli(&self, name: String, enabled: bool) {
         self.send(BackendCommand::ToggleMcpCli { name, enabled });
+    }
+
+    pub fn check_for_updates(&self, proxy: ProxyConfig, manual: bool) {
+        self.send(BackendCommand::CheckForUpdates { proxy, manual });
+    }
+
+    pub fn install_update(&self, info: ReleaseUpdateInfo, proxy: ProxyConfig) {
+        self.send(BackendCommand::InstallUpdate {
+            info: Box::new(info),
+            proxy,
+        });
     }
 
     pub fn shutdown(&self) {

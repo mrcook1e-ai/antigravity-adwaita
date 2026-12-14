@@ -38,7 +38,7 @@ flowchart LR
     end
 
     subgraph Backend["External ACP Agent Process"]
-        Agy["agy acp --stdio<br/>(--sandbox, --process-per-session)"]
+        Agy["agy acp --stdio<br/>(--sandbox, optional --process-per-session)"]
         Other["opencode acp / custom ACP"]
     end
 

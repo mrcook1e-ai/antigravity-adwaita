@@ -21,6 +21,7 @@ use super::git::{
     load_git_stashes_async, resolve_git_info, run_git,
 };
 use super::shell::run_local_shell_async;
+use super::updater::{check_for_updates_async, download_and_install_update_async};
 use super::workspace_fs::scan_workspace_files_async;
 use super::{BackendCommand, BackendEvent, PersistCoordinator};
 
@@ -1154,6 +1155,25 @@ pub(super) async fn backend_loop(
                     enabled,
                     8,
                 );
+            }
+            BackendCommand::CheckForUpdates { proxy, manual } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let result = check_for_updates_async(&proxy).await;
+                    let _ = tx
+                        .send(BackendEvent::UpdateCheckFinished { manual, result })
+                        .await;
+                });
+            }
+            BackendCommand::InstallUpdate { info, proxy } => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let version = info.version.clone();
+                    let result = download_and_install_update_async(&info, &proxy).await;
+                    let _ = tx
+                        .send(BackendEvent::UpdateInstallFinished { version, result })
+                        .await;
+                });
             }
             BackendCommand::Shutdown => {
                 active_gen.fetch_add(1, Ordering::AcqRel);

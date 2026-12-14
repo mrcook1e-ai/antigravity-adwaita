@@ -70,9 +70,9 @@ agy-adwaita/
 | `tray.rs` | Optional system tray / StatusNotifierItem integration. |
 | `logging.rs` | `tracing` subscriber initialization (`RUST_LOG`). |
 | `ux_audit.rs` | `#[cfg(test)]` headless GTK4 screenshot harness (`gtk4-broadwayd` + `gsk::CairoRenderer`) for visual audits and README screenshots. |
-| `runtime/` | Tokio-side background workers: `acp_bridge.rs` (bridges `AcpClient` ↔ GTK via `async-channel`), `agent_client.rs`, `git.rs` (async git status/diff/hunk/commit/worktree/PR), `shell.rs`, `workspace_fs.rs`. |
+| `runtime/` | Tokio-side background workers: `acp_bridge.rs` (bridges `AcpClient` ↔ GTK via `async-channel`), `agent_client.rs`, `git.rs` (async git status/diff/hunk/commit/worktree/PR), `shell.rs`, `updater.rs` (GitHub Releases update checker, SHA-256 verification, native package install), `workspace_fs.rs`. |
 | `state/` | Pure Rust serializable state & persistence: `settings.rs` (`settings/{cli,launch,layout}.rs`), `session.rs`, `workspace.rs`, `composer.rs`, `git.rs`, `inbox.rs`, `preview.rs`, `util.rs`. |
-| `ui/window/` | Main window shell: `mod.rs`, `chrome.rs`, `actions.rs`, `events.rs`, `acp_events.rs` (batched session update drain), `sessions.rs`, `composer_bridge.rs`, `preview_bridge.rs`, `palette_bridge.rs`. |
+| `ui/window/` | Main window shell: `mod.rs`, `chrome.rs`, `actions.rs`, `events.rs`, `acp_events.rs` (batched session update drain), `sessions.rs`, `composer_bridge.rs`, `preview_bridge.rs`, `palette_bridge.rs`, `updater_ui.rs`. |
 | `ui/sidebar/` | Left navigation sidebar: `mod.rs`, `inbox.rs` (async attention inbox), `project_section.rs`, `session_row.rs`, `footer.rs` (account, connection status, quota ring). |
 | `ui/chat_view/` | Center conversation stream: `mod.rs`, `updates.rs`, `replay.rs`, `thought.rs`, `tool_cards.rs`, `task_card.rs`, `swarm_card.rs`, `subagent_dock.rs`, `subagent_parser.rs`, `permission_card.rs`, `clarification_card.rs`, `media_card.rs`, `recap.rs`, `timeline_rail.rs`. |
 | `ui/markdown/` | Native zero-WebView incremental Markdown renderer (`pulldown-cmark` → GTK4 widgets): `mod.rs`, `blocks.rs`, `inline.rs`, `cards.rs`, `pacer.rs`. |

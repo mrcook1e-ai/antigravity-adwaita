@@ -168,5 +168,18 @@
   "common.transcript.tool.web_summary": "网页：{target}",
   "common.transcript.tool.write_summary": "写入：{target}",
   "common.transcript.truncated_bytes.other": "… [已截断其余 {n} 字节]",
+  "common.updater.err.auth_cancelled": "已取消更新安装",
+  "common.updater.err.checksum_failed": "无法计算安装包的 SHA-256 校验和",
+  "common.updater.err.checksum_mismatch": "SHA-256 校验和不匹配，已中止更新",
+  "common.updater.err.checksum_missing": "在 SHA256SUMS 中未找到对应安装包条目",
+  "common.updater.err.curl_failed": "无法启动 curl：{err}",
+  "common.updater.err.download_failed": "下载更新安装包失败",
+  "common.updater.err.http_status": "GitHub Releases 返回 HTTP {code}",
+  "common.updater.err.install_failed": "安装包安装失败：{err}",
+  "common.updater.err.network": "检查更新时发生网络错误",
+  "common.updater.err.no_matching_package": "未找到适配当前 Linux 发行版的安装包",
+  "common.updater.err.parse_failed": "解析发布元数据失败：{err}",
+  "common.updater.err.timeout": "检查更新超时",
+  "common.updater.err.untrusted_url": "已拒绝不受信任的更新下载链接",
   "common.usage.session_cache": "当前会话：缓存 {pct}%（读取 {read} / 输入 {in_tok}，输出 {out}）"
 }

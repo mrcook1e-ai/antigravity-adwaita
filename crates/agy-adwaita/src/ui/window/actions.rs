@@ -337,13 +337,14 @@ impl MainWindow {
     }
 
     pub(super) fn open_preferences_page(&self, initial_page: PreferencesPageTarget) {
-        let (settings, summary, hidden_count, cwd) = {
+        let (settings, summary, hidden_count, cwd, available_update_ver) = {
             let st = self.state.borrow();
             (
                 st.config.settings.clone(),
                 st.connection_summary.clone(),
                 st.workspaces.hidden_sessions.len(),
                 st.cwd.clone(),
+                st.available_update.as_ref().map(|u| u.version.clone()),
             )
         };
         let cli_settings = AgyCliSettings::load();
@@ -357,12 +358,15 @@ impl MainWindow {
         let w_plug = self.clone();
         let w_cust = self.clone();
         let w_toast = self.clone();
+        let w_chk_upd = self.clone();
+        let w_open_upd = self.clone();
         present_preferences_dialog(
             &self.window,
             settings,
             cli_settings,
             Some(cwd),
             hidden_count,
+            available_update_ver,
             &summary,
             initial_page,
             PreferencesCallbacks {
@@ -402,6 +406,8 @@ impl MainWindow {
                         }
                     });
                 }),
+                on_check_updates: Box::new(move || w_chk_upd.check_for_updates(true)),
+                on_open_update_dialog: Box::new(move || w_open_upd.open_update_dialog()),
                 on_toast: Box::new(move |msg| w_toast.show_toast(&msg)),
             },
         );
@@ -429,12 +435,14 @@ impl MainWindow {
             let preserved_win_h = st.config.settings.window_height;
             let preserved_win_max = st.config.settings.window_maximized;
             let preserved_last_sid = st.config.settings.last_active_session_id.clone();
+            let preserved_skipped_upd = st.config.settings.skipped_update_version.clone();
             st.config.settings = new_settings.clone();
             st.config.settings.right_pane = preserved_right_pane;
             st.config.settings.window_width = preserved_win_w;
             st.config.settings.window_height = preserved_win_h;
             st.config.settings.window_maximized = preserved_win_max;
             st.config.settings.last_active_session_id = preserved_last_sid;
+            st.config.settings.skipped_update_version = preserved_skipped_upd;
             let settings_snap = st.config.settings.snapshot_for_persist();
             let views: Vec<ChatView> = if chat_prefs_changed {
                 st.chat_views.values().cloned().collect()

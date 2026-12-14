@@ -1065,6 +1065,12 @@ impl MainWindow {
                 self.flush_stats_and_tray_now();
                 self.schedule_auto_reconnect(&reason);
             }
+            BackendEvent::UpdateCheckFinished { manual, result } => {
+                self.handle_update_check_finished(manual, result);
+            }
+            BackendEvent::UpdateInstallFinished { version, result } => {
+                self.handle_update_install_finished(version, result);
+            }
         }
     }
 

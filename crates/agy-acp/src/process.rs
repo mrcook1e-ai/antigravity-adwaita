@@ -128,7 +128,7 @@ impl Default for AgyLaunchOptions {
             binary: PathBuf::from("agy"),
             sandbox: true,
             dangerously_skip_permissions: false,
-            process_per_session: true,
+            process_per_session: false,
             disable_telemetry: false,
             include_default_customizations: true,
             agent: None,

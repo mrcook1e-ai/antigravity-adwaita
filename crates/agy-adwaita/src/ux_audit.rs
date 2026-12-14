@@ -1291,6 +1291,7 @@ fn capture_theme_suite(app: &adw::Application, theme_tag: &str, scheme: adw::Col
             AgyCliSettings::default(),
             Some(repo_root_dir()),
             2,
+            None,
             "Подключено · agy acp (v0.3.5)",
             PreferencesPageTarget::Agent,
             PreferencesCallbacks {
@@ -1302,6 +1303,8 @@ fn capture_theme_suite(app: &adw::Application, theme_tag: &str, scheme: adw::Col
                 on_toggle_mcp_cli: Box::new(|_, _| {}),
                 on_toggle_plugin_cli: Box::new(|_, _| {}),
                 on_customizations_changed: Box::new(|| {}),
+                on_check_updates: Box::new(|| {}),
+                on_open_update_dialog: Box::new(|| {}),
                 on_toast: Box::new(|_| {}),
             },
         );

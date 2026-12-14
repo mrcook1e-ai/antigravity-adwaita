@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 %global app_id io.github.agy.Desktop
 
-%{!?_pkg_version:%global _pkg_version 0.3.0}
+%{!?_pkg_version:%global _pkg_version 0.3.1}
 %{!?_pkg_release:%global _pkg_release 1}
 
 Name:           agy-adwaita
@@ -81,6 +81,11 @@ appstreamcli validate --no-net "%{buildroot}%{_datadir}/metainfo/%{app_id}.metai
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Mon Dec 14 2026 Agy Desktop Contributors - 0.3.1-1
+- Fix SIGSEGV in vte_terminal_set_pty(NULL) on terminal tab close/restart (vte291-gtk4 0.84.x)
+- Default agy acp to single-process mode (opt-in --process-per-session in Preferences)
+- Add GitHub Releases auto-updater with SHA-256 verification and native package install
+
 * Mon Dec 14 2026 Agy Desktop Contributors - 0.3.0-5
 - Unify multi-distro packaging layout and ship MIT/Apache-2.0 licenses
 

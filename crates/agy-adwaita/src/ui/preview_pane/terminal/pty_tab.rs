@@ -21,6 +21,36 @@ const TERMINAL_SCROLLBACK_LINES: std::ffi::c_long = 10_000;
 const TAIL_LINE_COUNT: usize = 40;
 const SCROLLBACK_READ_ROWS: std::ffi::c_long = 400;
 
+#[cfg(unix)]
+const POSIX_SIGHUP: std::ffi::c_int = 1;
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn kill(pid: std::ffi::c_int, sig: std::ffi::c_int) -> std::ffi::c_int;
+}
+
+/// Sends `SIGHUP` to a spawned terminal shell (process group first, falling back to PID).
+///
+/// Used on tab close and shell restart so interactive shells exit cleanly without calling
+/// `vte_terminal_set_pty(terminal, NULL)` (which crashes with a NULL dereference in
+/// `vte291-gtk4` 0.84.x when a PTY is currently attached).
+#[cfg(unix)]
+fn terminate_shell_pid(pid: glib::Pid) {
+    let raw = pid.0 as std::ffi::c_int;
+    let self_pid = std::process::id() as std::ffi::c_int;
+    if raw > 1 && raw != self_pid {
+        // SAFETY: `raw` is a validated child PID (> 1, != self) and `POSIX_SIGHUP` is 1.
+        unsafe {
+            if kill(-raw, POSIX_SIGHUP) != 0 {
+                kill(raw, POSIX_SIGHUP);
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn terminate_shell_pid(_pid: glib::Pid) {}
+
 /// Resolves the user's interactive shell (`$SHELL`, falling back to `/bin/bash` → `/bin/sh`).
 pub fn resolve_user_shell() -> String {
     if let Ok(raw) = std::env::var("SHELL") {
@@ -138,6 +168,8 @@ pub(super) struct PtyTab {
     pub exited_code: Rc<Cell<Option<i32>>>,
     exit_bar: gtk::Revealer,
     exit_label: gtk::Label,
+    child_pid: Rc<Cell<Option<glib::Pid>>>,
+    spawn_cancellable: Rc<RefCell<Option<gio::Cancellable>>>,
     spawn_gen: Rc<Cell<u64>>,
     suppress_exit_signal: Rc<Cell<bool>>,
     event_handler: PreviewEventHandler,
@@ -154,6 +186,8 @@ struct WeakPtyTab {
     exited_code: Weak<Cell<Option<i32>>>,
     exit_bar: glib::WeakRef<gtk::Revealer>,
     exit_label: glib::WeakRef<gtk::Label>,
+    child_pid: Weak<Cell<Option<glib::Pid>>>,
+    spawn_cancellable: Weak<RefCell<Option<gio::Cancellable>>>,
     spawn_gen: Weak<Cell<u64>>,
     suppress_exit_signal: Weak<Cell<bool>>,
     event_handler: Weak<RefCell<Option<Rc<dyn Fn(PreviewEvent)>>>>,
@@ -171,6 +205,8 @@ impl PtyTab {
             exited_code: Rc::downgrade(&self.exited_code),
             exit_bar: self.exit_bar.downgrade(),
             exit_label: self.exit_label.downgrade(),
+            child_pid: Rc::downgrade(&self.child_pid),
+            spawn_cancellable: Rc::downgrade(&self.spawn_cancellable),
             spawn_gen: Rc::downgrade(&self.spawn_gen),
             suppress_exit_signal: Rc::downgrade(&self.suppress_exit_signal),
             event_handler: Rc::downgrade(&self.event_handler),
@@ -190,6 +226,8 @@ impl WeakPtyTab {
             exited_code: self.exited_code.upgrade()?,
             exit_bar: self.exit_bar.upgrade()?,
             exit_label: self.exit_label.upgrade()?,
+            child_pid: self.child_pid.upgrade()?,
+            spawn_cancellable: self.spawn_cancellable.upgrade()?,
             spawn_gen: self.spawn_gen.upgrade()?,
             suppress_exit_signal: self.suppress_exit_signal.upgrade()?,
             event_handler: self.event_handler.upgrade()?,
@@ -304,6 +342,8 @@ impl PtyTab {
             exited_code: Rc::new(Cell::new(None)),
             exit_bar,
             exit_label,
+            child_pid: Rc::new(Cell::new(None)),
+            spawn_cancellable: Rc::new(RefCell::new(None)),
             spawn_gen: Rc::new(Cell::new(0)),
             suppress_exit_signal: Rc::new(Cell::new(false)),
             event_handler,
@@ -564,6 +604,7 @@ impl PtyTab {
                 if tab.suppress_exit_signal.get() {
                     return;
                 }
+                tab.child_pid.set(None);
                 let (code, code_label) = format_child_exit_status(raw_status);
                 tab.exited_code.set(Some(code));
                 tab.exit_label.set_label(&i18n::tf(
@@ -610,6 +651,12 @@ impl PtyTab {
         let next_gen = self.spawn_gen.get().wrapping_add(1);
         self.spawn_gen.set(next_gen);
 
+        if let Some(prev) = self.spawn_cancellable.borrow_mut().take() {
+            prev.cancel();
+        }
+        let cancellable = gio::Cancellable::new();
+        *self.spawn_cancellable.borrow_mut() = Some(cancellable.clone());
+
         self.exited_code.set(None);
         self.exit_bar.set_reveal_child(false);
         self.sync_page_metadata();
@@ -631,30 +678,47 @@ impl PtyTab {
             glib::SpawnFlags::SEARCH_PATH,
             || {},
             -1,
-            gio::Cancellable::NONE,
+            Some(&cancellable),
             move |res| {
                 let Some(tab) = tab_w.upgrade() else {
+                    if let Ok(pid) = res {
+                        terminate_shell_pid(pid);
+                    }
                     return;
                 };
                 if tab.spawn_gen.get() != next_gen {
+                    if let Ok(pid) = res {
+                        terminate_shell_pid(pid);
+                    }
                     return;
                 }
-                if let Err(err) = res {
-                    tracing::warn!(%err, shell = %shell_for_cb, cwd = %dir_for_cb, "Failed to spawn terminal PTY");
-                    tab.exited_code.set(Some(1));
-                    tab.exit_label.set_label(&i18n::tf(
-                        "preview.terminal.spawn_failed_lbl",
-                        &[("shell", &shell_for_cb), ("err", &err.to_string())],
-                    ));
-                    tab.exit_bar.set_reveal_child(true);
-                    tab.sync_page_metadata();
-                    emit_preview_event(
-                        &tab.event_handler,
-                        PreviewEvent::Toast(i18n::tf(
-                            "preview.terminal.spawn_failed_toast",
-                            &[("err", &err.to_string())],
-                        )),
-                    );
+                tab.spawn_cancellable.borrow_mut().take();
+                tab.suppress_exit_signal.set(false);
+                match res {
+                    Ok(pid) => {
+                        tab.child_pid.set(Some(pid));
+                    }
+                    Err(err) => {
+                        tab.child_pid.set(None);
+                        if err.matches(gio::IOErrorEnum::Cancelled) {
+                            return;
+                        }
+                        tracing::warn!(%err, shell = %shell_for_cb, cwd = %dir_for_cb, "Failed to spawn terminal PTY");
+                        tab.exited_code.set(Some(1));
+                        tab.exit_label.set_label(&i18n::tf(
+                            "preview.terminal.spawn_failed_lbl",
+                            &[("shell", &shell_for_cb), ("err", &err.to_string())],
+                        ));
+                        tab.exit_bar.set_reveal_child(true);
+                        tab.sync_page_metadata();
+                        emit_preview_event(
+                            &tab.event_handler,
+                            PreviewEvent::Toast(i18n::tf(
+                                "preview.terminal.spawn_failed_toast",
+                                &[("err", &err.to_string())],
+                            )),
+                        );
+                    }
                 }
             },
         );
@@ -680,9 +744,19 @@ impl PtyTab {
     }
 
     pub(super) fn restart_shell(&self) {
+        // Keep exit-signal suppressed until the new shell spawns so the departing
+        // shell's asynchronous `child-exited` cannot flash the exited banner.
+        // Do NOT call `self.terminal.set_pty(None)`: `vte291-gtk4` 0.84.x has a NULL
+        // dereference in `vte_terminal_set_pty(term, NULL)`. `spawn_shell()` replaces
+        // the PTY atomically with a fresh non-NULL `VtePty`.
         self.suppress_exit_signal.set(true);
-        self.terminal.set_pty(Option::<&vte4::Pty>::None);
-        self.suppress_exit_signal.set(false);
+        if let Some(prev) = self.spawn_cancellable.borrow_mut().take() {
+            prev.cancel();
+        }
+        if let Some(pid) = self.child_pid.take() {
+            terminate_shell_pid(pid);
+        }
+        self.terminal.reset(true, true);
         self.spawn_shell();
         self.focus();
     }
@@ -792,16 +866,26 @@ impl PtyTab {
     }
 
     pub(super) fn focus(&self) {
-        let term = self.terminal.clone();
+        let term_w = self.terminal.downgrade();
         glib::idle_add_local_once(move || {
-            term.grab_focus();
+            if let Some(term) = term_w.upgrade() {
+                term.grab_focus();
+            }
         });
     }
 
     pub(super) fn shutdown(&self) {
         self.spawn_gen.set(self.spawn_gen.get().wrapping_add(1));
         self.suppress_exit_signal.set(true);
-        self.terminal.set_pty(Option::<&vte4::Pty>::None);
+        if let Some(prev) = self.spawn_cancellable.borrow_mut().take() {
+            prev.cancel();
+        }
+        if let Some(pid) = self.child_pid.take() {
+            terminate_shell_pid(pid);
+        }
+        // Do NOT call `self.terminal.set_pty(None)`: `vte291-gtk4` 0.84.x dereferences
+        // NULL inside `vte_terminal_set_pty(term, NULL)`. VTE's widget destructor runs
+        // `Terminal::terminate_child()` and `Terminal::unset_pty(false)` safely on dispose.
         self.terminal.insert_action_group("term", gio::ActionGroup::NONE);
         self.terminal.set_context_menu_model(gio::MenuModel::NONE);
     }

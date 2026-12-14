@@ -6,6 +6,7 @@ mod events;
 mod palette_bridge;
 mod preview_bridge;
 mod sessions;
+mod updater_ui;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -27,7 +28,7 @@ use libadwaita::prelude::*;
 use serde_json::Value;
 
 use crate::i18n;
-use crate::runtime::BackendController;
+use crate::runtime::{BackendController, ReleaseUpdateInfo};
 use crate::state::{
     ComposerDraft, GitRepoInfo, LaunchConfig, LifetimeStats, SessionSummaryItem, SubagentItem,
     TodoItem, WorkspaceStore, composer_draft_key,
@@ -95,6 +96,9 @@ pub(super) struct WindowState {
     chat_view_lru: VecDeque<String>,
     next_load_gen: u64,
     session_load_gens: HashMap<String, u64>,
+    available_update: Option<ReleaseUpdateInfo>,
+    update_checking: bool,
+    update_installing: bool,
 }
 
 #[doc(hidden)]
@@ -105,6 +109,7 @@ pub struct MainWindowInner {
     pub(super) right_split: adw::OverlaySplitView,
     pub(super) toast_overlay: adw::ToastOverlay,
     pub(super) banner: adw::Banner,
+    pub(super) update_banner: adw::Banner,
     pub(super) back_to_parent_btn: gtk::Button,
     pub(super) back_to_parent_label: gtk::Label,
     pub(super) header_title_label: gtk::Label,
@@ -212,6 +217,10 @@ impl MainWindow {
             .revealed(false)
             .button_label(i18n::t("shell.banner.reconnect"))
             .build();
+        let update_banner = adw::Banner::builder()
+            .revealed(false)
+            .button_label(i18n::t("shell.update.banner_btn"))
+            .build();
         let stack = gtk::Stack::builder()
             .transition_type(gtk::StackTransitionType::Crossfade)
             .transition_duration(120)
@@ -240,6 +249,7 @@ impl MainWindow {
             .css_classes(["main-canvas"])
             .build();
         main_col.append(&banner);
+        main_col.append(&update_banner);
         main_col.append(&top_spacer);
         main_col.append(&start_proj.clamp);
         main_col.append(&stack);
@@ -322,6 +332,7 @@ impl MainWindow {
                 right_split,
                 toast_overlay,
                 banner,
+                update_banner,
                 back_to_parent_btn: header.back_to_parent_btn,
                 back_to_parent_label: header.back_to_parent_label,
                 header_title_label: header.header_title_label,
@@ -375,6 +386,24 @@ impl MainWindow {
         }
         this.reschedule_quota_timer(initial_poll_secs);
         this.initialize_backend(open_file_on_start);
+
+        {
+            let w_banner = this.downgrade();
+            this.update_banner.connect_button_clicked(move |_| {
+                if let Some(w) = w_banner.upgrade() {
+                    w.open_update_dialog();
+                }
+            });
+        }
+
+        if !config.use_mock && config.settings.auto_check_updates {
+            let w_upd = this.downgrade();
+            glib::timeout_add_local_once(Duration::from_secs(4), move || {
+                if let Some(w) = w_upd.upgrade() {
+                    w.check_for_updates(false);
+                }
+            });
+        }
 
         this
     }
@@ -703,6 +732,9 @@ fn build_initial_window_state(
         chat_view_lru: VecDeque::new(),
         next_load_gen: 1,
         session_load_gens: HashMap::new(),
+        available_update: None,
+        update_checking: false,
+        update_installing: false,
     })
 }
 

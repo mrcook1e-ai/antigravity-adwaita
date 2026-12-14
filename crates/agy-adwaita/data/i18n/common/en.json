@@ -170,5 +170,18 @@
   "common.transcript.tool.write_summary": "Write: {target}",
   "common.transcript.truncated_bytes.one": "… [truncated {n} more byte]",
   "common.transcript.truncated_bytes.other": "… [truncated {n} more bytes]",
+  "common.updater.err.auth_cancelled": "Update installation cancelled",
+  "common.updater.err.checksum_failed": "Failed to compute package SHA-256 checksum",
+  "common.updater.err.checksum_mismatch": "SHA-256 checksum mismatch — package download aborted",
+  "common.updater.err.checksum_missing": "Package entry not found in SHA256SUMS",
+  "common.updater.err.curl_failed": "Failed to launch curl: {err}",
+  "common.updater.err.download_failed": "Failed to download update package",
+  "common.updater.err.http_status": "GitHub Releases returned HTTP {code}",
+  "common.updater.err.install_failed": "Package installation failed: {err}",
+  "common.updater.err.network": "Network error while checking for updates",
+  "common.updater.err.no_matching_package": "No native package found for this Linux distribution",
+  "common.updater.err.parse_failed": "Failed to parse release metadata: {err}",
+  "common.updater.err.timeout": "Update request timed out",
+  "common.updater.err.untrusted_url": "Refused untrusted update download URL",
   "common.usage.session_cache": "Session total: cache {pct}% (read {read} / in {in_tok}, out {out})"
 }

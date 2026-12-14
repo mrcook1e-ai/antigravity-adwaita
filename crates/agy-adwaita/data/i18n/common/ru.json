@@ -172,5 +172,18 @@
   "common.transcript.truncated_bytes.few": "… [обрезано ещё {n} байта]",
   "common.transcript.truncated_bytes.many": "… [обрезано ещё {n} байт]",
   "common.transcript.truncated_bytes.one": "… [обрезано ещё {n} байт]",
+  "common.updater.err.auth_cancelled": "Установка обновления отменена",
+  "common.updater.err.checksum_failed": "Не удалось вычислить контрольную сумму SHA-256 пакета",
+  "common.updater.err.checksum_mismatch": "Контрольная сумма SHA-256 не совпала — установка прервана",
+  "common.updater.err.checksum_missing": "Запись для пакета не найдена в SHA256SUMS",
+  "common.updater.err.curl_failed": "Не удалось запустить curl: {err}",
+  "common.updater.err.download_failed": "Не удалось скачать пакет обновления",
+  "common.updater.err.http_status": "GitHub Releases вернул HTTP {code}",
+  "common.updater.err.install_failed": "Ошибка установки пакета: {err}",
+  "common.updater.err.network": "Сетевая ошибка при проверке обновлений",
+  "common.updater.err.no_matching_package": "Для этого дистрибутива Linux не найден готовый пакет",
+  "common.updater.err.parse_failed": "Не удалось разобрать метаданные релиза: {err}",
+  "common.updater.err.timeout": "Превышено время ожидания проверки обновлений",
+  "common.updater.err.untrusted_url": "Отклонён недоверенный адрес загрузки обновления",
   "common.usage.session_cache": "За сессию: кэш {pct}% (чтение {read} / вход {in_tok}, выход {out})"
 }
